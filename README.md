@@ -2,35 +2,142 @@
 
 # Quire
 
-A quire is a Git journal for related projects. Keep one for work, another for personal infrastructure and another for the garden. Each journal owns its notes and history. One Quire checkout supplies the commands, prompt and agent instructions.
+Quire helps you pick up where you left off across several projects. Capture a thought from any directory, see what needs doing and keep a short list of priorities for the day.
+
+A journal is a folder of Markdown files with its own Git history. Edit the files yourself or ask a coding agent to help organise your notes.
+
+Each journal gets a Bash command named after its folder. You might use `work` for your job and `garden` for projects at home.
+
+```console
+$ garden pick 1
+1. [planting] Measure the beds
+$ garden dump 'Check the seed trays'
+Committed inbox.md locally (1 waiting for triage)
+```
+
+The new thought stays in the inbox until you decide what to do with it. [A day with Quire](docs/A-DAY-WITH-QUIRE.md) follows it from capture to completion.
+
+## Get Quire
+
+For the local commands, use Bash 5.1+, Git, standard GNU utilities (including `shuf`), `awk` and `flock`. Make sure Git has a name and email for local commits. Python is only needed for refreshing prompt badges and for development.
+
+```bash
+git clone https://github.com/vhata/quire.git ~/src/quire
+```
+
+Keep this checkout in place. It supplies the commands for all your journals. The examples use a separate directory, `~/garden`, for your notes.
+
+## Create your first journal
+
+Create the journal [by hand](#by-hand), [with Claude Code](#with-claude-code) or [with Codex](#with-codex). Both agents use the same [new-quire skill](new-quire/SKILL.md), a set of instructions and templates for creating the files and making a local setup commit. If you already have a journal, [open it in Bash](#open-a-journal).
+
+### By hand
+
+This creates a small journal and makes its first local commit. It stops if `~/garden` already exists.
+
+```bash
+(
+    set -e
+    mkdir ~/garden
+    cd ~/garden
+    git init
+    mkdir -p projects/planting
+    echo '.cache/' > .gitignore
+    cp ~/src/quire/new-quire/assets/inbox.md .
+    printf '# Now\n\n## Focus\n\nSpring planting\n\n## Up next\n\n1. Measure the beds\n' > NOW.md
+    printf '# Planting\n\nPrepare the beds for spring.\n' > projects/planting/README.md
+    printf '# Planting\n\n## Now\n\n- [ ] Measure the beds\n' > projects/planting/TODO.md
+    echo '# Notes' > projects/planting/notes.md
+    git add .gitignore inbox.md NOW.md projects
+    git commit -m 'Start the garden journal'
+)
+```
+
+### With Claude Code
+
+Link the skill once in [Claude Code's personal skills directory](https://code.claude.com/docs/en/skills).
+
+```bash
+mkdir -p ~/.claude/skills
+ln -sT ~/src/quire/new-quire ~/.claude/skills/new-quire
+```
+
+Start a new session with `claude` and enter this request at the Claude Code prompt.
+
+> /new-quire Create ~/garden for spring planting. Start with a planting project. My first priority is to measure the beds. Use Claude Code for this journal.
+
+### With Codex
+
+Link the skill once in the Codex skills directory.
+
+```bash
+mkdir -p ~/.agents/skills
+ln -sT ~/src/quire/new-quire ~/.agents/skills/new-quire
+```
+
+Start a new session with `codex` and enter this request at the Codex prompt.
+
+> Use $new-quire to create ~/garden for spring planting. Start with a planting project. My first priority is to measure the beds.
 
 ## Open a journal
 
-In Bash, load Quire once and register a directory. This example assumes a journal at `~/garden`.
+In Bash, load Quire once.
 
 ```bash
 source ~/src/quire/shell.sh
-quire_add ~/garden
-
-garden now
-garden todo planting
-garden pick 1
-garden dump 'Check the seed trays'
-garden triage
-garden morning
 ```
 
-- `now` shows the current focus. `todo` lists project actions and accepts a partial project name. `pick` samples open actions.
-- `dump` commits one thought to the local inbox. The commit subject includes its first 60 characters. Pending inbox edits must be resolved first. Unrelated staged files stay staged.
-- `triage` asks the agent to sort the inbox with you. `morning` refreshes project notes. Both run in the selected journal.
+Run **one** of these commands to register `garden` in the current shell. The local commands work without either agent installed.
 
-The folder name becomes the command. Use `quire_add "$HOME/my trips" --as travel` for a different name or `--agent claude` to change the default launcher from Codex. Quire refuses to shadow an existing command.
+| How you'll use Quire | Bash registration | Journal instructions |
+| --- | --- | --- |
+| Local commands only | `quire_add ~/garden` | None needed |
+| Claude Code | `quire_add ~/garden --agent claude` | `~/garden/CLAUDE.md` |
+| Codex (default agent) | `quire_add ~/garden` | `~/garden/AGENTS.md` |
 
-Without a shell function, run `~/src/quire/bin/quire ~/garden todo` from any directory. The journal needs `projects/` and `inbox.md`. No scripts or links are needed inside it.
+Put the `source` line and your chosen registration in `~/.bashrc` to keep them in new terminals.
+
+Try a read-only command from any directory. Here's what the handmade journal shows when you search for projects containing `plant` in their names.
+
+```console
+$ garden todo plant
+
+=== planting ===
+
+## Now
+
+- [ ] Measure the beds
+```
+
+| Command | What it does |
+| --- | --- |
+| `garden now` | Prints `NOW.md`, your handpicked priorities. |
+| `garden todo [project]` | Shows project TODO files. Filter by any part of a project directory name. |
+| `garden pick [n] [project]` | Samples up to five open actions at random by default. |
+| `garden dump 'Check the seed trays'` | Adds one line to `inbox.md` and commits it locally. The first 60 characters go into the commit subject. |
+
+Registration checks for `projects/` and `inbox.md`. For `dump`, the journal must be its own Git repository with a committed inbox. Resolve pending inbox edits first. Unrelated staged files stay staged.
+
+The folder name becomes the command. If it's already taken or isn't a valid Bash name, use `quire_add "$HOME/my trips" --as travel`. To skip shell registration entirely, run `~/src/quire/bin/quire ~/garden todo`.
+
+## Work with an agent
+
+Two optional commands start an interactive session in the journal. Run `garden help` to check which program they will launch. The agent must be installed and available on your `PATH`.
+
+If you created the journal by hand, copy the [instructions template](new-quire/assets/instructions.md) to the [file for your agent](#open-a-journal). It points to the [journal conventions](JOURNAL.md). To use both agents, keep the shared rules in `AGENTS.md` and [import them](https://code.claude.com/docs/en/memory) with a line containing `@AGENTS.md` in `CLAUDE.md`.
+
+- `garden triage` asks the agent to propose a home for each inbox item and wait for your agreement before moving or removing it.
+- `garden morning` asks it to check local sources, run relevant read-only diagnostics and update project notes and priorities.
+
+The conventions authorise the agent to commit approved triage changes and morning updates locally without a separate confirmation. They tell it never to push automatically.
+
+Once both agents have journal instructions, switch between them by running the other registration command. To use Claude Code once without changing your registration, run `QUIRE_AGENT=claude ~/src/quire/bin/quire ~/garden triage`.
 
 ## Choose which badges to show
 
-Add `--prompt` to read cached counts or `--watch` to start background refreshes. These options use [quire.toml](prompt/quire.toml.example) at the journal root. Register journals in the order you want to see them.
+An optional badge like `[gdn 1 inbox:1]` in your Bash prompt means the garden has one open action and one thought to sort. [Show your first badge](prompt/README.md#show-your-first-badge) to set up local counts for one journal.
+
+For several configured journals, use this loop after your normal prompt setup. It registers commands and starts background refreshes in display order. Review each journal's `quire.toml` first, especially any tracker settings.
 
 ```bash
 source ~/src/quire/shell.sh
@@ -40,26 +147,13 @@ for journal in ~/context ~/infra ~/garden; do
 done
 ```
 
-The [prompt guide](prompt/README.md) explains visibility, trackers, placement and how to stop a watcher. Review each journal's configuration before enabling its watcher. Loading `shell.sh` alone leaves your prompt alone.
-
-## Start a journal
-
-Link the [creation skill](new-quire/SKILL.md) once if it isn't installed.
-
-```bash
-mkdir -p ~/.agents/skills
-ln -sT ~/src/quire/new-quire ~/.agents/skills/new-quire
-```
-
-> Use $new-quire to create ~/garden for garden planning. Start with irrigation and planting. My first priority is to measure the beds. Include the gdn prompt.
-
-The [journal conventions](JOURNAL.md) cover priorities, project files and automatic local commits. Each journal's agent instructions point there and add rules specific to that journal.
+Each `quire_add` selects the agent again. For Claude Code, use `quire_add "$journal" --agent claude --watch` in the loop. Use `--prompt` instead of `--watch` to read existing caches without starting workers. The [prompt guide](prompt/README.md) covers placement, visibility, trackers and stopping a watcher.
 
 ## Developing Quire
 
-See the [architecture guide](docs/ARCHITECTURE.md) for how the commands, journals and prompt fit together.
+Use a separate worktree to try changes. Live journals use this checkout and running watchers reload edits to the refresh worker. See [AGENTS.md](AGENTS.md) and the [architecture guide](docs/ARCHITECTURE.md).
 
-Use Bash 5.1+, Git 2.41+, standard GNU utilities, flock and Python 3.14 in `~/.venv/default`. On Linux x86-64, install the development tools once per checkout. Run the [offline checks](docs/CHECK-GATE.md) before each toolkit commit.
+The development checks require Git 2.41+ and Python 3.14 in `~/.venv/default`. On Linux x86-64, install the development tools once per checkout. Run the [offline checks](docs/CHECK-GATE.md) before each toolkit commit.
 
 ```bash
 ./tools/install-checks

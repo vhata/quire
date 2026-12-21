@@ -1,20 +1,34 @@
-# One prompt for several quires
+# Journal badges in Bash
 
-`[ctx 23 a4] [inf 6 t2] [gdn 3 i3]` is an example. Each number after a quire label counts open Markdown actions. The letters show separate tracker counts. Labels leave commands like `infra todo` alone.
+`[gdn 1 inbox:1]` before your Bash prompt means the garden journal has one open project task and one inbox item awaiting triage. The short label `gdn` leaves the command `garden todo` unchanged.
 
-## Configure a journal
+## Show your first badge
 
-Give each journal a short label in `quire.toml` at its root. To start with local counts only, run the following from `~/src/quire` for an existing journal.
+Start with an [existing journal](../README.md) at `~/garden`, interactive Bash 5.1 or later and Python 3.14 in `~/.venv/default`. Include `.cache/` in the journal's `.gitignore`.
+
+The installer creates `~/garden/quire.toml` with local counts only. Skip this step if the file exists. The installer refuses to replace it.
 
 ```bash
-./prompt/install ~/garden gdn
+~/src/quire/prompt/install ~/garden gdn
 ```
 
-The installer creates only [the configuration](quire.toml.example) and refuses to replace an existing file. Ignore `.cache/` in the journal's Git settings. All prompt code stays in Quire.
+Review any existing [tracker settings](#settings) before refreshing. A refresh can contact Todoist or GitHub. Run one refresh to write the counts, then display them in this shell.
+
+```bash
+~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden
+source ~/src/quire/shell.sh
+quire_prompt_enable ~/garden
+```
+
+An empty journal shows `[gdn 0]`. Quire counts lines starting with `- [ ] ` in `projects/*/TODO.md` and `- ` in `inbox.md`. The prompt reads only cached counts, so no badge appears before the first refresh. A trailing `~` appears after 90 seconds.
+
+Repeat the refresh command after edits, or use `quire_prompt_enable ~/garden --watch` for automatic updates on Linux with `setsid`. To keep the badge in new terminals, put the `source` and `quire_prompt_enable` lines after your usual prompt setup in `~/.bashrc`.
+
+`quire_prompt_enable` leaves your journal command and agent choice alone. To register both the command and badge in one step, use `quire_add ~/garden --agent claude --prompt` for Claude Code or `quire_add ~/garden --prompt` for Codex. Replace `--prompt` with `--watch` for automatic updates.
 
 ## Choose the prompt order
 
-In interactive Bash 5.1 or later, put this loop after your normal prompt setup. Include only trusted journal paths and review their tracker settings before enabling refreshes.
+For several journals with optional trackers, the prompt might show `[ctx 23 a4] [inf 6 t2] [gdn 3 i3]`. To display badges in this order, use this loop after your normal prompt setup. Include only trusted journal paths and review their tracker settings before enabling refreshes.
 
 ```bash
 source ~/src/quire/shell.sh
@@ -24,7 +38,7 @@ for journal in ~/context ~/infra ~/garden; do
 done
 ```
 
-Use `quire_add "$journal" --watch` in place of `quire_prompt_enable` to register a journal command too. Omit `--watch` on `quire_prompt_enable` for a cache-only display.
+Omit `--watch` for a cache-only display. To register journal commands too, use the [registration loop](../README.md#choose-which-badges-to-show) with the appropriate agent for each journal.
 
 One hook renders the badges in loop order. Repeating a directory registers it once. Existing `PROMPT_COMMAND` entries stay in place. By default badges appear before your existing prompt. To position them yourself, use `PS1+='${QUIRE_PROMPT}'` while building `PS1` before the loop. Single quotes defer expansion until each prompt.
 
@@ -41,7 +55,7 @@ When upgrading from a version without automatic reload, stop the old worker once
 
 ## Settings
 
-Each section of `quire.toml` defines one badge. Labels start with a lowercase letter and can contain lowercase letters and digits. The default `path = "."` reads the journal containing the file. For multiple badges, use a different `path` in each section. Relative paths use the configuration directory. You can also use `~/` or an absolute path. Use the same logical path for registration and refresh if you enter the journal through a symlink. Keep credentials out of this file.
+Each section of [`quire.toml`](quire.toml.example) defines one badge and requires a `visibility` mode. Labels start with a lowercase letter and can contain lowercase letters and digits. The default `path = "."` reads the journal containing the file. For multiple badges, use a different `path` in each section. Relative paths use the configuration directory. You can also use `~/` or an absolute path. Use the same logical path for registration and refresh if you enter the journal through a symlink. Keep credentials out of this file.
 
 | Mode | When it appears |
 | --- | --- |
@@ -52,7 +66,7 @@ Each section of `quire.toml` defines one badge. Labels start with a lowercase le
 
 Choose at most one optional tracker per quire. All active entries refresh regardless of the current directory. Fresh zero tracker counts are hidden.
 
-- `asana = true` shows `a4` for four overdue tasks from the work context's existing `.cache/asana`. Its own Asana refresher must keep that file current.
+- `asana = true` shows `a4` for four overdue tasks. Quire reads `.cache/asana` under the configured journal path. Supply a separate program to keep this file current with two lines, `overdue=4` and `checked=YYYY-MM-DD HH:MM` in local time.
 - `todoist = "Overdue infrastructure"` shows `t2` for two distinct tasks matching that saved Todoist filter. Use an existing filter restricted to the project and overdue tasks. Requires an authenticated `td`.
 - `issues = "owner/repo"` shows `i3` for three open issues assigned to you in that repository. Requires an authenticated `gh`.
 

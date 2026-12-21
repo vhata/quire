@@ -103,9 +103,9 @@ class QuireTests(unittest.TestCase):
         self.assertEqual((self.first / "inbox.md").read_text(), "# Inbox\n")
         self.assertEqual(self.shell("""
             export OLDPWD=$PWD/garden
-            if quire_add - --as dash; then exit 1; fi
-            quire_add ./- --as dash
-            dash now
+            if quire_add - --as quire_test_dash; then exit 1; fi
+            quire_add ./- --as quire_test_dash
+            quire_test_dash now
         """), "-\n")
 
     def test_launch_agent_in_selected_journal(self):
