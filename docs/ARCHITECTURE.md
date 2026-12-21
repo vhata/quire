@@ -67,6 +67,9 @@ tracker request is waiting on the network.
 
 ## Known rough edges
 
+- The prompt counts actions in hidden project directories. With Bash's
+  default glob settings, `todo` and `pick` skip them. Use visible project
+  directories to keep the lists and counts consistent.
 - A failed inbox commit leaves the capture on disk. Inspect and commit the
   edit before capturing again.
 - A detached watcher can fail silently after successful registration.
