@@ -128,14 +128,19 @@ journals' instructions alone.
 
 ### Q9 — Add a skill to upgrade an existing journal
 
-Compare the selected journal with the [creation skill](new-quire/SKILL.md)
-and [journal conventions](JOURNAL.md) in the updated local checkout.
-Explain which updates already apply through shared files and propose any
-changes needed to the journal's layout, agent instructions or `quire.toml`.
-Wait for approval before editing. Preserve notes, custom instructions,
-settings and unrelated edits. Commit only approved changes locally.
+Start with a read-only comparison of the selected journal against the
+[creation skill](new-quire/SKILL.md) and [journal conventions](JOURNAL.md)
+in the updated local checkout. Explain which updates already apply through
+shared files. Preview any proposed edits to the journal's layout, agent
+instructions or `quire.toml` and wait for approval.
+
+Recognise an existing `@AGENTS.md` import or `CLAUDE.md` symlink to
+`AGENTS.md`. Avoid duplicating instructions or writing through the link.
+Preserve notes, custom instructions, settings and unrelated edits. Commit
+only approved changes locally.
 
 Document the upgrade in [README.md](README.md) for Claude Code and Codex.
-Test with disposable journals that declining leaves everything untouched,
-an approved upgrade preserves unrelated staged work, and running the skill
-again produces no further edits or commits.
+Test both ways of sharing instructions in disposable journals. Verify that
+an approved upgrade preserves custom settings and unrelated staged work.
+Declining the upgrade or rerunning it after success must leave the files,
+Git index and `HEAD` unchanged.
