@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Opt in to Quire's pre-commit check for this clone.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")"
+if [[ ! -e .git || ! -x .githooks/pre-commit ]]; then
+    echo 'Run ./setup from a Quire Git checkout with an executable pre-commit hook.' >&2
+    exit 1
+fi
+
+if configured=$(git config --get core.hooksPath); then
+    if [[ $configured == .githooks ]]; then
+        echo 'Quire hooks are already enabled.'
+        exit 0
+    fi
+    printf 'Refusing to replace core.hooksPath (%s).\n' "$configured" >&2
+    exit 1
+fi
+
+hooks=$(git rev-parse --git-path hooks)
+for hook in "$hooks"/*; do
+    if [[ -f $hook && -x $hook && $hook != *.sample ]]; then
+        printf 'Refusing to disable an existing hook (%s).\n' "$hook" >&2
+        exit 1
+    fi
+done
+
+git config --local core.hooksPath .githooks
+echo 'Enabled the Quire pre-commit hook for this clone.'

@@ -20,7 +20,7 @@ fi
 
 # Check for secrets before linters can print the offending lines.
 gitleaks dir --no-banner --redact --verbose .
-scripts=(check tools/install-checks shell.sh bin/* prompt/install prompt/prompt.sh)
+scripts=(check tools/install-checks setup .githooks/pre-commit shell.sh bin/* prompt/install prompt/prompt.sh)
 for script in "${scripts[@]}"; do
     bash -n "$script"
 done
@@ -28,5 +28,6 @@ done
 shellcheck -s bash "${scripts[@]}"
 ruff check --isolated --target-version py314 --no-cache --select E4,E7,E9,F .
 "$python" -B tests/test_repository.py
+"$python" -B tests/test_hooks.py
 "$python" -B test_quire.py
 "$python" -B prompt/test_prompt.py

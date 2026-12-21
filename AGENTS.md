@@ -22,7 +22,9 @@ lands, remove it and include its ID in the commit message.
 ## Before committing
 
 Run `./check` from the repository root before every toolkit commit. It must
-pass. Use disposable Git journals and mock external trackers. Read the
+pass. Install missing tools with `./tools/install-checks`. The optional
+pre-commit hook checks the staged snapshot. Keep pushes free of local
+checks. Use disposable Git journals and mock external trackers. Read the
 [check gate](docs/CHECK-GATE.md) for coverage gaps and run any additional
 checks your change needs.
 

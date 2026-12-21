@@ -1,7 +1,7 @@
 # The check gate
 
 Run [`./check`](../check) from the repository root. It must pass before
-every Quire toolkit commit. Run it manually. Quire installs no Git hook.
+every Quire toolkit commit. The checks and hook require Git 2.41 or later.
 
 ## Development tools
 
@@ -15,6 +15,23 @@ Alternatively, provide ShellCheck, Ruff and Gitleaks on `PATH` and make
 PyYAML importable in the same interpreter. See [the pins](../tools/checks.txt)
 and the installer for tested versions. The toolkit itself needs none of
 these development dependencies.
+
+## Enable the pre-commit hook
+
+After installing the tools, run [`./setup`](../setup) once in a trusted
+clone. It sets `core.hooksPath` to `.githooks` in this repository's local
+Git configuration. It refuses to replace another hook path or disable
+existing executable hooks. To undo that setting, run
+`git config --local --unset core.hooksPath`.
+
+Linked worktrees share the setting. Each uses its own checked-out hook
+and tools. Install the tools in each worktree or point `QUIRE_CHECK_TOOLS`
+at an existing installation directory. Quire installs no pre-push hook.
+
+The [hook](../.githooks/pre-commit) exports the tree Git proposes to commit,
+then runs its `./check` in a temporary directory. Unstaged edits and
+untracked files stay out of the snapshot. A failure leaves your index
+and working files alone. Stage the fix before retrying the commit.
 
 ## Running the checks
 
@@ -34,6 +51,8 @@ these development dependencies.
 
 ## What the tests cover
 
+- [Hook tests](../tests/test_hooks.py) use disposable repositories to check
+  installation, partial staging, checkout attributes, deletions and failures.
 - [Command tests](../test_quire.py) create temporary Git journals and check
   command names, journal isolation, agent dispatch, inbox edits, unrelated
   staged files and separate prompt caches.

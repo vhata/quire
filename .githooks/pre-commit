@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+snapshot=$(mktemp -d)
+trap 'rm -rf -- "$snapshot"' EXIT
+
+# Use the proposed tree for both the file list and checkout attributes.
+# This excludes intent-to-add entries and unstaged .gitattributes edits.
+tree=$(git write-tree)
+git ls-tree -r -z --name-only "$tree" |
+    git --attr-source="$tree" checkout-index --ignore-skip-worktree-bits --prefix="$snapshot/" -z --stdin
+
+if [[ ! -f $snapshot/check || ! -x $snapshot/check || -L $snapshot/check ]]; then
+    echo 'Stage an executable ./check before committing.' >&2
+    exit 1
+fi
+export QUIRE_CHECK_TOOLS="${QUIRE_CHECK_TOOLS:-$PWD/.cache/check-tools}"
+if [[ $QUIRE_CHECK_TOOLS != /* ]]; then
+    QUIRE_CHECK_TOOLS="$PWD/$QUIRE_CHECK_TOOLS"
+fi
+
+# The tests create disposable repositories. Leave the caller's Git context
+# behind, especially GIT_INDEX_FILE.
+variables=$(git rev-parse --local-env-vars)
+while read -r name; do unset "$name"; done <<< "$variables"
+(CDPATH='' cd -- "$snapshot" && ./check)
