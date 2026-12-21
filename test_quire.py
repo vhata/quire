@@ -1,8 +1,9 @@
-"""Exercise the shared toolkit against journals containing only notes."""
+"""Exercise the shared toolkit against journals containing only notes and config."""
 
 from pathlib import Path
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -19,19 +20,20 @@ class QuireTests(unittest.TestCase):
                         GIT_AUTHOR_EMAIL="test@example.org", GIT_COMMITTER_EMAIL="test@example.org")
         for key in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"):
             self.env.pop(key, None)
-        self.first = self.create("garden")
-        self.second = self.create("my trips")
+        self.first = self.create("garden", "gdn")
+        self.second = self.create("my trips", "trv")
 
     def command(self, root, *args):
         return subprocess.run(args, cwd=root, env=self.env, text=True, capture_output=True,
                               check=True).stdout
 
-    def create(self, name):
+    def create(self, name, label):
         root = self.base / name
         (root / "projects/one").mkdir(parents=True)
         (root / "projects/one/TODO.md").write_text(f"- [ ] Visit {name}\n")
         (root / "NOW.md").write_text(name + "\n")
         (root / "inbox.md").write_text("# Inbox\n")
+        (root / "quire.toml").write_text(f'[{label}]\nvisibility="always"\n')
         self.command(root, "git", "init", "-q")
         self.command(root, "git", "add", "inbox.md")
         self.command(root, "git", "commit", "-qm", "Seed inbox")
@@ -72,6 +74,7 @@ class QuireTests(unittest.TestCase):
 
     def test_cli_and_existing_inbox_edits(self):
         cli = TOOLKIT / "bin/quire"
+        (self.first / "quire.toml").unlink()
         self.assertEqual(self.command(self.base, cli, self.first, "now"), "garden\n")
         inbox = self.first / "inbox.md"
         inbox.write_text("# Inbox\n- in progress\n")
@@ -91,7 +94,7 @@ class QuireTests(unittest.TestCase):
         self.assertEqual(output, "garden\n")
 
     def test_dash_cannot_redirect_a_capture_to_previous_directory(self):
-        self.create("-")
+        self.create("-", "dash")
         with self.assertRaises(subprocess.CalledProcessError):
             self.shell("""
                 export OLDPWD=$PWD/garden
@@ -116,6 +119,21 @@ class QuireTests(unittest.TestCase):
             garden morning
         """)
         self.assertEqual(output, f"{self.first}\ntriage\n{self.first}\nmorning\n")
+
+    def test_separate_prompt_caches(self):
+        for root in self.first, self.second:
+            self.command(self.base, sys.executable, "-B", TOOLKIT / "prompt/refresh.py", root)
+            self.assertTrue((root / ".cache/quire/counts").is_file())
+        output = self.shell("""
+            quire_add garden --prompt
+            quire_add "my trips" --as travel --prompt
+            source "$1/shell.sh"
+            quire_add garden --prompt
+            cd /
+            travel now
+            printf '%s' "$QUIRE_PROMPT"
+        """)
+        self.assertEqual(output, "my trips\n[gdn 1] [trv 1] ")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Quire
 
-A quire is a Git journal for related projects. Keep one for work, another for personal infrastructure and another for the garden. Each journal owns its notes and history. One Quire checkout supplies the commands and agent instructions.
+A quire is a Git journal for related projects. Keep one for work, another for personal infrastructure and another for the garden. Each journal owns its notes and history. One Quire checkout supplies the commands, prompt and agent instructions.
 
 ## Open a journal
 
@@ -26,15 +26,25 @@ The folder name becomes the command. Use `quire_add "$HOME/my trips" --as travel
 
 Without a shell function, run `~/src/quire/bin/quire ~/garden todo` from any directory. The journal needs `projects/` and `inbox.md`. No scripts or links are needed inside it.
 
+## Choose which badges to show
+
+Add `--prompt` to read cached counts after a refresh. This option uses [quire.toml](prompt/quire.toml.example) at the journal root. Register journals in the order you want to see them.
+
+```bash
+source ~/src/quire/shell.sh
+for journal in ~/context ~/infra ~/garden; do
+    [[ -r "$journal/quire.toml" ]] || continue
+    quire_add "$journal" --prompt
+done
+```
+
+The [prompt guide](prompt/README.md) explains visibility, placement and how to refresh counts. Loading `shell.sh` alone leaves your prompt alone.
+
 The [journal conventions](JOURNAL.md) cover priorities, project files and automatic local commits. Each journal's agent instructions point there and add rules specific to that journal.
-
-## Cache local counts
-
-The [prompt guide](prompt/README.md) shows how to configure a journal and refresh its task and inbox counts.
 
 ## Developing Quire
 
-See the [architecture guide](docs/ARCHITECTURE.md) for how the commands and journals fit together.
+See the [architecture guide](docs/ARCHITECTURE.md) for how the commands, journals and prompt fit together.
 
 Use Bash 5.1+, Git, standard GNU utilities, flock and Python 3.14 in `~/.venv/default`. Run the [offline checks](docs/CHECK-GATE.md) from the repository root before each toolkit commit.
 

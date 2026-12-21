@@ -1,7 +1,7 @@
 # Developing Quire
 
-This checkout supplies commands for independent journals. Use a separate
-worktree to try other branches. The automatic commit
+This checkout supplies the commands and prompt used by live
+journals. Use a separate worktree to try other branches. The automatic commit
 rules in [JOURNAL.md](JOURNAL.md) apply only to journal notes.
 
 Read [README.md](README.md) for the public interface and the
@@ -15,6 +15,8 @@ lands, remove it and include its ID in the commit message.
   instructions and optional `quire.toml`.
 - Commands registered by `quire_add` must work from any directory. Keep
   captures and commits in the selected journal and preserve unrelated edits.
+- Render [prompt badges](prompt/README.md) from local caches using Bash
+  builtins only. Keep directory scans in the refresh worker.
 
 ## Before committing
 

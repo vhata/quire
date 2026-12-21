@@ -7,9 +7,10 @@ Markdown, local agent instructions and an optional `quire.toml`.
 
 | Component | Responsibility |
 | --- | --- |
-| [shell.sh](../shell.sh) | Registers a Bash command per journal. |
+| [shell.sh](../shell.sh) | Registers a Bash command per journal and optionally enables its prompt badges. |
 | [bin/quire](../bin/quire) | Selects the journal and dispatches commands to shared helpers or the chosen agent. |
 | [prompt/refresh.py](../prompt/refresh.py) | Reads configuration, counts local actions and inbox items and writes the cache. |
+| [prompt/prompt.sh](../prompt/prompt.sh) | Registers one Bash hook and renders cached badges in registration order. |
 
 ## Contracts
 
@@ -32,7 +33,7 @@ The worker reads `quire.toml` at startup. It holds a per-journal lock and
 atomically replaces `.cache/quire/counts`. Each enabled entry produces one
 tab-separated row with these fields in order.
 
-1. Logical absolute journal path
+1. Logical absolute path used to match Bash's `$PWD`
 2. Visibility mode
 3. Badge label
 4. Open action count
@@ -40,7 +41,9 @@ tab-separated row with these fields in order.
 6. Reserved badge field (`-`)
 7. Expiry in Unix seconds
 
-Keep task titles and credentials out of the cache. See the [prompt guide](../prompt/README.md) for settings.
+Change the Python writer and Bash reader together. Keep task titles and
+credentials out of the cache. See the [prompt guide](../prompt/README.md)
+for visibility, stale counts and refreshing the cache.
 
 ## Invariants
 
@@ -51,14 +54,19 @@ Keep task titles and credentials out of the cache. See the [prompt guide](../pro
 - [dump](../bin/dump) checks the Git root and refuses pending inbox edits.
   Hold the directory lock through atomic replacement and the inbox-only commit
   so concurrent captures stay separate and unrelated staged files stay staged.
+- Sourcing the shell helpers leaves the prompt alone. Rendering uses only
+  Bash builtins and local cache reads.
 
 ## Why it is this way
 
 Keeping helpers in one checkout lets journals share fixes without copying
 scripts into each Git history. Plain Markdown keeps notes readable with
-ordinary shell tools.
+ordinary shell tools. The cache lets Bash draw the prompt without scanning
+project directories.
 
 ## Known rough edges
 
 - A failed inbox commit leaves the capture on disk. Inspect and commit the
   edit before capturing again.
+- For `local` visibility, use the same logical path for registration,
+  refresh and navigation. A symlink and its target can match differently.

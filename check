@@ -3,7 +3,7 @@
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")"
 
-for script in check shell.sh bin/quire bin/dump bin/pick bin/todo prompt/install; do
+for script in check shell.sh bin/quire bin/dump bin/pick bin/todo prompt/install prompt/prompt.sh; do
     bash -n "$script"
 done
 

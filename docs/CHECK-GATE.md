@@ -17,10 +17,11 @@ Rerun the full gate after fixing it.
 ## What the tests cover
 
 - [Command tests](../test_quire.py) create temporary Git journals and check
-  command names, journal isolation, agent dispatch, inbox edits and
-  unrelated staged files.
-- [Prompt tests](../prompt/test_prompt.py) check configuration installation
-  and the local counts written to the cache.
+  command names, journal isolation, agent dispatch, inbox edits, unrelated
+  staged files and separate prompt caches.
+- [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,
+  badge order and visibility, logical paths, existing prompt hooks, rendering
+  without external commands, malformed data and stale counts.
 
 ## What the gate cannot see
 
