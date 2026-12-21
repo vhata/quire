@@ -44,7 +44,8 @@ and working files alone. Stage the fix before retrying the commit.
    and run Ruff on Python files.
 3. Run [repository checks](../tests/test_repository.py) for whitespace,
    skill metadata, links and templates.
-4. Run the command and prompt suites below. To investigate failures, use
+4. Run the [hook tests](../tests/test_hooks.py) in disposable Git repositories.
+5. Run the command and prompt suites below. To investigate failures, use
    `~/.venv/default/bin/python -B test_quire.py -v` or
    `~/.venv/default/bin/python -B prompt/test_prompt.py -v`.
 
