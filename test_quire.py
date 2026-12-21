@@ -105,6 +105,18 @@ class QuireTests(unittest.TestCase):
             dash now
         """), "-\n")
 
+    def test_launch_agent_in_selected_journal(self):
+        stub = self.base / "stub agent"
+        stub.write_text('#!/bin/sh\npwd\necho "$1"\n')
+        stub.chmod(0o700)
+        output = self.shell("""
+            quire_add garden --agent "$PWD/stub agent"
+            cd /
+            garden triage
+            garden morning
+        """)
+        self.assertEqual(output, f"{self.first}\ntriage\n{self.first}\nmorning\n")
+
 
 if __name__ == "__main__":
     unittest.main()

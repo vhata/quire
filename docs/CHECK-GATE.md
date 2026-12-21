@@ -15,10 +15,10 @@ Rerun the full gate after fixing it.
 ## What the tests cover
 
 - [Command tests](../test_quire.py) create temporary Git journals and check
-  command names, journal isolation, inbox edits and unrelated staged files.
+  command names, journal isolation, agent dispatch, inbox edits and
+  unrelated staged files.
 
 ## What the gate cannot see
 
-The tests use fresh Bash processes. Check compatibility with your existing
-shell functions in a disposable shell when changing registration. Concurrent
-captures and failed commits need separate checks.
+The suite uses a stub agent. Check interactive behavior, concurrent captures
+and recovery from failed commits separately.

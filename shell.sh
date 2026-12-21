@@ -1,15 +1,15 @@
 # Source once in Bash. Add trusted journal directories with quire_add.
 _QUIRE_HOME=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 1
-declare -gA _QUIRE_ROOTS
+declare -gA _QUIRE_ROOTS _QUIRE_AGENTS
 
 _quire_usage() {
-    echo 'usage: quire_add DIRECTORY [--as NAME]' >&2
+    echo 'usage: quire_add DIRECTORY [--as NAME] [--agent PROGRAM]' >&2
     return 2
 }
 
 quire_add() {
     if (( ! $# )); then _quire_usage; return; fi
-    local root name
+    local root name agent=codex
     if [[ -z $1 || $1 == - || ! -d $1/projects || ! -f $1/inbox.md ]]; then
         printf 'Expected projects/ and inbox.md in %s\n' "$1" >&2
         return 1
@@ -19,9 +19,9 @@ quire_add() {
     shift
     while (( $# )); do
         case $1 in
-            --as)
+            --as|--agent)
                 if [[ -z ${2-} ]]; then _quire_usage; return; fi
-                name=$2
+                if [[ $1 == --as ]]; then name=$2; else agent=$2; fi
                 shift 2 ;;
             *) _quire_usage; return ;;
         esac
@@ -35,10 +35,11 @@ quire_add() {
         return 1
     fi
     _QUIRE_ROOTS[$name]=$root
+    _QUIRE_AGENTS[$name]=$agent
     # Only the validated function name enters the definition. All user data,
     # including paths and command arguments, is expanded at invocation time.
     eval "function $name" '{
-        QUIRE_COMMAND=${FUNCNAME[0]} \
+        QUIRE_COMMAND=${FUNCNAME[0]} QUIRE_AGENT=${_QUIRE_AGENTS[${FUNCNAME[0]}]} \
             "$_QUIRE_HOME/bin/quire" "${_QUIRE_ROOTS[${FUNCNAME[0]}]}" "$@"
     }'
 }

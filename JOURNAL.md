@@ -15,11 +15,13 @@ Read the journal's `NOW.md` first. For the project at hand, read its README and 
 ## Requests
 
 - **dump** — Capture the thought in the user's words with `~/src/quire/bin/quire . dump` from the journal root. Keep one `- ` line per thought, newest first under `## YYYY-MM-DD` in `inbox.md`. Confirm briefly and leave sorting for later.
+- **triage** — Propose a project action, note or dismissal for each inbox item. Wait for agreement before moving or removing it.
+- **morning** — Read each active project's status and actions. Check relevant local sources and read-only diagnostics. Refresh facts, tasks and Up next together. Report changes, anything unverifiable and the next actions. Leave external changes and inbox triage out of this routine.
 
 ## Local note commits
 
 - Commit each logical note change immediately without asking. Keep commits local. Never push automatically.
-- The dump command commits each capture itself.
+- The dump command commits each capture itself. Commit an approved triage as one change, including the inbox and destination files. During morning, commit once per changed project with its matching `NOW.md` updates. Skip empty commits.
 - Use a short imperative subject prefixed by the project or file. Keep reorganizations separate from content edits.
 - Check `git status` before and after. Stage only the intended notes and use `git commit --only -m '…' -- <paths>` so unrelated staged files stay staged. If a file also contains someone else's edits, isolate your changes or leave it pending and explain.
 - This standing permission covers the journal. Leave unrelated work alone. If a commit fails, preserve the edits and report what remains uncommitted.
