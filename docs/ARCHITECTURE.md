@@ -30,7 +30,7 @@ live outside `projects/`.
 
 ### Prompt cache
 
-The worker reads `quire.toml` at startup. It holds a per-journal lock and
+The worker reads `quire.toml` each cycle. It holds a per-journal lock and
 atomically replaces `.cache/quire/counts`. Each enabled entry produces one
 tab-separated row with these fields in order.
 
@@ -54,6 +54,11 @@ its Linux `/proc` start time under `.cache/quire/`. This lets the worker
 recognize PID reuse and prune dead shells without writes from the prompt.
 It exits after five minutes with no live registrations. A registration lock
 keeps a new shell from slipping between the final check and worker exit.
+
+Apply the entire configuration together. Reuse unchanged trackers to keep
+their last counts and poll deadlines. A malformed edit pauses all polling
+until the next valid configuration so a removed tracker is never queried
+as a fallback.
 
 ## Invariants
 
@@ -82,8 +87,7 @@ tracker request is waiting on the network.
 - A failed inbox commit leaves the capture on disk. Inspect and commit the
   edit before capturing again.
 - A detached watcher can fail silently after successful registration.
-  Stop the worker and run a foreground refresh to diagnose configuration
-  errors. Restart after changing settings. Last successful tracker counts
-  live only in worker memory.
+  Run a foreground refresh to diagnose configuration errors. Last successful
+  tracker counts live only in worker memory.
 - For `local` visibility, use the same logical path for registration,
   refresh and navigation. A symlink and its target can match differently.

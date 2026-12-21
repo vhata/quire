@@ -193,6 +193,60 @@ class PromptTests(unittest.TestCase):
         self.assertIn("already running", result.stderr)
         self.assertFalse(self.counts.exists())
 
+    def test_watch_requires_a_journal_config_before_creating_cache(self):
+        missing = self.base / "missing"
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", missing, "--watch"],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("quire.toml", result.stderr)
+        self.assertFalse(missing.exists())
+
+    def test_watch_reloads_config_without_repolling_unchanged_trackers(self):
+        initial = '[inf]\nvisibility="always"\ntodoist="home"\n'
+        self.config.write_text(initial)
+        self.query.side_effect = [[{"id": "1"}], []]
+        edits = [
+            ([("inf", "t1")], initial + '[gdn]\nvisibility="local"\n'),
+            ([("inf", "t1"), ("gdn", "-")], initial.replace("home", "work")),
+            ([("inf", "-")], '[inf]\nvisibility="off"\n'),
+            ([], None),
+        ]
+
+        def edit(interval):
+            expected, text = edits.pop(0)
+            rows = [line.split("\t") for line in self.counts.read_text().splitlines()]
+            self.assertEqual([(row[2], row[5]) for row in rows], expected)
+            if text is None:
+                self.config.unlink()
+            else:
+                self.config.write_text(text)
+
+        with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
+                patch.object(refresh.time, "sleep", side_effect=edit):
+            refresh.main()
+        self.assertFalse(edits)
+        self.assertEqual([call.args[3] for call in self.query.call_args_list], ["home", "work"])
+
+    def test_bad_edit_pauses_refresh_until_repaired(self):
+        self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
+        snapshots = []
+
+        def edit(interval):
+            snapshots.append(self.counts.read_bytes())
+            if len(snapshots) == 1:
+                (self.base / "infra/inbox.md").write_text("- changed\n")
+                self.config.write_text('[bad')
+            elif len(snapshots) == 2:
+                self.config.write_text('[fixed]\npath="infra"\nvisibility="always"')
+            else:
+                (self.cache / "stop").touch()
+
+        with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
+                patch.object(refresh.time, "sleep", side_effect=edit):
+            refresh.main()
+        self.assertEqual(snapshots[0], snapshots[1])
+        self.assertIn(b"\tfixed\t1\t1\t", snapshots[2])
+
     def test_shell_identity_and_journal_isolation(self):
         pid = os.getpid()
         stale = self.cache / f"shell-{pid}-0"

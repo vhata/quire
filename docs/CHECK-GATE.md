@@ -22,8 +22,8 @@ Rerun the full gate after fixing it.
 - [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,
   badge order and visibility, logical paths, existing prompt hooks, rendering
   without external commands, malformed data and stale tracker counts.
-  They check shell identity and simulate registration, idle expiry and
-  explicit stop requests.
+  They check shell identity and simulate registration, idle expiry,
+  configuration edits, malformed settings, recovery and explicit stops.
 
 ## What the gate cannot see
 

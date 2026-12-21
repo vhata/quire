@@ -16,6 +16,7 @@ import tomllib
 LOCAL_SECONDS = 30
 TRACKER_SECONDS = 600
 IDLE_SECONDS = 300
+CONFIG_ERRORS = (OSError, ValueError, TypeError, AttributeError, RuntimeError)
 
 
 @dataclass
@@ -129,6 +130,16 @@ class Tracker:
         return self.badge
 
 
+def load_trackers(config, previous=()):
+    # Preserve poll deadlines and last-good counts only for unchanged entries.
+    by_label = {tracker.quire.label: tracker for tracker in previous}
+    trackers = []
+    for quire in load(config):
+        old = by_label.get(quire.label)
+        trackers.append(old if old and old.quire == quire else Tracker(quire))
+    return trackers
+
+
 def row(tracker):
     w = tracker.quire
     try:
@@ -183,10 +194,15 @@ def main():
     parser.add_argument("--shell-pid", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = Path(os.path.abspath(args.directory.expanduser()))
-    try:
-        trackers = [Tracker(w) for w in load(root / "quire.toml")]
-    except (OSError, ValueError, TypeError, AttributeError) as exc:
-        parser.error(f"cannot load {root / 'quire.toml'}: {exc}")
+    config = root / "quire.toml"
+    if not config.is_file():
+        parser.error(f"cannot find {config}")
+    trackers = []
+    if not args.watch:
+        try:
+            trackers = load_trackers(config)
+        except CONFIG_ERRORS as exc:
+            parser.error(f"cannot load {config}: {exc}")
     cache = root / ".cache/quire"
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Serialize registrations with the final idle check. Release the worker
@@ -209,7 +225,7 @@ def main():
         stop.unlink(missing_ok=True)
         idle_since = None
         while True:
-            if not (root / "quire.toml").is_file() or stop.exists():
+            if not config.is_file() or stop.exists():
                 return
             if active_shells(cache):
                 idle_since = None
@@ -218,7 +234,14 @@ def main():
             elif time.monotonic() - idle_since >= IDLE_SECONDS:
                 return
             fcntl.flock(registration, fcntl.LOCK_UN)
-            refresh(trackers, cache)
+            try:
+                trackers = load_trackers(config, trackers)
+            except CONFIG_ERRORS:
+                # An edit may be incomplete. Leave the snapshot to age and
+                # avoid querying trackers the user may be removing.
+                pass
+            else:
+                refresh(trackers, cache)
             time.sleep(LOCAL_SECONDS)
             fcntl.flock(registration, fcntl.LOCK_EX)
 
