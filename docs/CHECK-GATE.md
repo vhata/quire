@@ -6,10 +6,12 @@ every Quire toolkit commit. Run it manually. Quire installs no Git hook.
 The script uses Bash and the Python 3.14 environment at `~/.venv/default`.
 It runs the following steps in order and exits nonzero at the first failure.
 
-1. Check Bash syntax with `bash -n` for the gate, shell helpers and commands.
+1. Check Bash syntax with `bash -n` for the gate, shell helpers, commands
+   and prompt installer.
 2. Run `~/.venv/default/bin/python -B test_quire.py`.
+3. Run `~/.venv/default/bin/python -B prompt/test_prompt.py`.
 
-To investigate a failure, append `-v` to the Python command.
+To investigate a failure, append `-v` to the relevant Python command.
 Rerun the full gate after fixing it.
 
 ## What the tests cover
@@ -17,6 +19,8 @@ Rerun the full gate after fixing it.
 - [Command tests](../test_quire.py) create temporary Git journals and check
   command names, journal isolation, agent dispatch, inbox edits and
   unrelated staged files.
+- [Prompt tests](../prompt/test_prompt.py) check configuration installation
+  and the local counts written to the cache.
 
 ## What the gate cannot see
 

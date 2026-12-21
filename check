@@ -3,8 +3,9 @@
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")"
 
-for script in check shell.sh bin/quire bin/dump bin/pick bin/todo; do
+for script in check shell.sh bin/quire bin/dump bin/pick bin/todo prompt/install; do
     bash -n "$script"
 done
 
 ~/.venv/default/bin/python -B test_quire.py
+~/.venv/default/bin/python -B prompt/test_prompt.py

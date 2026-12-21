@@ -1,0 +1,11 @@
+# Labels are for display only. Paths default to this directory.
+[inf]
+visibility = "always"
+
+# [ctx]
+# path = "~/context"
+# visibility = "local"
+
+# [gdn]
+# path = "~/garden"
+# visibility = "attention"

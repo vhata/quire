@@ -11,8 +11,8 @@ lands, remove it and include its ID in the commit message.
 
 ## Keep journals independent
 
-- Keep shared code here. Journals own their notes, Git history and local
-  instructions.
+- Keep shared code here. Journals own their notes, Git history, local
+  instructions and optional `quire.toml`.
 - Commands registered by `quire_add` must work from any directory. Keep
   captures and commits in the selected journal and preserve unrelated edits.
 

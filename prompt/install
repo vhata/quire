@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Configure local counts only. The renderer and worker stay in Quire.
+set -eu
+if (( $# != 2 )) || [[ ! -d $1 || ! $2 =~ ^[a-z][a-z0-9]*$ ]]; then
+    echo 'usage: prompt/install QUIRE_DIRECTORY shortlabel' >&2
+    exit 2
+fi
+config=$1/quire.toml
+if [[ -e $config || -L $config ]]; then
+    printf 'Refusing to replace %s\n' "$config" >&2
+    exit 1
+fi
+set -C
+printf '[%s]\nvisibility = "always"\n' "$2" > "$config"
+printf 'Configured [%s] in %s\n' "$2" "$config"

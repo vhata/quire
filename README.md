@@ -28,6 +28,10 @@ Without a shell function, run `~/src/quire/bin/quire ~/garden todo` from any dir
 
 The [journal conventions](JOURNAL.md) cover priorities, project files and automatic local commits. Each journal's agent instructions point there and add rules specific to that journal.
 
+## Cache local counts
+
+The [prompt guide](prompt/README.md) shows how to configure a journal and refresh its task and inbox counts.
+
 ## Developing Quire
 
 See the [architecture guide](docs/ARCHITECTURE.md) for how the commands and journals fit together.

@@ -3,12 +3,13 @@
 ## Layout
 
 One checkout serves several independent Git journals. A journal contains
-Markdown and local agent instructions.
+Markdown, local agent instructions and an optional `quire.toml`.
 
 | Component | Responsibility |
 | --- | --- |
 | [shell.sh](../shell.sh) | Registers a Bash command per journal. |
 | [bin/quire](../bin/quire) | Selects the journal and dispatches commands to shared helpers or the chosen agent. |
+| [prompt/refresh.py](../prompt/refresh.py) | Reads configuration, counts local actions and inbox items and writes the cache. |
 
 ## Contracts
 
@@ -21,8 +22,25 @@ The resulting command calls `bin/quire DIR ACTION …`. The dispatcher requires
 journal's instructions.
 
 [todo](../bin/todo) shows project TODO files. [pick](../bin/pick) samples
-lines starting with `- [ ] ` in `projects/*/TODO.md`. Archived projects
+lines starting with `- [ ] ` in `projects/*/TODO.md`. The prompt counts the
+same checkbox format and counts `- ` lines in `inbox.md`. Archived projects
 live outside `projects/`.
+
+### Prompt cache
+
+The worker reads `quire.toml` at startup. It holds a per-journal lock and
+atomically replaces `.cache/quire/counts`. Each enabled entry produces one
+tab-separated row with these fields in order.
+
+1. Logical absolute journal path
+2. Visibility mode
+3. Badge label
+4. Open action count
+5. Inbox count
+6. Reserved badge field (`-`)
+7. Expiry in Unix seconds
+
+Keep task titles and credentials out of the cache. See the [prompt guide](../prompt/README.md) for settings.
 
 ## Invariants
 
