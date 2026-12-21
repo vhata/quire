@@ -51,7 +51,8 @@ quire_prompt_enable() {
             echo 'quire_prompt_enable --watch needs setsid and ~/.venv/default/bin/python' >&2
             return 1
         fi
-        setsid -f "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" --watch \
+        setsid -f "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" \
+            --watch --shell-pid "$BASHPID" \
             </dev/null >/dev/null 2>&1 || return 1
     fi
     for dir in "${_QUIRE_PROMPT_DIRS[@]}"; do

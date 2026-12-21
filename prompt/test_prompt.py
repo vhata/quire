@@ -1,6 +1,8 @@
 """Offline tests. Each test gets a private set of quires and a fresh cache."""
 
 from pathlib import Path
+import fcntl
+import os
 import subprocess
 import sys
 import tempfile
@@ -153,6 +155,60 @@ class PromptTests(unittest.TestCase):
             refresh.main()
         sleep.assert_called_once()
         self.assertFalse(self.counts.exists())
+
+    def test_watch_expires_after_last_shell_leaves(self):
+        self.configure('[inf]\nvisibility="always"')
+        now = 0
+
+        def tick(interval):
+            nonlocal now
+            now += interval
+            if now == refresh.IDLE_SECONDS:
+                # A new terminal registers even while the first worker owns the lock.
+                with patch.object(sys, "argv", [*sys.argv, "--shell-pid", str(os.getpid())]), \
+                        patch.object(sys, "stderr"), \
+                        self.assertRaises(SystemExit) as busy:
+                    refresh.main()
+                self.assertEqual(busy.exception.code, 0)
+            if now == 2 * refresh.IDLE_SECONDS:
+                self.assertTrue(refresh.active_shells(self.cache))
+                for marker in self.cache.glob("shell-*"):
+                    marker.unlink()
+            self.assertLessEqual(now, 3 * refresh.IDLE_SECONDS)
+
+        with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
+                patch.object(refresh.time, "monotonic", side_effect=lambda: now), \
+                patch.object(refresh.time, "sleep", side_effect=tick):
+            refresh.main()
+        self.assertEqual(now, 3 * refresh.IDLE_SECONDS)
+        with (self.cache / "lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_one_shot_does_not_wait_for_another_refresh(self):
+        self.configure('[inf]\nvisibility="always"')
+        with (self.cache / "registration").open("a") as busy:
+            fcntl.flock(busy, fcntl.LOCK_EX)
+            result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", self.base],
+                                    capture_output=True, text=True, timeout=5, check=True)
+        self.assertIn("already running", result.stderr)
+        self.assertFalse(self.counts.exists())
+
+    def test_shell_identity_and_journal_isolation(self):
+        pid = os.getpid()
+        stale = self.cache / f"shell-{pid}-0"
+        stale.touch()
+        self.assertFalse(refresh.active_shells(self.cache))
+        self.assertFalse(stale.exists())
+        with subprocess.Popen(["sleep", "30"]) as shell:
+            try:
+                marker = refresh.shell_marker(self.cache, shell.pid)
+                marker.touch()
+                self.assertTrue(refresh.active_shells(self.cache))
+                self.assertFalse(refresh.active_shells(self.base / "garden"))
+            finally:
+                shell.terminate()
+        self.assertFalse(refresh.active_shells(self.cache))
+        self.assertFalse(marker.exists())
 
     def test_malformed_or_partial_filter_is_not_zero(self):
         for data in ({"sections": {}}, {"sections": ""}, {"results": [], "next_cursor": "more"}):

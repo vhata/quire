@@ -46,6 +46,15 @@ Change the Python writer and Bash reader together. Keep task titles and
 credentials out of the cache. See the [prompt guide](../prompt/README.md)
 for visibility, stale counts and worker lifecycle.
 
+### Watcher lifetime
+
+Each Bash `--watch` registration passes its shell PID to the detached worker.
+Before trying to take the worker lock, each contender records that PID and
+its Linux `/proc` start time under `.cache/quire/`. This lets the worker
+recognize PID reuse and prune dead shells without writes from the prompt.
+It exits after five minutes with no live registrations. A registration lock
+keeps a new shell from slipping between the final check and worker exit.
+
 ## Invariants
 
 - Only a validated Bash identifier enters a generated function definition.

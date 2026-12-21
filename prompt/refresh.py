@@ -15,6 +15,7 @@ import tomllib
 
 LOCAL_SECONDS = 30
 TRACKER_SECONDS = 600
+IDLE_SECONDS = 300
 
 
 @dataclass
@@ -151,10 +152,35 @@ def refresh(trackers, cache):
     os.replace(file.name, cache / "counts")
 
 
+def shell_marker(cache, pid):
+    # Linux stat field 22 distinguishes a shell from a reused PID. The
+    # process name in parentheses may itself contain spaces and ')'.
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    if fields[0] == b"Z":
+        return None
+    return cache / f"shell-{pid}-{int(fields[19])}"
+
+
+def active_shells(cache):
+    active = False
+    for marker in cache.glob("shell-*-*"):
+        match = re.fullmatch(r"shell-(\d+)-\d+", marker.name)
+        if match:
+            if marker == shell_marker(cache, match[1]):
+                active = True
+            else:
+                marker.unlink(missing_ok=True)
+    return active
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--shell-pid", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = Path(os.path.abspath(args.directory.expanduser()))
     try:
@@ -163,21 +189,38 @@ def main():
         parser.error(f"cannot load {root / 'quire.toml'}: {exc}")
     cache = root / ".cache/quire"
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (cache / "lock").open("a") as lock:
+    # Serialize registrations with the final idle check. Release the worker
+    # lock first on exit so an arriving shell can always elect a successor.
+    with (cache / "registration").open("a") as registration, (cache / "lock").open("a") as lock:
         try:
+            flags = fcntl.LOCK_EX if args.watch else fcntl.LOCK_EX | fcntl.LOCK_NB
+            fcntl.flock(registration, flags)
+            if args.watch and args.shell_pid:
+                marker = shell_marker(cache, args.shell_pid)
+                if marker:
+                    marker.touch()
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             parser.exit(0, "Prompt refresh is already running.\n")
-        stop = cache / "stop"
-        if args.watch:
-            stop.unlink(missing_ok=True)
-        while True:
+        if not args.watch:
             refresh(trackers, cache)
-            if not args.watch:
-                break
-            time.sleep(LOCAL_SECONDS)
+            return
+        stop = cache / "stop"
+        stop.unlink(missing_ok=True)
+        idle_since = None
+        while True:
             if not (root / "quire.toml").is_file() or stop.exists():
-                break
+                return
+            if active_shells(cache):
+                idle_since = None
+            elif idle_since is None:
+                idle_since = time.monotonic()
+            elif time.monotonic() - idle_since >= IDLE_SECONDS:
+                return
+            fcntl.flock(registration, fcntl.LOCK_UN)
+            refresh(trackers, cache)
+            time.sleep(LOCAL_SECONDS)
+            fcntl.flock(registration, fcntl.LOCK_EX)
 
 
 if __name__ == "__main__":

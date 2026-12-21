@@ -30,9 +30,10 @@ One hook renders the badges in loop order. Repeating a directory registers it on
 
 ## Refresh and stop
 
-- `--watch` uses `setsid` and `~/.venv/default/bin/python` to start a detached worker. A lock allows one watcher per journal across terminals.
+- `--watch` uses `setsid` and `~/.venv/default/bin/python` to start a detached worker. All terminals watching the same journal share one worker.
+- On Linux, the worker checks registered shells through `/proc` each cycle. A quiet terminal still counts, even during a long command. Five minutes after the worker notices the last watching shell has closed, it exits. Registering with `--watch` again during that time keeps it alive. Cache-only prompts never keep a worker running.
 - For a one-time refresh or to diagnose configuration errors, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden` with the watcher stopped.
-- The worker outlives the shell. Remove the journal from the loop and run `touch ~/garden/.cache/quire/stop` to stop its watcher after the current refresh and sleep. Wait for shutdown before restarting after configuration changes. Other journals continue refreshing.
+- To stop early, remove the journal from the loop and run `touch ~/garden/.cache/quire/stop`. The watcher exits after the current refresh and sleep. Wait for shutdown before restarting after configuration changes. Other journals continue refreshing.
 
 ## Settings
 
