@@ -134,6 +134,24 @@ class PromptTests(unittest.TestCase):
         )
         self.assertEqual(output, "[inf 1] ")
 
+    def test_watcher_stops_in_its_own_cache(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        cache = root / ".cache/quire"
+
+        def signal_stop(interval):
+            self.assertFalse((cache / "stop").exists())
+            self.assertEqual(interval, refresh.LOCAL_SECONDS)
+            self.assertTrue((cache / "lock").is_file())
+            self.assertIn("\tgdn\t1\t", (cache / "counts").read_text())
+            (cache / "stop").touch()
+
+        with patch.object(sys, "argv", ["refresh.py", str(root), "--watch"]), \
+                patch.object(refresh.time, "sleep", side_effect=signal_stop) as sleep:
+            refresh.main()
+        sleep.assert_called_once()
+        self.assertFalse(self.counts.exists())
+
     def test_attention_and_stale_cache(self):
         journals = self.configure('[inf]\npath="infra"\nvisibility="attention"')
         refresh.refresh(journals, self.cache)

@@ -1,4 +1,4 @@
-"""Refresh a journal's local prompt counts."""
+"""Refresh a journal's prompt once, or keep its cache fresh with --watch."""
 
 import argparse
 from dataclasses import dataclass
@@ -9,6 +9,8 @@ import re
 import tempfile
 import time
 import tomllib
+
+LOCAL_SECONDS = 30
 
 
 @dataclass
@@ -47,7 +49,7 @@ def row(w):
         inbox = sum(line.startswith("- ") for line in (w.root / "inbox.md").read_text().splitlines())
     except (OSError, UnicodeError):
         tasks = inbox = "?"
-    expires = int(time.time()) + 90
+    expires = int(time.time()) + 3 * LOCAL_SECONDS
     return f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t-\t{expires}\n"
 
 
@@ -61,6 +63,7 @@ def refresh(journals, cache):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--watch", action="store_true")
     args = parser.parse_args()
     root = Path(os.path.abspath(args.directory.expanduser()))
     try:
@@ -74,7 +77,16 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             parser.exit(0, "Prompt refresh is already running.\n")
-        refresh(journals, cache)
+        stop = cache / "stop"
+        if args.watch:
+            stop.unlink(missing_ok=True)
+        while True:
+            refresh(journals, cache)
+            if not args.watch:
+                break
+            time.sleep(LOCAL_SECONDS)
+            if not (root / "quire.toml").is_file() or stop.exists():
+                break
 
 
 if __name__ == "__main__":

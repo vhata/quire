@@ -28,17 +28,17 @@ Without a shell function, run `~/src/quire/bin/quire ~/garden todo` from any dir
 
 ## Choose which badges to show
 
-Add `--prompt` to read cached counts after a refresh. This option uses [quire.toml](prompt/quire.toml.example) at the journal root. Register journals in the order you want to see them.
+Add `--prompt` to read cached counts or `--watch` to start background refreshes. These options use [quire.toml](prompt/quire.toml.example) at the journal root. Register journals in the order you want to see them.
 
 ```bash
 source ~/src/quire/shell.sh
 for journal in ~/context ~/infra ~/garden; do
     [[ -r "$journal/quire.toml" ]] || continue
-    quire_add "$journal" --prompt
+    quire_add "$journal" --watch
 done
 ```
 
-The [prompt guide](prompt/README.md) explains visibility, placement and how to refresh counts. Loading `shell.sh` alone leaves your prompt alone.
+The [prompt guide](prompt/README.md) explains visibility, placement and how to stop a watcher. Loading `shell.sh` alone leaves your prompt alone.
 
 The [journal conventions](JOURNAL.md) cover priorities, project files and automatic local commits. Each journal's agent instructions point there and add rules specific to that journal.
 

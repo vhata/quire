@@ -22,8 +22,13 @@ Rerun the full gate after fixing it.
 - [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,
   badge order and visibility, logical paths, existing prompt hooks, rendering
   without external commands, malformed data and stale counts.
+  They simulate a watcher's stop request.
 
 ## What the gate cannot see
 
 The suite uses a stub agent. Check interactive behavior, concurrent captures
 and recovery from failed commits separately.
+
+Use disposable journals for additional checks. For example, after changing
+watcher startup, try the [registration loop](../README.md#choose-which-badges-to-show)
+with local counts only, then [stop the workers](../prompt/README.md#refresh-and-stop).

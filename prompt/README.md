@@ -20,17 +20,19 @@ In interactive Bash 5.1 or later, put this loop after your normal prompt setup. 
 source ~/src/quire/shell.sh
 for journal in ~/context ~/infra ~/garden; do
     [[ -r "$journal/quire.toml" ]] || continue
-    quire_prompt_enable "$journal"
+    quire_prompt_enable "$journal" --watch
 done
 ```
 
-Use `quire_add "$journal" --prompt` in place of `quire_prompt_enable` to register a journal command too.
+Use `quire_add "$journal" --watch` in place of `quire_prompt_enable` to register a journal command too. Omit `--watch` on `quire_prompt_enable` for a cache-only display.
 
 One hook renders the badges in loop order. Repeating a directory registers it once. Existing `PROMPT_COMMAND` entries stay in place. By default badges appear before your existing prompt. To position them yourself, use `PS1+='${QUIRE_PROMPT}'` while building `PS1` before the loop. Single quotes defer expansion until each prompt.
 
-## Refresh counts
+## Refresh and stop
 
-Run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden` to update `.cache/quire/counts`.
+- `--watch` uses `setsid` and `~/.venv/default/bin/python` to start a detached worker. A lock allows one watcher per journal across terminals.
+- For a one-time refresh or to diagnose configuration errors, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden` with the watcher stopped.
+- The worker outlives the shell. Remove the journal from the loop and run `touch ~/garden/.cache/quire/stop` to stop its watcher after the current refresh and sleep. Wait for shutdown before restarting after configuration changes. Other journals continue refreshing.
 
 ## Settings
 
@@ -42,6 +44,8 @@ Each section of `quire.toml` defines one badge. Labels start with a lowercase le
 | `local` | In this quire or its descendants, matching Bash's logical path including any configured symlink |
 | `attention` | Inbox items, missing data or stale counts |
 | `off` | Hidden and skipped by the worker |
+
+The watcher checks local files about every 30 seconds.
 
 `inbox:2` means two items await triage. A separate `~` marks a quire whose prompt cache is over 90 seconds old.
 

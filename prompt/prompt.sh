@@ -1,4 +1,5 @@
 # Source once, then register the journals to show in display order.
+_QUIRE_PROMPT_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 1
 
 _quire_prompt_read() {
     local root mode label tasks inbox badge expires parts stale
@@ -34,14 +35,23 @@ quire_prompt_update() {
 
 quire_prompt_enable() {
     local root dir hook registered= hooked=
-    if [[ -z ${1-} || ${1-} == - ]] || (( $# != 1 )); then
-        echo 'usage: quire_prompt_enable DIRECTORY' >&2
+    if [[ -z ${1-} || ${1-} == - ]] || (( $# > 2 )) || [[ $# == 2 && ${2-} != --watch ]]; then
+        echo 'usage: quire_prompt_enable DIRECTORY [--watch]' >&2
         return 2
     fi
     root=$(CDPATH='' cd -L -- "$1" && pwd -L) || return 1
     if [[ ! -f $root/quire.toml || ! -r $root/quire.toml ]]; then
         printf 'Cannot read %s/quire.toml\n' "$root" >&2
         return 1
+    fi
+    if [[ ${2-} == --watch ]]; then
+        # The worker takes a per-journal lock. Other shells can safely try too.
+        if [[ ! -x $HOME/.venv/default/bin/python ]] || ! command -v setsid >/dev/null; then
+            echo 'quire_prompt_enable --watch needs setsid and ~/.venv/default/bin/python' >&2
+            return 1
+        fi
+        setsid -f "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" --watch \
+            </dev/null >/dev/null 2>&1 || return 1
     fi
     for dir in "${_QUIRE_PROMPT_DIRS[@]}"; do
         if [[ $dir -ef $root ]]; then registered=1; fi

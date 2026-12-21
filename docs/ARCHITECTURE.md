@@ -43,7 +43,7 @@ tab-separated row with these fields in order.
 
 Change the Python writer and Bash reader together. Keep task titles and
 credentials out of the cache. See the [prompt guide](../prompt/README.md)
-for visibility, stale counts and refreshing the cache.
+for visibility, stale counts and worker lifecycle.
 
 ## Invariants
 
@@ -55,7 +55,7 @@ for visibility, stale counts and refreshing the cache.
   Hold the directory lock through atomic replacement and the inbox-only commit
   so concurrent captures stay separate and unrelated staged files stay staged.
 - Sourcing the shell helpers leaves the prompt alone. Rendering uses only
-  Bash builtins and local cache reads.
+  Bash builtins and local cache reads. Starting a watcher requires `--watch`.
 
 ## Why it is this way
 
@@ -68,5 +68,8 @@ project directories.
 
 - A failed inbox commit leaves the capture on disk. Inspect and commit the
   edit before capturing again.
+- A detached watcher can fail silently after successful registration.
+  Stop the worker and run a foreground refresh to diagnose configuration
+  errors. Restart after changing settings.
 - For `local` visibility, use the same logical path for registration,
   refresh and navigation. A symlink and its target can match differently.
