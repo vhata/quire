@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Keep development dependencies out of the user's Python environment.
+set -euo pipefail
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+if [[ $(uname -sm) != 'Linux x86_64' ]]; then
+    echo 'Install ShellCheck, Ruff, Gitleaks and PyYAML manually on this platform.' >&2
+    exit 1
+fi
+
+mkdir -p .cache
+tmp=$(mktemp -d .cache/checks.XXXXXXXX)
+trap 'rm -rf -- "$tmp"' EXIT
+~/.venv/default/bin/python -B -m pip install --disable-pip-version-check --no-compile \
+    --only-binary=:all: --require-hashes --target "$tmp/tools" -r tools/checks.txt
+
+version=8.30.1
+curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_linux_x64.tar.gz" \
+    -o "$tmp/gitleaks.tar.gz"
+echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $tmp/gitleaks.tar.gz" | sha256sum -c -
+tar -xzf "$tmp/gitleaks.tar.gz" -C "$tmp/tools/bin" gitleaks
+
+if [[ -e .cache/check-tools ]]; then
+    mv .cache/check-tools "$tmp/old"
+fi
+mv "$tmp/tools" .cache/check-tools

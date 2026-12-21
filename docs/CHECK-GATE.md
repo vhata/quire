@@ -3,16 +3,34 @@
 Run [`./check`](../check) from the repository root. It must pass before
 every Quire toolkit commit. Run it manually. Quire installs no Git hook.
 
-The script uses Bash and the Python 3.14 environment at `~/.venv/default`.
-It runs the following steps in order and exits nonzero at the first failure.
+## Development tools
 
-1. Check Bash syntax with `bash -n` for the gate, shell helpers, commands
-   and prompt installer.
-2. Run `~/.venv/default/bin/python -B test_quire.py`.
-3. Run `~/.venv/default/bin/python -B prompt/test_prompt.py`.
+On Linux x86-64, run [`./tools/install-checks`](../tools/install-checks)
+with curl, tar, sha256sum and a Python 3.14 environment with pip at
+`~/.venv/default`. It downloads pinned tools, verifies their checksums and
+installs them under `.cache/check-tools/` in this checkout. Rerun it when
+the pins change. It leaves the virtualenv and shell startup files alone.
 
-To investigate a failure, append `-v` to the relevant Python command.
-Rerun the full gate after fixing it.
+Alternatively, provide ShellCheck, Ruff and Gitleaks on `PATH` and make
+PyYAML importable in the same interpreter. See [the pins](../tools/checks.txt)
+and the installer for tested versions. The toolkit itself needs none of
+these development dependencies.
+
+## Running the checks
+
+`./check` works offline and stops on the first failure.
+
+1. Run Gitleaks before linters can echo source lines. It redacts matching
+   values and reports the file and line. The directory
+   scan covers the current files, so it cannot find a secret deleted in
+   an earlier commit.
+2. Check Bash syntax, run ShellCheck on the commands and shell helpers,
+   and run Ruff on Python files.
+3. Run [repository checks](../tests/test_repository.py) for whitespace,
+   skill metadata, links and templates.
+4. Run the command and prompt suites below. To investigate failures, use
+   `~/.venv/default/bin/python -B test_quire.py -v` or
+   `~/.venv/default/bin/python -B prompt/test_prompt.py -v`.
 
 ## What the tests cover
 

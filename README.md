@@ -57,8 +57,9 @@ The [journal conventions](JOURNAL.md) cover priorities, project files and automa
 
 See the [architecture guide](docs/ARCHITECTURE.md) for how the commands, journals and prompt fit together.
 
-Use Bash 5.1+, Git, standard GNU utilities, flock and Python 3.14 in `~/.venv/default`. Run the [offline checks](docs/CHECK-GATE.md) from the repository root before each toolkit commit.
+Use Bash 5.1+, Git, standard GNU utilities, flock and Python 3.14 in `~/.venv/default`. On Linux x86-64, install the development tools once per checkout. Run the [offline checks](docs/CHECK-GATE.md) before each toolkit commit.
 
 ```bash
+./tools/install-checks
 ./check
 ```

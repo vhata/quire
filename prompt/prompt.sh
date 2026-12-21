@@ -35,7 +35,7 @@ quire_prompt_update() {
 }
 
 quire_prompt_enable() {
-    local root dir hook registered= hooked=
+    local root dir hook registered='' hooked=''
     if [[ -z ${1-} || ${1-} == - ]] || (( $# > 2 )) || [[ $# == 2 && ${2-} != --watch ]]; then
         echo 'usage: quire_prompt_enable DIRECTORY [--watch]' >&2
         return 2
@@ -63,6 +63,8 @@ quire_prompt_enable() {
         if [[ $hook == quire_prompt_update ]]; then hooked=1; fi
     done
     if [[ ! $hooked ]]; then PROMPT_COMMAND+=(quire_prompt_update); fi
+    # Defer expansion until Bash draws the prompt.
+    # shellcheck disable=SC2016
     if [[ ${PS1-} != *'${QUIRE_PROMPT}'* ]]; then PS1='${QUIRE_PROMPT}'"${PS1-}"; fi
     quire_prompt_update
 }
