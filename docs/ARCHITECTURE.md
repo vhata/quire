@@ -28,9 +28,17 @@ live outside `projects/`.
   Pass paths and arguments as data. Clear `CDPATH` when resolving
   roots and reject empty paths and bare `-`. Bash treats `cd -` as a request
   to return to `$OLDPWD`.
+- [dump](../bin/dump) checks the Git root and refuses pending inbox edits.
+  Hold the directory lock through atomic replacement and the inbox-only commit
+  so concurrent captures stay separate and unrelated staged files stay staged.
 
 ## Why it is this way
 
 Keeping helpers in one checkout lets journals share fixes without copying
 scripts into each Git history. Plain Markdown keeps notes readable with
 ordinary shell tools.
+
+## Known rough edges
+
+- A failed inbox commit leaves the capture on disk. Inspect and commit the
+  edit before capturing again.

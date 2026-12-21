@@ -5,15 +5,16 @@ worktree to try other branches. The automatic commit
 rules in [JOURNAL.md](JOURNAL.md) apply only to journal notes.
 
 Read [README.md](README.md) for the public interface and the
-[architecture guide](docs/ARCHITECTURE.md) for contracts.
-Follow [TODO.md](TODO.md) for ready and blocked work. When an item
+[architecture guide](docs/ARCHITECTURE.md) for contracts and known rough
+edges. Follow [TODO.md](TODO.md) for ready and blocked work. When an item
 lands, remove it and include its ID in the commit message.
 
 ## Keep journals independent
 
 - Keep shared code here. Journals own their notes, Git history and local
   instructions.
-- Commands registered by `quire_add` must work from any directory.
+- Commands registered by `quire_add` must work from any directory. Keep
+  captures and commits in the selected journal and preserve unrelated edits.
 
 ## Before committing
 

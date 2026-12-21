@@ -13,9 +13,11 @@ quire_add ~/garden
 garden now
 garden todo planting
 garden pick 1
+garden dump 'Check the seed trays'
 ```
 
 - `now` shows the current focus. `todo` lists project actions and accepts a partial project name. `pick` samples open actions.
+- `dump` commits one thought to the local inbox. The commit subject includes its first 60 characters. Pending inbox edits must be resolved first. Unrelated staged files stay staged.
 
 The folder name becomes the command. Use `quire_add "$HOME/my trips" --as travel` for a different name. Quire refuses to shadow an existing command.
 
@@ -27,7 +29,7 @@ The [journal conventions](JOURNAL.md) cover priorities, project files and automa
 
 See the [architecture guide](docs/ARCHITECTURE.md) for how the commands and journals fit together.
 
-Use Bash 5.1+, Git, standard GNU utilities and Python 3.14 in `~/.venv/default`. Run the [offline checks](docs/CHECK-GATE.md) from the repository root before each toolkit commit.
+Use Bash 5.1+, Git, standard GNU utilities, flock and Python 3.14 in `~/.venv/default`. Run the [offline checks](docs/CHECK-GATE.md) from the repository root before each toolkit commit.
 
 ```bash
 ./check

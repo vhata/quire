@@ -43,7 +43,8 @@ class QuireTests(unittest.TestCase):
             source "$1/shell.sh"
         """ + script, "test", TOOLKIT)
 
-    def test_commands(self):
+    def test_commands_and_capture_scope(self):
+        self.command(self.first, "git", "add", "NOW.md")
         output = self.shell("""
             PS1='> '
             PROMPT_COMMAND=existing_hook
@@ -55,10 +56,28 @@ class QuireTests(unittest.TestCase):
             garden now
             garden todo one
             travel pick 1
+            garden dump first
+            travel dump second
         """)
         self.assertTrue(output.startswith("my trips\ngarden\n"))
         self.assertIn("Visit garden", output)
         self.assertIn("Visit my trips", output)
+        for root, own, other in [(self.first, "first", "second"), (self.second, "second", "first")]:
+            inbox = self.command(root, "git", "show", "HEAD:inbox.md")
+            self.assertIn("- " + own, inbox)
+            self.assertNotIn("- " + other, inbox)
+            self.assertEqual(self.command(root, "git", "log", "-1", "--format=", "--name-only"),
+                             "inbox.md\n")
+        self.assertEqual(self.command(self.first, "git", "diff", "--cached", "--name-only"), "NOW.md\n")
+
+    def test_cli_and_existing_inbox_edits(self):
+        cli = TOOLKIT / "bin/quire"
+        self.assertEqual(self.command(self.base, cli, self.first, "now"), "garden\n")
+        inbox = self.first / "inbox.md"
+        inbox.write_text("# Inbox\n- in progress\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.command(self.base, cli, self.first, "dump", "new thought")
+        self.assertEqual(inbox.read_text(), "# Inbox\n- in progress\n")
 
     def test_existing_commands_and_unsafe_names(self):
         output = self.shell("""
@@ -70,6 +89,21 @@ class QuireTests(unittest.TestCase):
             garden now
         """)
         self.assertEqual(output, "garden\n")
+
+    def test_dash_cannot_redirect_a_capture_to_previous_directory(self):
+        self.create("-")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.shell("""
+                export OLDPWD=$PWD/garden
+                "$1/bin/quire" - dump misdirected
+            """)
+        self.assertEqual((self.first / "inbox.md").read_text(), "# Inbox\n")
+        self.assertEqual(self.shell("""
+            export OLDPWD=$PWD/garden
+            if quire_add - --as dash; then exit 1; fi
+            quire_add ./- --as dash
+            dash now
+        """), "-\n")
 
 
 if __name__ == "__main__":

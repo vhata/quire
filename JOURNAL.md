@@ -12,9 +12,14 @@ Read the journal's `NOW.md` first. For the project at hand, read its README and 
 - When work finishes, remove the action and update the project status and Up next together. Move a retired project's notes directory into `archive/`.
 - Use absolute dates. Stamp changeable facts with `(checked YYYY-MM-DD)` and recheck stale claims before relying on them. Distinguish plans from verified results.
 
+## Requests
+
+- **dump** — Capture the thought in the user's words with `~/src/quire/bin/quire . dump` from the journal root. Keep one `- ` line per thought, newest first under `## YYYY-MM-DD` in `inbox.md`. Confirm briefly and leave sorting for later.
+
 ## Local note commits
 
 - Commit each logical note change immediately without asking. Keep commits local. Never push automatically.
+- The dump command commits each capture itself.
 - Use a short imperative subject prefixed by the project or file. Keep reorganizations separate from content edits.
 - Check `git status` before and after. Stage only the intended notes and use `git commit --only -m '…' -- <paths>` so unrelated staged files stay staged. If a file also contains someone else's edits, isolate your changes or leave it pending and explain.
 - This standing permission covers the journal. Leave unrelated work alone. If a commit fails, preserve the edits and report what remains uncommitted.

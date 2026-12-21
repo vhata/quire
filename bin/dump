@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Capture one literal line and commit only the inbox in this quire.
+set -euo pipefail
+if [[ ! $* =~ [^[:space:]] || $* == *$'\n'* || $* == *$'\r'* ]]; then
+    echo 'usage: dump <one line of text>' >&2
+    exit 2
+fi
+
+# Keep the lock through the commit so concurrent captures get separate commits.
+exec 9< .
+flock 9
+if [[ ! -e .git || ! $(git rev-parse --show-toplevel) -ef . ]]; then
+    echo 'Nothing captured. Initialize Git in the quire root first.' >&2
+    exit 1
+fi
+status=$(git status --porcelain -- inbox.md)
+if [[ -n $status ]]; then
+    echo 'Nothing captured. Review and commit the existing inbox.md changes first.' >&2
+    exit 1
+fi
+
+temp=$(mktemp .inbox.XXXXXXXX)
+trap 'rm -f -- "$temp"' EXIT
+message="$*"
+ITEM="$message" awk -v today="## $(date +%F)" '
+    function capture() {
+        print today "\n\n- " ENVIRON["ITEM"]
+        added = 1
+    }
+    !added && /^## [0-9]/ {
+        capture()
+        if ($0 == today) {
+            skip_blank = 1
+            next
+        }
+        print ""
+    }
+    skip_blank { skip_blank = 0; if ($0 == "") next }
+    { print }
+    END { if (!added) { print ""; capture() } }
+' inbox.md > "$temp"
+mv -- "$temp" inbox.md
+if ! git commit --quiet --only -m "Inbox: ${message:0:60}" -- inbox.md; then
+    echo 'Saved to inbox.md, but the commit failed. Review and commit it before capturing again.' >&2
+    exit 1
+fi
+printf 'Committed inbox.md locally (%s waiting for triage)\n' "$(grep -c '^- ' inbox.md)"
