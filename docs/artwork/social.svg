@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640"
+     role="img" aria-labelledby="title description">
+  <title id="title">Quire</title>
+  <desc id="description">Markdown project journals for your shell. A stack of journals beside the example command garden todo planting.</desc>
+  <defs>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1.8" fill="#d5ceb8"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="640" fill="#fff7e5"/>
+  <rect x="662" y="48" width="570" height="544" fill="url(#dots)"/>
+  <path d="M96 111h65m16 0h65m16 0h65" stroke="#08796f" stroke-width="12"/>
+  <path d="M177 111h65" stroke="#ffb74b" stroke-width="12"/>
+  <path d="M258 111h65" stroke="#ed724a" stroke-width="12"/>
+  <g fill="#102f32">
+    <text x="85" y="280" font-family="URW Bookman, serif" font-weight="600"
+          font-size="174" letter-spacing="-4">Quire</text>
+    <g font-family="Nimbus Sans, sans-serif" font-size="44">
+      <text x="95" y="380">Markdown project journals</text>
+      <text x="95" y="434">for your shell.</text>
+    </g>
+    <g font-family="Nimbus Mono PS, monospace" font-weight="bold" font-size="34">
+      <text x="96" y="532" fill="#08796f">$</text>
+      <text x="135" y="532">garden todo planting</text>
+    </g>
+    <rect x="558" y="504" width="17" height="34" fill="#ed724a"/>
+  </g>
+  <g transform="translate(678 44) scale(1.06)">
+    <g stroke="#102f32" stroke-width="12" stroke-linejoin="round" stroke-linecap="round">
+      <defs>
+        <g id="journal">
+          <path d="M46 176 244 76 470 188 470 236 287 334 Q272 342 254 334 L47 229 Q20 215 37 184 Q40 178 46 176Z"/>
+          <path d="M68 189 272 287 462 193 Q451 209 462 225 L284 318 Q272 324 258 317 L68 222Z"
+                fill="#fff3d6" stroke-width="7"/>
+          <path d="M65 177 270 279 270 331 49 222 Q28 207 47 183Z" stroke="none"/>
+          <path d="M89 199 Q73 212 86 236 M113 211 Q97 224 110 248" fill="none" stroke="#fff3d6" stroke-width="6"/>
+          <path d="M40 182 Q46 169 64 161 L234 72 Q249 64 266 72 L470 175 Q486 183 470 192 L288 287 Q274 295 258 287 L65 189 Q49 181 40 182Z"/>
+        </g>
+      </defs>
+      <use href="#journal" y="125" fill="#ed724a"/>
+      <use href="#journal" y="57" fill="#ffb74b"/>
+      <use href="#journal" y="-11" fill="#08796f"/>
+      <path d="M386 241 425 221 425 313 405 307 386 333Z" fill="#ed724a" stroke-width="8"/>
+      <path d="m242 104 20 55 -102 7 m75 31 67 33" fill="none" stroke="#fff6dd" stroke-width="24"/>
+    </g>
+  </g>
+</svg>

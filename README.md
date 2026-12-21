@@ -1,3 +1,5 @@
+<img src="docs/artwork/quire.png" width="96" align="right" alt="">
+
 # Quire
 
 A quire is a Git journal for related projects. Keep one for work, another for personal infrastructure and another for the garden. Each journal owns its notes and history. One Quire checkout supplies the commands, prompt and agent instructions.
