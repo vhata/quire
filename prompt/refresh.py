@@ -4,11 +4,13 @@ import argparse
 from dataclasses import dataclass
 from datetime import datetime
 import fcntl
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -17,6 +19,7 @@ LOCAL_SECONDS = 30
 TRACKER_SECONDS = 600
 IDLE_SECONDS = 300
 CONFIG_ERRORS = (OSError, ValueError, TypeError, AttributeError, RuntimeError)
+SCRIPT = Path(__file__).absolute()
 
 
 @dataclass
@@ -187,18 +190,88 @@ def active_shells(cache):
     return active
 
 
+def worker_lock(path, resume):
+    if not resume:
+        return path.open("a")
+    fd = int(resume[0])
+    if not os.path.samefile(fd, path):
+        raise ValueError("inherited lock belongs to a different journal")
+    os.set_inheritable(fd, False)
+    return os.fdopen(fd, "a")
+
+
+def upgrade(script, original, root, lock, idle_since):
+    try:
+        source = script.read_bytes()
+        digest = sha256(source).hexdigest()
+        if digest == original or not source.strip():
+            return
+        compile(source, str(script), "exec")
+        # Keep the same open file description across exec. A new terminal
+        # cannot win the lock while the replacement interpreter starts.
+        fd = lock.fileno()
+        os.set_inheritable(fd, True)
+        try:
+            os.execv(sys.executable, [sys.executable, str(script), str(root), "--watch",
+                                     "--resume", str(fd), str(idle_since), digest])
+        finally:
+            os.set_inheritable(fd, False)
+    except (OSError, SyntaxError, ValueError):
+        # A checkout or editor may still be replacing the file. Retry later.
+        return
+
+
+def watch(root, registration, lock, resume, original):
+    config = root / "quire.toml"
+    cache = root / ".cache/quire"
+    stop = cache / "stop"
+    if not resume:
+        stop.unlink(missing_ok=True)
+    idle_since = float(resume[1]) if resume and resume[1] != "None" else None
+    trackers = []
+    while config.is_file() and not stop.exists():
+        if active_shells(cache):
+            idle_since = None
+        elif idle_since is None:
+            idle_since = time.monotonic()
+        elif time.monotonic() - idle_since >= IDLE_SECONDS:
+            return
+        fcntl.flock(registration, fcntl.LOCK_UN)
+        upgrade(SCRIPT, original, root, lock, idle_since)
+        try:
+            trackers = load_trackers(config, trackers)
+        except CONFIG_ERRORS:
+            # An edit may be incomplete. Leave the snapshot to age and
+            # avoid querying trackers the user may be removing.
+            pass
+        else:
+            refresh(trackers, cache)
+        time.sleep(LOCAL_SECONDS)
+        fcntl.flock(registration, fcntl.LOCK_EX)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--watch", action="store_true")
     parser.add_argument("--shell-pid", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--resume", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = Path(os.path.abspath(args.directory.expanduser()))
     config = root / "quire.toml"
     if not config.is_file():
         parser.error(f"cannot find {config}")
-    trackers = []
-    if not args.watch:
+    if args.watch and args.resume:
+        # Compare against the validated replacement, even if another edit
+        # landed while this interpreter was starting.
+        original = args.resume[2]
+    elif args.watch:
+        # The file may change while we wait for a foreground refresh.
+        try:
+            original = sha256(SCRIPT.read_bytes()).hexdigest()
+        except OSError:
+            original = None
+    else:
         try:
             trackers = load_trackers(config)
         except CONFIG_ERRORS as exc:
@@ -207,7 +280,8 @@ def main():
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Serialize registrations with the final idle check. Release the worker
     # lock first on exit so an arriving shell can always elect a successor.
-    with (cache / "registration").open("a") as registration, (cache / "lock").open("a") as lock:
+    with (cache / "registration").open("a") as registration, \
+            worker_lock(cache / "lock", args.resume) as lock:
         try:
             flags = fcntl.LOCK_EX if args.watch else fcntl.LOCK_EX | fcntl.LOCK_NB
             fcntl.flock(registration, flags)
@@ -218,32 +292,10 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             parser.exit(0, "Prompt refresh is already running.\n")
-        if not args.watch:
+        if args.watch:
+            watch(root, registration, lock, args.resume, original)
+        else:
             refresh(trackers, cache)
-            return
-        stop = cache / "stop"
-        stop.unlink(missing_ok=True)
-        idle_since = None
-        while True:
-            if not config.is_file() or stop.exists():
-                return
-            if active_shells(cache):
-                idle_since = None
-            elif idle_since is None:
-                idle_since = time.monotonic()
-            elif time.monotonic() - idle_since >= IDLE_SECONDS:
-                return
-            fcntl.flock(registration, fcntl.LOCK_UN)
-            try:
-                trackers = load_trackers(config, trackers)
-            except CONFIG_ERRORS:
-                # An edit may be incomplete. Leave the snapshot to age and
-                # avoid querying trackers the user may be removing.
-                pass
-            else:
-                refresh(trackers, cache)
-            time.sleep(LOCAL_SECONDS)
-            fcntl.flock(registration, fcntl.LOCK_EX)
 
 
 if __name__ == "__main__":

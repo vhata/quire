@@ -25,6 +25,7 @@ class PromptTests(unittest.TestCase):
         self.config = self.base / "quire.toml"
         self.counts = self.cache / "counts"
         self.query = self.enterContext(patch.object(refresh, "query", side_effect=AssertionError))
+        self.execv = self.enterContext(patch.object(refresh.os, "execv", side_effect=AssertionError))
         for name in ("infra", "garden", "context"):
             root = self.base / name
             (root / "projects/test").mkdir(parents=True)
@@ -246,6 +247,70 @@ class PromptTests(unittest.TestCase):
             refresh.main()
         self.assertEqual(snapshots[0], snapshots[1])
         self.assertIn(b"\tfixed\t1\t1\t", snapshots[2])
+
+    def test_upgrade_retries_incomplete_edits_and_failed_exec(self):
+        script = self.base / "refresh.py"
+        original = b"print('original')"
+        digest = refresh.sha256(original).hexdigest()
+        with (self.cache / "lock").open("a") as lock:
+            for source in (None, original, b"", b"def unfinished("):
+                if source is not None:
+                    script.write_bytes(source)
+                refresh.upgrade(script, digest, self.base, lock, None)
+            self.execv.assert_not_called()
+
+            def failed_exec(program, argv):
+                self.assertTrue(os.get_inheritable(lock.fileno()))
+                self.assertEqual(argv[-4:-1], ["--resume", str(lock.fileno()), "123.5"])
+                raise OSError("exec failed")
+
+            self.execv.side_effect = failed_exec
+            script.write_text("print('updated')")
+            refresh.upgrade(script, digest, self.base, lock, 123.5)
+            self.execv.assert_called_once()
+            self.assertFalse(os.get_inheritable(lock.fileno()))
+
+    def test_worker_upgrade_keeps_lock_and_honors_pending_stop(self):
+        self.config.write_text('[inf]\nvisibility="always"')
+        script = self.base / "refresh.py"
+        source = (HERE / "refresh.py").read_text()
+        script.write_text(source)
+        # A one-shot refresh can block registration while Quire is upgraded.
+        registration = self.enterContext((self.cache / "registration").open("a"))
+        fcntl.flock(registration, fcntl.LOCK_EX)
+        with subprocess.Popen([sys.executable, "-B", script, self.base, "--watch"],
+                              cwd=self.base) as worker:
+            try:
+                deadline = time.monotonic() + 5
+                while not (self.cache / "lock").exists():
+                    self.assertIsNone(worker.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.02)
+                # A second edit during startup must trigger a second upgrade.
+                updated = self.base / "updated.py"
+                updated.write_text("""
+from pathlib import Path
+Path('latest.py').replace('refresh.py')
+""" + source)
+                # Probe the lock and request a stop during interpreter startup.
+                (self.base / "latest.py").write_text("""
+import fcntl, os
+from pathlib import Path
+with open('.cache/quire/lock') as probe:
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        Path('upgraded').write_text(str(os.getpid()))
+Path('.cache/quire/stop').touch()
+""" + source)
+                updated.replace(script)
+                fcntl.flock(registration, fcntl.LOCK_UN)
+                self.assertEqual(worker.wait(timeout=5), 0)
+                self.assertEqual((self.base / "upgraded").read_text(), str(worker.pid))
+                self.assertTrue((self.cache / "stop").exists())
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
 
     def test_shell_identity_and_journal_isolation(self):
         pid = os.getpid()

@@ -24,6 +24,8 @@ Rerun the full gate after fixing it.
   without external commands, malformed data and stale tracker counts.
   They check shell identity and simulate registration, idle expiry,
   configuration edits, malformed settings, recovery and explicit stops.
+  A disposable worker replaces its own process to test source upgrades,
+  lock continuity and a stop request during startup.
 
 ## What the gate cannot see
 

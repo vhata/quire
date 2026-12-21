@@ -60,6 +60,12 @@ their last counts and poll deadlines. A malformed edit pauses all polling
 until the next valid configuration so a removed tracker is never queried
 as a fallback.
 
+Each cycle also checks the contents of the installed `refresh.py`. If a
+replacement compiles, the worker uses `exec` to run it with the same PID,
+interpreter and journal lock. Pass along the idle timer and the digest of
+the checked file so another edit during startup triggers a fresh upgrade.
+Only a fresh launch clears the stop file.
+
 ## Invariants
 
 - Only a validated Bash identifier enters a generated function definition.
