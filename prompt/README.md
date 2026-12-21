@@ -17,12 +17,14 @@ Review any existing [tracker settings](#settings) before refreshing. A refresh c
 ```bash
 ~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden
 source ~/src/quire/shell.sh
-quire_add ~/garden --prompt
+quire_prompt_enable ~/garden
 ```
 
-An empty journal shows `[gdn 0]`. Quire counts lines starting with `- [ ] ` in `projects/*/TODO.md` and `- ` in `inbox.md`. The `--prompt` option reads only cached counts, so no badge appears before the first refresh. A trailing `~` appears after 90 seconds.
+An empty journal shows `[gdn 0]`. Quire counts lines starting with `- [ ] ` in `projects/*/TODO.md` and `- ` in `inbox.md`. The prompt reads only cached counts, so no badge appears before the first refresh. A trailing `~` appears after 90 seconds.
 
-Repeat the refresh command after edits, or use `quire_add ~/garden --watch` for automatic updates on Linux with `setsid`. To keep the badge in new terminals, put the `source` and `quire_add` lines you chose after your usual prompt setup in `~/.bashrc`.
+Repeat the refresh command after edits, or use `quire_prompt_enable ~/garden --watch` for automatic updates on Linux with `setsid`. To keep the badge in new terminals, put the `source` and `quire_prompt_enable` lines after your usual prompt setup in `~/.bashrc`.
+
+`quire_prompt_enable` leaves your journal command and agent choice alone. To register both the command and badge in one step, use `quire_add ~/garden --agent claude --prompt` for Claude Code or `quire_add ~/garden --prompt` for Codex. Replace `--prompt` with `--watch` for automatic updates.
 
 ## Choose the prompt order
 
@@ -36,7 +38,7 @@ for journal in ~/context ~/infra ~/garden; do
 done
 ```
 
-Use `quire_add "$journal" --watch` in place of `quire_prompt_enable` to register a journal command too. Omit `--watch` on `quire_prompt_enable` for a cache-only display.
+Omit `--watch` for a cache-only display. To register journal commands too, use the [registration loop](../README.md#choose-which-badges-to-show) with the appropriate agent for each journal.
 
 One hook renders the badges in loop order. Repeating a directory registers it once. Existing `PROMPT_COMMAND` entries stay in place. By default badges appear before your existing prompt. To position them yourself, use `PS1+='${QUIRE_PROMPT}'` while building `PS1` before the loop. Single quotes defer expansion until each prompt.
 

@@ -29,7 +29,7 @@ Keep this checkout in place. It supplies the commands for all your journals. The
 
 ## Create your first journal
 
-Choose one of the following methods. If you already have a journal, [open it in Bash](#open-a-journal).
+Create the journal [by hand](#by-hand), [with Claude Code](#with-claude-code) or [with Codex](#with-codex). Both agents use the same [new-quire skill](new-quire/SKILL.md), a set of instructions and templates for creating the files and making a local setup commit. If you already have a journal, [open it in Bash](#open-a-journal).
 
 ### By hand
 
@@ -53,29 +53,49 @@ This creates a small journal and makes its first local commit. It stops if `~/ga
 )
 ```
 
+### With Claude Code
+
+Link the skill once in [Claude Code's personal skills directory](https://code.claude.com/docs/en/skills).
+
+```bash
+mkdir -p ~/.claude/skills
+ln -sT ~/src/quire/new-quire ~/.claude/skills/new-quire
+```
+
+Start a new session with `claude` and enter this request at the Claude Code prompt.
+
+> /new-quire Create ~/garden for spring planting. Start with a planting project. My first priority is to measure the beds. Use Claude Code for this journal.
+
 ### With Codex
 
-The [new-quire skill](new-quire/SKILL.md) gives Codex instructions and templates for creating a journal. Link it once if it isn't installed.
+Link the skill once in the Codex skills directory.
 
 ```bash
 mkdir -p ~/.agents/skills
 ln -sT ~/src/quire/new-quire ~/.agents/skills/new-quire
 ```
 
-Start a new Codex session and paste this request into Codex.
+Start a new session with `codex` and enter this request at the Codex prompt.
 
 > Use $new-quire to create ~/garden for spring planting. Start with a planting project. My first priority is to measure the beds.
 
-Codex creates the files, adds journal instructions for the agent and makes a local setup commit. You can also request other projects or a prompt badge.
-
 ## Open a journal
 
-In Bash, register the folder as a command for the current shell. Add these two lines to `~/.bashrc` if you want the command in every interactive Bash session.
+In Bash, load Quire once.
 
 ```bash
 source ~/src/quire/shell.sh
-quire_add ~/garden
 ```
+
+Run **one** of these commands to register `garden` in the current shell. The local commands work without either agent installed.
+
+| How you'll use Quire | Bash registration | Journal instructions |
+| --- | --- | --- |
+| Local commands only | `quire_add ~/garden` | None needed |
+| Claude Code | `quire_add ~/garden --agent claude` | `~/garden/CLAUDE.md` |
+| Codex (default agent) | `quire_add ~/garden` | `~/garden/AGENTS.md` |
+
+Put the `source` line and your chosen registration in `~/.bashrc` to keep them in new terminals.
 
 Try a read-only command from any directory. Here's what the handmade journal shows when you search for projects containing `plant` in their names.
 
@@ -102,14 +122,16 @@ The folder name becomes the command. If it's already taken or isn't a valid Bash
 
 ## Work with an agent
 
-Two optional commands launch a coding agent in the journal. They require the `codex` command by default. For Claude Code, use `quire_add ~/garden --agent claude`. Each registration selects the launcher again, so keep `--agent claude` when adding options such as `--prompt` or `--watch`.
+Two optional commands start an interactive session in the journal. Run `garden help` to check which program they will launch. The agent must be installed and available on your `PATH`.
 
-If you created the journal by hand, first copy the [instructions template](new-quire/assets/instructions.md) to `~/garden/AGENTS.md` for Codex or `~/garden/CLAUDE.md` for Claude. It points the agent to the [journal conventions](JOURNAL.md).
+If you created the journal by hand, copy the [instructions template](new-quire/assets/instructions.md) to the [file for your agent](#open-a-journal). It points to the [journal conventions](JOURNAL.md). To use both agents, keep the shared rules in `AGENTS.md` and [import them](https://code.claude.com/docs/en/memory) with a line containing `@AGENTS.md` in `CLAUDE.md`.
 
 - `garden triage` asks the agent to propose a home for each inbox item and wait for your agreement before moving or removing it.
 - `garden morning` asks it to check local sources, run relevant read-only diagnostics and update project notes and priorities.
 
 The conventions authorise the agent to commit approved triage changes and morning updates locally without a separate confirmation. They tell it never to push automatically.
+
+Once both agents have journal instructions, switch between them by running the other registration command. To use Claude Code once without changing your registration, run `QUIRE_AGENT=claude ~/src/quire/bin/quire ~/garden triage`.
 
 ## Choose which badges to show
 
@@ -125,7 +147,7 @@ for journal in ~/context ~/infra ~/garden; do
 done
 ```
 
-Use `--prompt` instead of `--watch` to read existing caches without starting workers. The [prompt guide](prompt/README.md) covers placement, visibility, trackers and stopping a watcher.
+Each `quire_add` selects the agent again. For Claude Code, use `quire_add "$journal" --agent claude --watch` in the loop. Use `--prompt` instead of `--watch` to read existing caches without starting workers. The [prompt guide](prompt/README.md) covers placement, visibility, trackers and stopping a watcher.
 
 ## Developing Quire
 
