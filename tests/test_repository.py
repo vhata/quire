@@ -11,6 +11,14 @@ SKILL = ROOT / "new-quire"
 
 
 class RepositoryTests(unittest.TestCase):
+    def test_checks_run_on_pull_requests_only(self):
+        workflow = ROOT / ".github/workflows/check.yml"
+        # BaseLoader keeps the unquoted workflow key "on" as a string.
+        config = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(list(config["on"]), ["pull_request"])
+        steps = config["jobs"]["check"]["steps"]
+        self.assertIn("./check", [step.get("run") for step in steps])
+
     def test_whitespace(self):
         problems = []
         for directory, folders, files in ROOT.walk():

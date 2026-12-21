@@ -38,9 +38,8 @@ and working files alone. Stage the fix before retrying the commit.
 `./check` works offline and stops on the first failure.
 
 1. Run Gitleaks before linters can echo source lines. It redacts matching
-   values and reports the file and line. The directory
-   scan covers the current files, so it cannot find a secret deleted in
-   an earlier commit.
+   values and reports the file and line. Local scans cover the current
+   files. Pull requests also get a history scan.
 2. Check Bash syntax, run ShellCheck on the commands and shell helpers,
    and run Ruff on Python files.
 3. Run [repository checks](../tests/test_repository.py) for whitespace,
@@ -48,6 +47,16 @@ and working files alone. Stage the fix before retrying the commit.
 4. Run the command and prompt suites below. To investigate failures, use
    `~/.venv/default/bin/python -B test_quire.py -v` or
    `~/.venv/default/bin/python -B prompt/test_prompt.py -v`.
+
+## Pull requests
+
+The [GitHub Actions workflow](../.github/workflows/check.yml) runs only
+on `pull_request`. It installs the pinned tools, scans the commits between
+the base and head with Gitleaks and runs `./check` on the proposed merge.
+The history scan can catch a secret added in one commit and removed later.
+
+Updating an open pull request starts a new run on GitHub and cancels any
+superseded run. Local pushes never wait for these checks.
 
 ## What the tests cover
 

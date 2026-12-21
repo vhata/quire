@@ -64,4 +64,4 @@ Use Bash 5.1+, Git 2.41+, standard GNU utilities, flock and Python 3.14 in `~/.v
 ./check
 ```
 
-Run `./setup` to enable the pre-commit hook in this clone. It checks the staged files in a temporary directory. Quire adds no pre-push hook.
+Run `./setup` to enable the pre-commit hook in this clone. It checks the staged files in a temporary directory. [GitHub Actions](.github/workflows/check.yml) runs the same checks on pull requests. Quire adds no pre-push hook or push workflow.
