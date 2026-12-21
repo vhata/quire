@@ -1,21 +1,26 @@
 # Developing Quire
 
-Quire keeps related projects in a Git journal. Keep shared tools here and
-let each journal own its notes, history and local instructions.
+This checkout supplies commands for independent journals. Use a separate
+worktree to try other branches. The automatic commit
+rules in [JOURNAL.md](JOURNAL.md) apply only to journal notes.
 
-Read [README.md](README.md) for the project goals. Follow [TODO.md](TODO.md)
-for ready and blocked work. When an item lands, remove it and include its ID
-in the commit message.
+Read [README.md](README.md) for the public interface and the
+[architecture guide](docs/ARCHITECTURE.md) for contracts.
+Follow [TODO.md](TODO.md) for ready and blocked work. When an item
+lands, remove it and include its ID in the commit message.
 
-## Working agreements
+## Keep journals independent
 
-- Keep journal files readable with ordinary shell tools. Use Bash and the
-  Python 3.14 standard library for the shared toolkit.
-- Make each change independently usable. Include its tests and documentation
-  in the same commit and inspect the diff before committing.
-- Test with disposable journals. Keep personal notes and credentials out of
-  examples and tests.
-- Use the configured Git identity and leave publishing to the user.
+- Keep shared code here. Journals own their notes, Git history and local
+  instructions.
+- Commands registered by `quire_add` must work from any directory.
+
+## Before committing
+
+Run `./check` from the repository root before every toolkit commit. It must
+pass. Use disposable Git journals. Read the
+[check gate](docs/CHECK-GATE.md) for coverage gaps and run any additional
+checks your change needs.
 
 ## Keeping this current
 
@@ -23,3 +28,6 @@ When you learn something that cost you more than a few minutes to work out — a
 workaround, a platform quirk, an assumption that turned out wrong — write it into
 this file before you finish, under the heading it belongs to. The next session
 starts where you stopped, not where you started.
+
+Keep the architecture guide current when contracts change. Update the check
+gate guide when you change the checks or their coverage.

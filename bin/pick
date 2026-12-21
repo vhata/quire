@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Draw open actions only, even when a project has other kinds of lists.
+set -euo pipefail
+count=5
+if [[ ${1-} =~ ^[0-9]+$ ]]; then
+    count=$1
+    shift
+fi
+if (( $# > 1 )) || [[ $count =~ ^0+$ ]]; then
+    echo 'usage: pick [positive count] [project]' >&2
+    exit 2
+fi
+cd -- ./projects
+for file in */TODO.md; do
+    project=${file%/TODO.md}
+    [[ -f $file && $project == *"${1-}"* ]] || continue
+    awk -v project="$project" '/^- \[ \] / { print "[" project "] " substr($0, 7) }' "$file"
+done | shuf -n "$count" | awk '
+    {
+        text = $0
+        links = ""
+        while (match(text, /\[[^]]*\]\([^)]*\)/)) {
+            link = substr(text, RSTART, RLENGTH)
+            split(link, parts, /\]\(/)
+            text = substr(text, 1, RSTART - 1) substr(parts[1], 2) substr(text, RSTART + RLENGTH)
+            links = links "\n   " substr(parts[2], 1, length(parts[2]) - 1)
+        }
+        print NR ". " text links
+    }
+    END { if (!NR) print "No open TODO items found." }'

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Show active projects whose directory names contain the optional search text.
+set -eu
+if (( $# > 1 )); then
+    echo 'usage: todo [project]' >&2
+    exit 2
+fi
+cd -- ./projects
+for file in */TODO.md; do
+    project=${file%/TODO.md}
+    [[ -f $file && $project == *"${1-}"* ]] || continue
+    printf '\n=== %s ===\n' "$project"
+    sed '1{/^# /d;}' "$file"
+done

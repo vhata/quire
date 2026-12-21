@@ -1,0 +1,20 @@
+# Working in a quire
+
+Read the journal's `NOW.md` first. For the project at hand, read its README and TODO, then its notes as needed. Paths below refer to the journal root unless specified. Keep secrets and sensitive output out of files and Git history.
+
+## Keep the notes small
+
+- Give each workstream a `projects/<name>/` directory. Keep `README.md` under 25 lines with the goal, current state and links to the files that matter.
+- Use `TODO.md` for actions. Use only nonempty sections in this order — `## Now`, `## Later`, `## Waiting on`, `## Watching`.
+- Write one `- [ ] ` line per action in Now and Later. Use plain bullets for waiting and watching. Include who, what and the date asked for anything waiting on someone.
+- Put decisions, reasons, checks and recovery steps in `notes.md`. Split long topics into linked files around 80 lines. Link to the owning configuration instead of copying it.
+- Keep `NOW.md` to one screen. Under `## Up next`, number up to five actions copied verbatim from project TODOs without the checkbox.
+- When work finishes, remove the action and update the project status and Up next together. Move a retired project's notes directory into `archive/`.
+- Use absolute dates. Stamp changeable facts with `(checked YYYY-MM-DD)` and recheck stale claims before relying on them. Distinguish plans from verified results.
+
+## Local note commits
+
+- Commit each logical note change immediately without asking. Keep commits local. Never push automatically.
+- Use a short imperative subject prefixed by the project or file. Keep reorganizations separate from content edits.
+- Check `git status` before and after. Stage only the intended notes and use `git commit --only -m '…' -- <paths>` so unrelated staged files stay staged. If a file also contains someone else's edits, isolate your changes or leave it pending and explain.
+- This standing permission covers the journal. Leave unrelated work alone. If a commit fails, preserve the edits and report what remains uncommitted.

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Run Quire's offline checks, stopping at the first failure.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")"
+
+for script in check shell.sh bin/quire bin/pick bin/todo; do
+    bash -n "$script"
+done
+
+~/.venv/default/bin/python -B test_quire.py

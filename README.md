@@ -1,10 +1,34 @@
 # Quire
 
-A quire is a Git journal for related projects. Keep one for work, another for personal infrastructure and another for the garden. Each journal owns its notes and history.
+A quire is a Git journal for related projects. Keep one for work, another for personal infrastructure and another for the garden. Each journal owns its notes and history. One Quire checkout supplies the commands and journal conventions.
 
-Keep project notes and actions in plain Markdown so you can read them with
-ordinary shell tools. A short list of priorities tells you where to start,
-and an inbox gives you somewhere to put new thoughts before sorting them.
+## Open a journal
 
-One Quire checkout will supply the commands, prompt and agent instructions
-for all your journals.
+In Bash, load Quire once and register a directory. This example assumes a journal at `~/garden`.
+
+```bash
+source ~/src/quire/shell.sh
+quire_add ~/garden
+
+garden now
+garden todo planting
+garden pick 1
+```
+
+- `now` shows the current focus. `todo` lists project actions and accepts a partial project name. `pick` samples open actions.
+
+The folder name becomes the command. Use `quire_add "$HOME/my trips" --as travel` for a different name. Quire refuses to shadow an existing command.
+
+Without a shell function, run `~/src/quire/bin/quire ~/garden todo` from any directory. The journal needs `projects/` and `inbox.md`. No scripts or links are needed inside it.
+
+The [journal conventions](JOURNAL.md) cover priorities, project files and automatic local commits.
+
+## Developing Quire
+
+See the [architecture guide](docs/ARCHITECTURE.md) for how the commands and journals fit together.
+
+Use Bash 5.1+, Git, standard GNU utilities and Python 3.14 in `~/.venv/default`. Run the [offline checks](docs/CHECK-GATE.md) from the repository root before each toolkit commit.
+
+```bash
+./check
+```
