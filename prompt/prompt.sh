@@ -8,17 +8,18 @@ _quire_prompt_read() {
     # Only Bash builtins here. Treat cache contents as data, never shell code.
     while IFS=$'\t' read -r root mode label tasks inbox badge expires; do
         [[ $label =~ ^[a-z][a-z0-9]*$ && $tasks =~ ^([0-9]+|[?])$ &&
-           $inbox =~ ^([0-9]+|[?])$ && $badge == - &&
+           $inbox =~ ^([0-9]+|[?])$ && $badge =~ ^(-|[ati]([?]|[0-9]+[~]?))$ &&
            $expires =~ ^[0-9]{1,12}$ ]] || continue
         stale=
         if (( EPOCHSECONDS > 10#$expires )); then stale=' ~'; fi
         case $mode in
             always) ;;
             local) [[ $PWD == "$root" || $PWD == "$root/"* ]] || continue ;;
-            attention) [[ $inbox != 0 || $tasks == '?' || $stale ]] || continue ;;
+            attention) [[ $inbox != 0 || $badge != - || $tasks == '?' || $stale ]] || continue ;;
             *) continue ;;
         esac
         parts="$label $tasks"
+        if [[ $badge != - ]]; then parts+=" $badge"; fi
         if [[ $inbox != 0 ]]; then parts+=" inbox:$inbox"; fi
         QUIRE_PROMPT+="[$parts$stale] "
     done < "$1"

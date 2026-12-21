@@ -9,7 +9,7 @@ Markdown, local agent instructions and an optional `quire.toml`.
 | --- | --- |
 | [shell.sh](../shell.sh) | Registers a Bash command per journal and optionally enables its prompt badges. |
 | [bin/quire](../bin/quire) | Selects the journal and dispatches commands to shared helpers or the chosen agent. |
-| [prompt/refresh.py](../prompt/refresh.py) | Reads configuration, counts local actions and inbox items and writes the cache. |
+| [prompt/refresh.py](../prompt/refresh.py) | Reads configuration, counts local actions and inbox items, polls optional trackers and writes the cache. |
 | [prompt/prompt.sh](../prompt/prompt.sh) | Registers one Bash hook and renders cached badges in registration order. |
 
 ## Contracts
@@ -38,7 +38,7 @@ tab-separated row with these fields in order.
 3. Badge label
 4. Open action count
 5. Inbox count
-6. Reserved badge field (`-`)
+6. Tracker badge or `-`
 7. Expiry in Unix seconds
 
 Change the Python writer and Bash reader together. Keep task titles and
@@ -61,8 +61,8 @@ for visibility, stale counts and worker lifecycle.
 
 Keeping helpers in one checkout lets journals share fixes without copying
 scripts into each Git history. Plain Markdown keeps notes readable with
-ordinary shell tools. The cache lets Bash draw the prompt without scanning
-project directories.
+ordinary shell tools. The cache lets Bash draw the prompt even while a
+tracker request is waiting on the network.
 
 ## Known rough edges
 
@@ -70,6 +70,7 @@ project directories.
   edit before capturing again.
 - A detached watcher can fail silently after successful registration.
   Stop the worker and run a foreground refresh to diagnose configuration
-  errors. Restart after changing settings.
+  errors. Restart after changing settings. Last successful tracker counts
+  live only in worker memory.
 - For `local` visibility, use the same logical path for registration,
   refresh and navigation. A symlink and its target can match differently.

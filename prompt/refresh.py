@@ -2,15 +2,19 @@
 
 import argparse
 from dataclasses import dataclass
+from datetime import datetime
 import fcntl
+import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import time
 import tomllib
 
 LOCAL_SECONDS = 30
+TRACKER_SECONDS = 600
 
 
 @dataclass
@@ -18,6 +22,9 @@ class Quire:
     label: str
     root: Path
     visibility: str
+    asana: bool = False
+    todoist: str = ""
+    issues: str = ""
 
     def __post_init__(self):
         if not re.fullmatch("[a-z][a-z0-9]*", self.label):
@@ -26,6 +33,14 @@ class Quire:
             raise ValueError(f"{self.label}: invalid visibility")
         if any(c in str(self.root) for c in "\t\n\r"):
             raise ValueError(f"{self.label}: unsupported path")
+        if not isinstance(self.asana, bool) or not isinstance(self.todoist, str):
+            raise ValueError(f"{self.label}: expected asana boolean or todoist filter name")
+        if self.todoist.startswith("-"):
+            raise ValueError(f"{self.label}: use a Todoist filter name or id")
+        if self.issues and not re.fullmatch(r"[\w.-]+/[\w.-]+", self.issues):
+            raise ValueError(f"{self.label}: use owner/repo for issues")
+        if sum(map(bool, (self.asana, self.todoist, self.issues))) > 1:
+            raise ValueError(f"{self.label}: choose one tracker")
 
 
 def load(path):
@@ -39,7 +54,82 @@ def load(path):
             yield quire
 
 
-def row(w):
+def query(*args):
+    result = subprocess.run(
+        args, timeout=15, check=True, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env={**os.environ, "GH_PROMPT_DISABLED": "1"},
+    )
+    return json.loads(result.stdout)
+
+
+def todoist_count(data):
+    # Saved filters may have overlapping sections. Count each task once.
+    if isinstance(data, list):
+        data = {"results": data}
+    ids = set()
+    sections = data.get("sections", [data])
+    if not isinstance(sections, list) or data.get("nextCursor") or data.get("next_cursor"):
+        raise ValueError("incomplete Todoist response")
+    for section in sections:
+        if section.get("nextCursor") or section.get("next_cursor") or not isinstance(section["results"], list):
+            raise ValueError("incomplete Todoist response")
+        for task in section["results"]:
+            if not task["id"]:
+                raise ValueError("missing task id")
+            ids.add(task["id"])
+    return len(ids)
+
+
+def tracker_count(quire):
+    if quire.asana:
+        text = (quire.root / ".cache/asana").read_text()
+        values = dict(line.split("=", 1) for line in text.splitlines())
+        checked = datetime.strptime(values["checked"], "%Y-%m-%d %H:%M")
+        age = time.time() - checked.timestamp()
+        return int(values["overdue"]), not (-60 <= age <= 2 * TRACKER_SECONDS)
+    if quire.todoist:
+        data = query("td", "filter", "view", quire.todoist, "--all", "--json")
+        return todoist_count(data), False
+    search = f"repo:{quire.issues} is:issue is:open assignee:@me"
+    data = query("gh", "api", "-X", "GET", "search/issues", "-f", f"q={search}", "-f", "per_page=1")
+    if data["incomplete_results"] is not False:
+        raise ValueError("incomplete issue search")
+    return data["total_count"], False
+
+
+class Tracker:
+    def __init__(self, quire):
+        self.quire = quire
+        self.last_good = None
+        self.next_check = 0
+        self.badge = "-"
+
+    def read(self):
+        w = self.quire
+        if not (w.asana or w.todoist or w.issues) or time.monotonic() < self.next_check:
+            return self.badge
+        prefix = "a" if w.asana else "t" if w.todoist else "i"
+        try:
+            count, stale = tracker_count(w)
+            if type(count) is not int or count < 0:
+                raise ValueError("invalid count")
+            self.last_good = count
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+            stale = True
+        if self.last_good is None:
+            self.badge = prefix + "?"
+        elif stale:
+            self.badge = f"{prefix}{self.last_good}~"
+        else:
+            self.badge = f"{prefix}{self.last_good}" if self.last_good else "-"
+        if not w.asana:
+            self.next_check = time.monotonic() + TRACKER_SECONDS
+        return self.badge
+
+
+def row(tracker):
+    w = tracker.quire
     try:
         projects = w.root / "projects"
         if not projects.is_dir():
@@ -49,12 +139,13 @@ def row(w):
         inbox = sum(line.startswith("- ") for line in (w.root / "inbox.md").read_text().splitlines())
     except (OSError, UnicodeError):
         tasks = inbox = "?"
+    badge = tracker.read()
     expires = int(time.time()) + 3 * LOCAL_SECONDS
-    return f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t-\t{expires}\n"
+    return f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\n"
 
 
-def refresh(journals, cache):
-    text = "".join(row(w) for w in journals)
+def refresh(trackers, cache):
+    text = "".join(row(tracker) for tracker in trackers)
     with tempfile.NamedTemporaryFile(mode="w", dir=cache, delete=False) as file:
         file.write(text)
     os.replace(file.name, cache / "counts")
@@ -67,7 +158,7 @@ def main():
     args = parser.parse_args()
     root = Path(os.path.abspath(args.directory.expanduser()))
     try:
-        journals = list(load(root / "quire.toml"))
+        trackers = [Tracker(w) for w in load(root / "quire.toml")]
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         parser.error(f"cannot load {root / 'quire.toml'}: {exc}")
     cache = root / ".cache/quire"
@@ -81,7 +172,7 @@ def main():
         if args.watch:
             stop.unlink(missing_ok=True)
         while True:
-            refresh(journals, cache)
+            refresh(trackers, cache)
             if not args.watch:
                 break
             time.sleep(LOCAL_SECONDS)

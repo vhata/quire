@@ -21,13 +21,15 @@ Rerun the full gate after fixing it.
   staged files and separate prompt caches.
 - [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,
   badge order and visibility, logical paths, existing prompt hooks, rendering
-  without external commands, malformed data and stale counts.
+  without external commands, malformed data and stale tracker counts.
   They simulate a watcher's stop request.
 
 ## What the gate cannot see
 
-The suite uses a stub agent. Check interactive behavior, concurrent captures
-and recovery from failed commits separately.
+The suites use a stub agent and simulated tracker data. They cannot confirm
+live authentication, tracker permissions or an interactive agent's behavior.
+They also leave real detached watcher startup and shutdown, concurrent
+captures and recovery from failed commits to separate checks.
 
 Use disposable journals for additional checks. For example, after changing
 watcher startup, try the [registration loop](../README.md#choose-which-badges-to-show)

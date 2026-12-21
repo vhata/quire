@@ -16,12 +16,12 @@ lands, remove it and include its ID in the commit message.
 - Commands registered by `quire_add` must work from any directory. Keep
   captures and commits in the selected journal and preserve unrelated edits.
 - Render [prompt badges](prompt/README.md) from local caches using Bash
-  builtins only. Keep directory scans in the refresh worker.
+  builtins only. Keep directory scans and tracker calls in the refresh worker.
 
 ## Before committing
 
 Run `./check` from the repository root before every toolkit commit. It must
-pass. Use disposable Git journals. Read the
+pass. Use disposable Git journals and mock external trackers. Read the
 [check gate](docs/CHECK-GATE.md) for coverage gaps and run any additional
 checks your change needs.
 

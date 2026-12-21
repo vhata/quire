@@ -1,11 +1,14 @@
 # Labels are for display only. Paths default to this directory.
 [inf]
 visibility = "always"
+# todoist = "Overdue infrastructure"  # existing saved filter in td
 
 # [ctx]
 # path = "~/context"
 # visibility = "local"
+# asana = true                       # read the existing context cache
 
 # [gdn]
 # path = "~/garden"
 # visibility = "attention"
+# issues = "owner/repo"              # open issues assigned to me

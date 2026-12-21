@@ -1,6 +1,6 @@
 # One prompt for several quires
 
-`[ctx 23] [inf 6] [gdn 3]` is an example. Each number after a quire label counts open Markdown actions.
+`[ctx 23 a4] [inf 6 t2] [gdn 3 i3]` is an example. Each number after a quire label counts open Markdown actions. The letters show separate tracker counts. Labels leave commands like `infra todo` alone.
 
 ## Configure a journal
 
@@ -14,7 +14,7 @@ The installer creates only [the configuration](quire.toml.example) and refuses t
 
 ## Choose the prompt order
 
-In interactive Bash 5.1 or later, put this loop after your normal prompt setup. Include only trusted journal paths.
+In interactive Bash 5.1 or later, put this loop after your normal prompt setup. Include only trusted journal paths and review their tracker settings before enabling refreshes.
 
 ```bash
 source ~/src/quire/shell.sh
@@ -42,11 +42,17 @@ Each section of `quire.toml` defines one badge. Labels start with a lowercase le
 | --- | --- |
 | `always` | Every prompt, including zero open actions |
 | `local` | In this quire or its descendants, matching Bash's logical path including any configured symlink |
-| `attention` | Inbox items, missing data or stale counts |
+| `attention` | Inbox items, a positive tracker count, missing data or stale counts |
 | `off` | Hidden and skipped by the worker |
 
-The watcher checks local files about every 30 seconds.
+Choose at most one optional tracker per quire. All active entries refresh regardless of the current directory. Fresh zero tracker counts are hidden.
 
-`inbox:2` means two items await triage. A separate `~` marks a quire whose prompt cache is over 90 seconds old.
+- `asana = true` shows `a4` for four overdue tasks from the work context's existing `.cache/asana`. Its own Asana refresher must keep that file current.
+- `todoist = "Overdue infrastructure"` shows `t2` for two distinct tasks matching that saved Todoist filter. Use an existing filter restricted to the project and overdue tasks. Requires an authenticated `td`.
+- `issues = "owner/repo"` shows `i3` for three open issues assigned to you in that repository. Requires an authenticated `gh`.
+
+The watcher checks local files about every 30 seconds and polls remote trackers every ten minutes. The prompt reads only the atomically replaced `.cache/quire/counts` using Bash builtins. It never starts a CLI or waits for a refresh.
+
+`inbox:2` means two items await triage. `t?` means no usable Todoist count yet. `t2~` means the last successful count was two and the latest check failed. Asana data older than 20 minutes also gets a tilde. A separate `~` marks a quire whose prompt cache is over 90 seconds old.
 
 Run `~/.venv/default/bin/python -B prompt/test_prompt.py` from `~/src/quire` for offline checks.

@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ class PromptTests(unittest.TestCase):
         self.cache.mkdir(parents=True)
         self.config = self.base / "quire.toml"
         self.counts = self.cache / "counts"
+        self.query = self.enterContext(patch.object(refresh, "query", side_effect=AssertionError))
         for name in ("infra", "garden", "context"):
             root = self.base / name
             (root / "projects/test").mkdir(parents=True)
@@ -29,7 +31,7 @@ class PromptTests(unittest.TestCase):
 
     def configure(self, text):
         self.config.write_text(text)
-        return list(refresh.load(self.config))
+        return [refresh.Tracker(w) for w in refresh.load(self.config)]
 
     def test_journal_configs_and_custom_position(self):
         install = HERE / "install"
@@ -75,7 +77,7 @@ class PromptTests(unittest.TestCase):
                 self.assertEqual(output, f"git {expected} > ")
 
     def render(self, directory="."):
-        # A prompt must render without access to external commands or journals.
+        # A prompt must render without access to external commands or trackers.
         script = """
             set -eu
             source "$1/prompt.sh"
@@ -110,8 +112,8 @@ class PromptTests(unittest.TestCase):
 
     def test_local_uses_logical_shell_path(self):
         (self.base / "shortcut").symlink_to(self.base / "infra")
-        journals = self.configure('[inf]\npath="shortcut"\nvisibility="local"')
-        refresh.refresh(journals, self.cache)
+        trackers = self.configure('[inf]\npath="shortcut"\nvisibility="local"')
+        refresh.refresh(trackers, self.cache)
         self.assertEqual(self.render("shortcut/projects"), "[inf 1] > ")
         self.assertEqual(self.render("infra"), "> ")
 
@@ -152,21 +154,91 @@ class PromptTests(unittest.TestCase):
         sleep.assert_called_once()
         self.assertFalse(self.counts.exists())
 
+    def test_malformed_or_partial_filter_is_not_zero(self):
+        for data in ({"sections": {}}, {"sections": ""}, {"results": [], "next_cursor": "more"}):
+            with self.assertRaises(ValueError):
+                refresh.todoist_count(data)
+
+    def test_visibility_and_cache_only_rendering(self):
+        trackers = self.configure("""
+            [ctx]
+            path = "context"
+            visibility = "local"
+            asana = true
+            [inf]
+            path = "infra"
+            visibility = "always"
+            todoist = "Overdue infra"
+            [gdn]
+            path = "garden"
+            visibility = "attention"
+            issues = "owner/garden"
+            [skip]
+            path = "absent"
+            visibility = "off"
+            issues = "owner/skip"
+        """)
+        self.assertEqual(self.render(), "> ")
+        (self.base / "context/.cache").mkdir()
+        checked = time.strftime("%Y-%m-%d %H:%M")
+        (self.base / "context/.cache/asana").write_text(f"open=11\noverdue=4\nchecked={checked}\n")
+        self.query.side_effect = [
+            {"sections": [{"results": [{"id": "1"}]}, {"results": [{"id": "1"}, {"id": "2"}]}]},
+            {"incomplete_results": False, "total_count": 3},
+        ]
+        refresh.refresh(trackers, self.cache)
+        self.assertEqual(self.query.call_count, 2)
+        self.assertEqual(self.render("context/projects"), "[ctx 1 a4] [inf 1 t2] [gdn 1 i3] > ")
+        (self.base / "context-other").mkdir()
+        self.assertEqual(self.render("context-other"), "[inf 1 t2] [gdn 1 i3] > ")
+        (self.base / "infra/projects/test/TODO.md").write_text("")
+        self.assertEqual(self.render(), "[inf 1 t2] [gdn 1 i3] > ")
+        refresh.refresh(trackers, self.cache)
+        self.assertEqual(self.query.call_count, 2)
+        self.assertEqual(self.render(), "[inf 0 t2] [gdn 1 i3] > ")
+
     def test_attention_and_stale_cache(self):
-        journals = self.configure('[inf]\npath="infra"\nvisibility="attention"')
-        refresh.refresh(journals, self.cache)
+        trackers = self.configure('[inf]\npath="infra"\nvisibility="attention"')
+        refresh.refresh(trackers, self.cache)
         self.assertEqual(self.render(), "> ")
         (self.base / "infra/inbox.md").write_text("# Inbox\n- one\n")
-        refresh.refresh(journals, self.cache)
+        refresh.refresh(trackers, self.cache)
         self.assertEqual(self.render(), "[inf 1 inbox:1] > ")
         with patch.object(refresh.time, "time", return_value=1):
-            refresh.refresh(journals, self.cache)
+            refresh.refresh(trackers, self.cache)
         self.assertEqual(self.render(), "[inf 1 inbox:1 ~] > ")
 
     def test_invalid_cache_data(self):
         self.config.write_text('[inf]\nvisibility="always"\n')
         self.counts.write_text("/\talways\t$(false)\t1\t0\t-\t9999999999\n")
         self.assertEqual(self.render(), "> ")
+
+    def test_missing_partial_and_failed_trackers(self):
+        trackers = self.configure("""
+            [ctx]
+            path = "context"
+            visibility = "always"
+            asana = true
+            [inf]
+            path = "infra"
+            visibility = "always"
+            todoist = "Overdue"
+            [gdn]
+            path = "garden"
+            visibility = "attention"
+            issues = "owner/garden"
+        """)
+        self.query.side_effect = [
+            {"results": [], "nextCursor": "more"}, {"incomplete_results": True, "total_count": 5},
+            [{"id": "1"}], {"incomplete_results": False, "total_count": 0},
+            FileNotFoundError(), subprocess.TimeoutExpired("gh", 15),
+        ]
+        for now, display in [(1, "[ctx 1 a?] [inf 1 t?] [gdn 1 i?] > "),
+                             (601, "[ctx 1 a?] [inf 1 t1] > "),
+                             (1201, "[ctx 1 a?] [inf 1 t1~] [gdn 1 i0~] > ")]:
+            with patch.object(refresh.time, "monotonic", return_value=now):
+                refresh.refresh(trackers, self.cache)
+            self.assertEqual(self.render(), display)
 
 
 if __name__ == "__main__":

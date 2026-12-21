@@ -38,7 +38,7 @@ for journal in ~/context ~/infra ~/garden; do
 done
 ```
 
-The [prompt guide](prompt/README.md) explains visibility, placement and how to stop a watcher. Loading `shell.sh` alone leaves your prompt alone.
+The [prompt guide](prompt/README.md) explains visibility, trackers, placement and how to stop a watcher. Review each journal's configuration before enabling its watcher. Loading `shell.sh` alone leaves your prompt alone.
 
 The [journal conventions](JOURNAL.md) cover priorities, project files and automatic local commits. Each journal's agent instructions point there and add rules specific to that journal.
 
