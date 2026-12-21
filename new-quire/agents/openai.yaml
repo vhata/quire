@@ -1,0 +1,4 @@
+interface:
+  display_name: "New Quire"
+  short_description: "Start a Git journal for project notes and tasks"
+  default_prompt: "Use $new-quire to create ~/garden for garden projects with the garden command and gdn prompt."

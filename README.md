@@ -40,6 +40,17 @@ done
 
 The [prompt guide](prompt/README.md) explains visibility, trackers, placement and how to stop a watcher. Review each journal's configuration before enabling its watcher. Loading `shell.sh` alone leaves your prompt alone.
 
+## Start a journal
+
+Link the [creation skill](new-quire/SKILL.md) once if it isn't installed.
+
+```bash
+mkdir -p ~/.agents/skills
+ln -sT ~/src/quire/new-quire ~/.agents/skills/new-quire
+```
+
+> Use $new-quire to create ~/garden for garden planning. Start with irrigation and planting. My first priority is to measure the beds. Include the gdn prompt.
+
 The [journal conventions](JOURNAL.md) cover priorities, project files and automatic local commits. Each journal's agent instructions point there and add rules specific to that journal.
 
 ## Developing Quire

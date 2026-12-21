@@ -7,6 +7,7 @@ Markdown, local agent instructions and an optional `quire.toml`.
 
 | Component | Responsibility |
 | --- | --- |
+| [Creation skill](../new-quire/SKILL.md) | Creates journals from templates and points their agents to [JOURNAL.md](../JOURNAL.md). |
 | [shell.sh](../shell.sh) | Registers a Bash command per journal and optionally enables its prompt badges. |
 | [bin/quire](../bin/quire) | Selects the journal and dispatches commands to shared helpers or the chosen agent. |
 | [prompt/refresh.py](../prompt/refresh.py) | Reads configuration, counts local actions and inbox items, polls optional trackers and writes the cache. |

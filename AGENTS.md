@@ -1,6 +1,6 @@
 # Developing Quire
 
-This checkout supplies the commands and prompt used by live
+This checkout supplies the commands, prompt and creation skill used by live
 journals. Use a separate worktree to try other branches. The automatic commit
 rules in [JOURNAL.md](JOURNAL.md) apply only to journal notes.
 
@@ -12,7 +12,8 @@ lands, remove it and include its ID in the commit message.
 ## Keep journals independent
 
 - Keep shared code here. Journals own their notes, Git history, local
-  instructions and optional `quire.toml`.
+  instructions and optional `quire.toml`. Keep [the creation skill](new-quire/SKILL.md)
+  in sync with changes to the journal layout.
 - Commands registered by `quire_add` must work from any directory. Keep
   captures and commits in the selected journal and preserve unrelated edits.
 - Render [prompt badges](prompt/README.md) from local caches using Bash
