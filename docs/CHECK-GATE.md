@@ -76,6 +76,10 @@ superseded run. Local pushes never wait for these checks.
   restart. Linux checks real shell identities through `/proc` and launches
   with `setsid -f`. On other systems the test detaches workers with
   Python's `os.setsid()` and skips the Linux process identity test.
+  Diagnostics distinguish malformed configuration from an active watcher
+  and a free cache. Disposable Git journals exercise commit ages, dirty
+  marks, attention mode, capture resets and the per-badge opt-out. Tests
+  cover both seven-field caches and invalid Git fields.
   The suite simulates idle expiry, configuration edits and recovery.
   A disposable worker replaces its own process to test source upgrades,
   lock continuity and a stop request during startup.

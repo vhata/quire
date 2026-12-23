@@ -202,7 +202,7 @@ class QuireTests(unittest.TestCase):
             garden pick
             printf '%s' "$QUIRE_PROMPT"
         """)
-        self.assertEqual(output, "\n=== one ===\n- [ ] Visit garden\n1. [one] Visit garden\n[gdn 1] ")
+        self.assertEqual(output, "\n=== one ===\n- [ ] Visit garden\n1. [one] Visit garden\n[gdn 1 !] ")
 
     def test_separate_prompt_caches(self):
         for root in self.first, self.second:
@@ -217,7 +217,7 @@ class QuireTests(unittest.TestCase):
             travel now
             printf '%s' "$QUIRE_PROMPT"
         """)
-        self.assertEqual(output, "my trips\n[gdn 1] [trv 1] ")
+        self.assertEqual(output, "my trips\n[gdn 1 !] [trv 1 !] ")
 
 
 if __name__ == "__main__":

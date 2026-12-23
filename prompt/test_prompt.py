@@ -298,6 +298,55 @@ PY
         self.assertIn("already running", result.stderr)
         self.assertFalse(self.counts.exists())
 
+    def test_watcher_diagnostics_check_config_before_locks_without_refreshing(self):
+        python = self.base / ".venv/default/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+        script = r"""
+            set -eu
+            source "$1/prompt.sh"
+            if [[ $OSTYPE != linux* ]]; then
+                setsid() { [[ $1 == -f && $2 == -w ]] || return 1; shift 2; "$@"; }
+            fi
+            PS1='> '
+            PROMPT_COMMAND=existing
+            quire_prompt_enable "$2" --diagnose
+            [[ $PS1 == '> ' && ${PROMPT_COMMAND[*]} == existing ]]
+        """
+
+        def diagnose():
+            return subprocess.run(["bash", "--norc", "-c", script, "test", HERE, self.base],
+                                  env=dict(os.environ, HOME=str(self.base)), cwd=self.base,
+                                  capture_output=True, text=True, timeout=5)
+
+        config = '[inf]\npath="infra"\nvisibility="always"'
+        self.configure(config)
+
+        def while_running(interval):
+            self.config.write_text("[bad")
+            invalid = diagnose()
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertIn("cannot load", invalid.stderr)
+            self.assertIn("quire.toml", invalid.stderr)
+            self.assertNotIn("already running", invalid.stderr)
+            self.config.write_text(config)
+            busy = diagnose()
+            self.assertEqual(busy.returncode, 0, busy.stderr)
+            self.assertIn("already running", busy.stderr)
+            (self.cache / "stop").touch()
+
+        with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
+                patch.object(refresh.time, "sleep", side_effect=while_running) as sleep:
+            refresh.main()
+        sleep.assert_called_once()
+        self.counts.unlink()
+        ready = diagnose()
+        self.assertEqual(ready.returncode, 0, ready.stderr)
+        self.assertIn("No refresh is running", ready.stdout)
+        self.assertFalse(self.counts.exists())
+        self.assertTrue((self.cache / "stop").exists())
+        self.assertFalse(list(self.cache.glob("shell-*")))
+
     def test_watch_requires_a_journal_config_before_creating_cache(self):
         missing = self.base / "missing"
         result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", missing, "--watch"],
@@ -487,6 +536,76 @@ Path('.cache/quire/stop').touch()
         with patch.object(refresh.time, "time", return_value=1):
             refresh.refresh(trackers, self.cache)
         self.assertEqual(self.render(), "[inf 1 inbox:1 ~] > ")
+
+    def journal_command(self, root, *args, **dates):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_AUTHOR_NAME="Test", GIT_COMMITTER_NAME="Test",
+                   GIT_AUTHOR_EMAIL="test@example.org", GIT_COMMITTER_EMAIL="test@example.org", **dates)
+        subprocess.run(args, cwd=root, env=env, check=True, capture_output=True)
+
+    def test_git_marks_and_attention(self):
+        root = self.base / "infra"
+        trackers = self.configure('[inf]\npath="infra"\nvisibility="attention"')
+        self.journal_command(root, "git", "init", "-q")
+        self.journal_command(root, "git", "add", ".")
+        for days in (0, 1, 2, 3):
+            timestamp = int(time.time()) - days * 86400
+            self.journal_command(root, "git", "commit", "-qm", "Journal update", "--allow-empty",
+                                 GIT_COMMITTER_DATE=f"@{timestamp} +0000")
+            refresh.refresh(trackers, self.cache)
+            self.assertEqual(self.counts.read_text().split()[-2:], [str(timestamp), "0"])
+            self.assertEqual(self.render(), f"[inf 1 {days}d] > " if days else "> ")
+
+        (root / "notes.md").write_text("Untracked\n")
+        self.journal_command(root, "git", "config", "status.showUntrackedFiles", "no")
+        refresh.refresh(trackers, self.cache)
+        self.assertEqual(self.render(), "[inf 1 3d!] > ")
+        self.journal_command(root, "git", "add", "notes.md")
+        self.journal_command(root, HERE.parent / "bin/quire", root, "dump", "New idea")
+        refresh.refresh(trackers, self.cache)
+        self.assertEqual(self.render(), "[inf 1 ! inbox:1] > ")
+        (root / "inbox.md").write_text("# Inbox\n")
+        refresh.refresh(trackers, self.cache)
+        self.assertEqual(self.render(), "[inf 1 !] > ")
+        self.journal_command(root, "git", "commit", "-qam", "Save notes")
+        self.assertEqual(self.render(), "[inf 1 !] > ")
+        refresh.refresh(trackers, self.cache)
+        self.assertEqual(self.render(), "> ")
+
+        with patch.object(refresh, "git_state", side_effect=AssertionError):
+            refresh.refresh(self.configure('[inf]\npath="infra"\nvisibility="attention"\ngit=false'), self.cache)
+        self.assertEqual(self.render(), "> ")
+        with self.assertRaises(ValueError):
+            self.configure('[inf]\nvisibility="always"\ngit="false"')
+
+    def test_git_requires_a_committed_journal_root(self):
+        trackers = self.configure('[inf]\npath="infra"\nvisibility="always"')
+        self.journal_command(self.base, "git", "init", "-q")
+        self.journal_command(self.base, "git", "commit", "--allow-empty", "-qm", "Parent")
+        root = self.base / "infra"
+        for state in ("nested", "empty", "committed"):
+            if state == "empty":
+                self.journal_command(root, "git", "init", "-q")
+            if state == "committed":
+                self.journal_command(root, "git", "add", ".")
+                self.journal_command(root, "git", "commit", "-qm", "Journal")
+            with patch.dict(os.environ, GIT_DIR=str(self.base / ".git"), GIT_WORK_TREE=str(self.base)):
+                refresh.refresh(trackers, self.cache)
+            self.assertEqual(self.render(), "[inf 1] > ")
+            self.assertEqual(self.counts.read_text().split()[-2] == "-", state != "committed")
+
+    def test_git_cache_fields(self):
+        self.configure('[inf]\nvisibility="always"')
+        row = "/\talways\tinf\t1\t1\ta1\t9999999999"
+        self.counts.write_text(row + "\n")
+        self.assertEqual(self.render(), "[inf 1 a1 inbox:1] > ")
+        now = int(time.time())
+        self.counts.write_text(f"{row}\t{now - 2 * 86400}\t1\n")
+        self.assertEqual(self.render(), "[inf 1 a1 2d! inbox:1] > ")
+        for fields in ("bad\t1", "1\t2", "1", "1234567890123\t1", "-\t1", "1\t1\t1"):
+            self.counts.write_text(f"{row}\t{fields}\n")
+            self.assertEqual(self.render(), "> ")
 
     def test_invalid_cache_data(self):
         self.config.write_text('[inf]\nvisibility="always"\n')
