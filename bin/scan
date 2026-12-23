@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Never forward scanner output. Even a diagnostic can contain the input.
+set -eu
+hooks=$(CDPATH='' cd -- "$(dirname -- "$0")/../journal-hooks" && pwd -P)
+case ${1-} in
+    capture) source='capture';        scan=(stdin) ;;
+    message) source='commit message'; scan=(stdin) ;;
+    staged)  source='staged changes'; scan=(git --pre-commit --staged) ;;
+    *) exit 2 ;;
+esac
+if gitleaks "${scan[@]}" --redact --exit-code 42 --ignore-gitleaks-allow \
+        --config "$hooks/gitleaks.toml" --gitleaks-ignore-path "$hooks/.gitleaksignore" \
+        >/dev/null 2>&1; then
+    exit 0
+elif (( $? == 42 )); then
+    echo "Blocked $source. Replace the possible secret with a reference and retry." >&2
+else
+    echo "Cannot check $source. Check that Gitleaks 8.30.1 is available and working." >&2
+fi
+exit 1

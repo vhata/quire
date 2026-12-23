@@ -21,6 +21,8 @@ The new thought stays in the inbox until you decide what to do with it. [A day w
 
 For the local commands, use Bash 5.1+, Git, standard GNU utilities (including `shuf`), `awk` and `flock`. Make sure Git has a name and email for local commits. Python is only needed for refreshing prompt badges and for development.
 
+Install [Gitleaks](https://github.com/gitleaks/gitleaks#installing) on your `PATH` for captures and journal commits. Quire tests with version 8.30.1. On macOS, use `brew install gitleaks`.
+
 ```bash
 git clone https://github.com/vhata/quire.git ~/src/quire
 ```
@@ -48,6 +50,7 @@ This creates a small journal and makes its first local commit. It stops if `~/ga
     printf '# Planting\n\nPrepare the beds for spring.\n' > projects/planting/README.md
     printf '# Planting\n\n## Now\n\n- [ ] Measure the beds\n' > projects/planting/TODO.md
     echo '# Notes' > projects/planting/notes.md
+    ~/src/quire/bin/quire . protect
     git add .gitignore inbox.md NOW.md projects
     git commit -m 'Start the garden journal'
 )
@@ -59,7 +62,7 @@ Link the skill once in [Claude Code's personal skills directory](https://code.cl
 
 ```bash
 mkdir -p ~/.claude/skills
-ln -sT ~/src/quire/new-quire ~/.claude/skills/new-quire
+ln -s ~/src/quire/new-quire ~/.claude/skills/
 ```
 
 Start a new session with `claude` and enter this request at the Claude Code prompt.
@@ -72,7 +75,7 @@ Link the skill once in the Codex skills directory.
 
 ```bash
 mkdir -p ~/.agents/skills
-ln -sT ~/src/quire/new-quire ~/.agents/skills/new-quire
+ln -s ~/src/quire/new-quire ~/.agents/skills/
 ```
 
 Start a new session with `codex` and enter this request at the Codex prompt.
@@ -115,10 +118,19 @@ $ garden todo plant
 | `garden todo [project]` | Shows project TODO files. Filter by any part of a project directory name. |
 | `garden pick [n] [project]` | Samples up to five open actions at random by default. |
 | `garden dump 'Check the seed trays'` | Adds one line to `inbox.md` and commits it locally. The first 60 characters go into the commit subject. |
+| `garden protect` | Enables secret checks for local Git commits in this journal. |
 
 Registration checks for `projects/` and `inbox.md`. For `dump`, the journal must be its own Git repository with a committed inbox. Resolve pending inbox edits first. Unrelated staged files stay staged.
 
 The folder name becomes the command. If it's already taken or isn't a valid Bash name, use `quire_add "$HOME/my trips" --as travel`. To skip shell registration entirely, run `~/src/quire/bin/quire ~/garden todo`.
+
+## Keep credentials out of notes
+
+Write “Rotate the API key” or the name of a password manager entry. Never paste the value into a command or chat. Shell history and chat logs can retain it even if Quire blocks the capture.
+
+`dump` checks the full line locally with Gitleaks before writing to the inbox. New journals also check staged changes and commit messages with Git hooks. For an existing journal or a fresh clone, run `garden protect` once after registration. It points this repository's `core.hooksPath` at Quire's [journal hooks](journal-hooks) and refuses to replace existing hooks. Keep the Quire checkout in place.
+
+If a check flags a possible secret, replace the value with a reference and retry. If the scanner fails, check `gitleaks version` and your `PATH`. A rejected commit leaves your edits in place and Git may retain the proposed message in `.git/COMMIT_EDITMSG`. These checks can miss passwords in prose and unfamiliar formats. They don't scan existing history or prevent bypassing Git hooks.
 
 ## Work with an agent
 

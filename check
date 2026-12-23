@@ -20,7 +20,8 @@ fi
 
 # Check for secrets before linters can print the offending lines.
 gitleaks dir --no-banner --redact --verbose .
-scripts=(check tools/install-checks setup .githooks/pre-commit shell.sh bin/* prompt/install prompt/prompt.sh)
+scripts=(check tools/install-checks setup .githooks/pre-commit shell.sh bin/* prompt/install prompt/prompt.sh
+         journal-hooks/pre-commit journal-hooks/commit-msg)
 for script in "${scripts[@]}"; do
     bash -n "$script"
 done

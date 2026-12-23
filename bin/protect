@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Called from the selected journal root by bin/quire.
+set -eu
+if (( $# )); then
+    echo 'Usage: protect' >&2
+    exit 2
+fi
+bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+# shellcheck source=bin/journal-git.sh
+source "$bin/journal-git.sh"
+hooks=$(CDPATH='' cd -- "$bin/../journal-hooks" && pwd -P)
+if [[ ! -x $hooks/pre-commit || ! -x $hooks/commit-msg ]]; then
+    echo 'Cannot find executable Quire journal hooks.' >&2
+    exit 1
+fi
+"$bin/scan" capture </dev/null
+if configured=$(git config --get core.hooksPath); then
+    if [[ $configured == "$hooks" ]]; then
+        echo 'Quire journal hooks are already enabled.'
+        exit 0
+    fi
+    echo 'Refusing to replace the configured Git hooks path.' >&2
+    exit 1
+fi
+directory=$(git rev-parse --git-path hooks)
+for hook in "$directory"/*; do
+    if [[ -f $hook && -x $hook && $hook != *.sample ]]; then
+        echo 'Refusing to disable existing Git hooks.' >&2
+        exit 1
+    fi
+done
+git config --local core.hooksPath "$hooks"
+echo 'Enabled secret checks for staged changes and commit messages.'

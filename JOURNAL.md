@@ -2,6 +2,11 @@
 
 Read the journal's `NOW.md` first. For the project at hand, read its README and TODO, then its notes as needed. Paths below refer to the journal root unless specified. Keep secrets and sensitive output out of files and Git history.
 
+Record credential names, rotation tasks and password manager references only.
+Never request or repeat a secret value in chat, a command, a note or a commit
+message. If a check blocks a secret, explain where the user should replace
+it with a reference. Keep the value out of diagnostics and leave checks enabled.
+
 ## Keep the notes small
 
 - Give each workstream a `projects/<name>/` directory. Keep `README.md` under 25 lines with the goal, current state and links to the files that matter.

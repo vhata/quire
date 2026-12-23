@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -150,6 +151,90 @@ class QuireTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.command(self.base, cli, self.first, "dump", "new thought")
         self.assertEqual(inbox.read_text(), "# Inbox\n- in progress\n")
+
+    def test_capture_scans_the_full_line_before_writing_without_hooks(self):
+        token = "ghp_" + secrets.token_hex(18)
+        with self.assertRaises(subprocess.CalledProcessError) as blocked:
+            self.command(self.base, TOOLKIT / "bin/quire", self.first, "dump", "note " * 15 + token)
+        self.assertIn("Blocked capture", blocked.exception.stderr)
+        self.assertNotIn(token, blocked.exception.stdout + blocked.exception.stderr)
+        self.assertEqual((self.first / "inbox.md").read_text(), "# Inbox\n")
+        self.assertEqual(self.command(self.first, "git", "rev-list", "--count", "HEAD"), "1\n")
+
+    def test_journal_hooks_scan_the_proposed_index_and_message(self):
+        root = self.second
+        token = "ghp_" + secrets.token_hex(18)
+        self.shell('quire_add "my trips" --as travel; cd /; travel protect; travel protect')
+        note = root / "NOW.md"
+        note.write_text(token + "\n")
+        self.command(root, "git", "add", "NOW.md")
+        note.write_text("clean working copy\n")
+        with self.assertRaises(subprocess.CalledProcessError) as staged:
+            self.command(root, "git", "commit", "-qm", "Add a note")
+        self.assertIn("Blocked staged changes", staged.exception.stderr)
+        self.assertNotIn(token, staged.exception.stdout + staged.exception.stderr)
+
+        # An inbox-only commit excludes the unrelated staged file.
+        self.command(self.base, TOOLKIT / "bin/quire", root, "dump", "Rotate the API key")
+        self.assertEqual(self.command(root, "git", "show", ":NOW.md"), token + "\n")
+        self.command(root, "git", "add", "NOW.md")
+        with self.assertRaises(subprocess.CalledProcessError) as message:
+            self.command(root, "git", "commit", "-qm", "Add a note", "-m", token)
+        self.assertIn("Blocked commit message", message.exception.stderr)
+        self.assertNotIn(token, message.exception.stdout + message.exception.stderr)
+        self.assertEqual(self.command(root, "git", "log", "--format=%s"),
+                         "Inbox: Rotate the API key\nSeed inbox\n")
+        self.command(root, "git", "commit", "-qm", "Add a note")
+
+    def test_protect_and_dump_ignore_another_repository_in_the_environment(self):
+        self.shell("""
+            quire_add "my trips" --as travel
+            export GIT_DIR="$PWD/garden/.git"
+            travel protect
+            export GIT_INDEX_FILE="$GIT_DIR/index"
+            travel dump trip
+        """)
+        self.assertEqual(self.command(self.first, "git", "rev-parse", "--git-path", "hooks"), ".git/hooks\n")
+        self.assertEqual(self.command(self.first, "git", "log", "--format=%s"), "Seed inbox\n")
+        self.assertEqual(self.command(self.second, "git", "config", "--get", "core.hooksPath").strip(),
+                         str(TOOLKIT / "journal-hooks"))
+        self.assertEqual(self.command(self.second, "git", "log", "--format=%s"), "Inbox: trip\nSeed inbox\n")
+
+    def test_protect_preserves_existing_hooks_and_refuses_parent_repositories(self):
+        root = self.first
+        hook = root / ".git/hooks/pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o700)
+        with self.assertRaises(subprocess.CalledProcessError) as conflict:
+            self.shell("quire_add garden; garden protect")
+        self.assertIn("existing Git hooks", conflict.exception.stderr)
+        self.assertEqual(hook.read_text(), "#!/bin/sh\nexit 1\n")
+        self.assertEqual(self.command(root, "git", "rev-parse", "--git-path", "hooks"), ".git/hooks\n")
+        self.command(root, "git", "config", "core.hooksPath", "custom")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.shell("quire_add garden; garden protect")
+        nested = root / "nested"
+        (nested / "projects").mkdir(parents=True)
+        (nested / "inbox.md").touch()
+        with self.assertRaises(subprocess.CalledProcessError) as parent:
+            self.shell("quire_add garden/nested; nested protect")
+        self.assertIn("journal root", parent.exception.stderr)
+        self.assertEqual(self.command(root, "git", "config", "core.hooksPath"), "custom\n")
+
+    def test_scanner_errors_block_captures_and_commits_without_echoing_input(self):
+        self.shell("quire_add garden; garden protect")
+        scanner = self.base / "gitleaks"
+        scanner.write_text("#!/bin/sh\necho private-diagnostic >&2\nexit 2\n")
+        scanner.chmod(0o700)
+        self.env["PATH"] = f"{self.base}:{self.env['PATH']}"
+        for args in [(TOOLKIT / "bin/quire", ".", "dump", "a thought"),
+                     ("git", "commit", "--allow-empty", "-qm", "A message")]:
+            with self.assertRaises(subprocess.CalledProcessError) as failed:
+                self.command(self.first, *args)
+            self.assertIn("Cannot check", failed.exception.stderr)
+            self.assertNotIn("private-diagnostic", failed.exception.stdout + failed.exception.stderr)
+        self.assertEqual((self.first / "inbox.md").read_text(), "# Inbox\n")
 
     def test_existing_commands_and_unsafe_names(self):
         output = self.shell("""

@@ -1,0 +1,3 @@
+# Use Gitleaks' bundled rules independently of a journal's local configuration.
+[extend]
+useDefault = true

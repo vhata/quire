@@ -40,7 +40,7 @@ and working files alone. Stage the fix before retrying the commit.
 1. Run Gitleaks before linters can echo source lines. It redacts matching
    values and reports the file and line. Local scans cover the current
    files. Pull requests also get a history scan.
-2. Check Bash syntax, run ShellCheck on the commands and shell helpers,
+2. Check Bash syntax, run ShellCheck on the commands, journal hooks and shell helpers,
    and run Ruff on Python files.
 3. Run [repository checks](../tests/test_repository.py) for whitespace,
    skill metadata, links and templates.
@@ -67,6 +67,9 @@ superseded run. Local pushes never wait for these checks.
   command names, journal isolation, agent dispatch, inbox edits, unrelated
   staged files and separate prompt caches. Two simultaneous captures meet
   at the journal lock. A rejecting Git hook exercises capture recovery.
+  Synthetic tokens exercise capture rejection, partial commits, staged
+  changes and commit messages. The tests also check hook conflicts,
+  inherited Git paths and scanner failures.
 - [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,
   badge order and visibility, logical paths, existing prompt hooks, rendering
   without external commands, malformed data and stale tracker counts.
