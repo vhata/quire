@@ -2,7 +2,7 @@
 # Run the shared helpers with the chosen journal as their working directory.
 set -eu
 if (( $# == 0 )) || [[ $1 == --help || $1 == -h ]]; then
-    echo 'usage: quire DIRECTORY [now|todo|pick|dump|morning|triage|help] [arguments]'
+    echo 'usage: quire DIRECTORY [now|todo|pick|dump|protect|morning|triage|help] [arguments]'
     exit 0
 fi
 bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
@@ -18,7 +18,7 @@ action=${1:-help}
 if (( $# )); then shift; fi
 case $action in
     now) cat NOW.md ;;
-    todo|pick|dump) exec "$bin/$action" "$@" ;;
+    todo|pick|dump|protect) exec "$bin/$action" "$@" ;;
     morning|triage) exec "$agent" "$action" ;;
     help|-h|--help)
         cat <<HELP
@@ -26,6 +26,7 @@ $name now               Show current focus and next actions
 $name todo [project]    List tasks across projects or filter by part of a name
 $name pick [n] [name]   Pick up to n random open actions (default 5)
 $name dump <text>       Capture a line and commit the inbox locally
+$name protect           Enable local secret checks for Git commits
 $name morning           Start $agent to refresh project notes
 $name triage            Start $agent to sort the inbox with me
 HELP

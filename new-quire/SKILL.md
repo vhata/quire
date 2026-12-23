@@ -15,12 +15,12 @@ A journal holds the user's notes, local instructions and optional prompt configu
 
 ## Create the journal
 
-1. Initialize a separate Git repository for a new journal. Never commit into a parent checkout. Ignore `.cache/` and any private inputs or generated files.
+1. Check that Git and Gitleaks are on `PATH`. Initialize a separate Git repository for a new journal. Never commit into a parent checkout. Ignore `.cache/` and any private inputs or generated files. Record only credential references and rotation tasks. Never ask for or repeat secret values.
 2. Read [the journal conventions](../JOURNAL.md). Copy `assets/NOW.md` and `assets/inbox.md` into the journal root. Fill Focus and Up next from the user's priorities.
 3. Create `projects/<slug>/README.md`, `TODO.md` and `notes.md` per project. Track empty `projects/` and `archive/` directories with `.gitkeep`.
 4. Use `assets/instructions.md` for `CLAUDE.md` with Claude Code or `AGENTS.md` with Codex. Keep the reference to the shared conventions and add the user's domain-specific instructions. For both agents, keep shared instructions in `AGENTS.md` and import them with an `@AGENTS.md` line in `CLAUDE.md`.
 5. Write a concise README with the purpose, project links and command examples. Show `source ~/src/quire/shell.sh` followed by the chosen registration, such as `quire_add ~/garden --agent claude` for Claude Code or `quire_add ~/garden` for Codex. Document now, todo, pick, dump, morning and triage. Leave the user's shell startup files unchanged.
-6. Include the optional prompt only when requested. Keep all scripts, helper links and prompt workers out of the journal. Review and commit just the setup files locally, including `inbox.md`, before using dump. Don't add a remote or push.
+6. Include the optional prompt only when requested. Keep all scripts, helper links and prompt workers out of the journal. Run `~/src/quire/bin/quire ~/garden protect` with the actual journal path before staging files. If setup fails, preserve existing hooks and report the blocker without committing. Review and commit just the setup files locally, including `inbox.md`, before using dump. Don't add a remote or push.
 
 ## Optional prompt
 

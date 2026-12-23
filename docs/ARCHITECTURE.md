@@ -29,6 +29,20 @@ same checkbox format and counts `- ` lines in `inbox.md`. All three skip
 project directories whose names start with a dot. Archived projects live
 outside `projects/`.
 
+### Journal secret checks
+
+[dump](../bin/dump) and [protect](../bin/protect) clear inherited
+repository paths and verify the journal root before making changes.
+Captures go through [scan](../bin/scan) before the helper creates a
+temporary file. The protect command configures the journal's
+local Git hooks path to use the toolkit's [journal hooks](../journal-hooks).
+It checks for existing hooks first. The pre-commit hook scans the proposed
+index, including Git's temporary index for a path-limited commit. The
+commit-msg hook reads the proposed message. These checks use the bundled
+Gitleaks rules and block on a finding or scanner failure without forwarding
+scanner output. The toolkit's own [hook](../.githooks/pre-commit) runs a
+separate development check.
+
 ### Prompt cache
 
 The worker reads `quire.toml` each cycle. It holds a per-journal lock and

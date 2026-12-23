@@ -9,19 +9,19 @@ fi
 # Keep the lock through the commit so concurrent captures get separate commits.
 exec 9< .
 flock 9
-if [[ ! -e .git || ! $(git rev-parse --show-toplevel) -ef . ]]; then
-    echo 'Nothing captured. Initialize Git in the quire root first.' >&2
-    exit 1
-fi
+bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+# shellcheck source=bin/journal-git.sh
+source "$bin/journal-git.sh"
 status=$(git status --porcelain -- inbox.md)
 if [[ -n $status ]]; then
     echo 'Nothing captured. Review and commit the existing inbox.md changes first.' >&2
     exit 1
 fi
 
+message="$*"
+printf '%s\n' "$message" | "$bin/scan" capture
 temp=$(mktemp .inbox.XXXXXXXX)
 trap 'rm -f -- "$temp"' EXIT
-message="$*"
 ITEM="$message" awk -v today="## $(date +%F)" '
     function capture() {
         print today "\n\n- " ENVIRON["ITEM"]
