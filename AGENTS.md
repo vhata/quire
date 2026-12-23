@@ -28,6 +28,10 @@ checks. Use disposable Git journals and mock external trackers. Read the
 [check gate](docs/CHECK-GATE.md) for coverage gaps and run any additional
 checks your change needs.
 
+On macOS, run the gate with `TMPDIR=/private/tmp`. Git resolves the
+`/var` symlink in temporary worktree paths, so the hook tests need a
+physical path to compare the tools directory with Git's working directory.
+
 ## Keeping this current
 
 When you learn something that cost you more than a few minutes to work out — a

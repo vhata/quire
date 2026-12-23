@@ -149,7 +149,7 @@ def row(tracker):
         projects = w.root / "projects"
         if not projects.is_dir():
             raise FileNotFoundError
-        tasks = sum(line.startswith("- [ ] ") for path in projects.glob("*/TODO.md")
+        tasks = sum(line.startswith("- [ ] ") for path in projects.glob("[!.]*/TODO.md")
                     for line in path.read_text().splitlines())
         inbox = sum(line.startswith("- ") for line in (w.root / "inbox.md").read_text().splitlines())
     except (OSError, UnicodeError):

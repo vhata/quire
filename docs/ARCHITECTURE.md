@@ -25,8 +25,9 @@ journal's instructions.
 
 [todo](../bin/todo) shows project TODO files. [pick](../bin/pick) samples
 lines starting with `- [ ] ` in `projects/*/TODO.md`. The prompt counts the
-same checkbox format and counts `- ` lines in `inbox.md`. Archived projects
-live outside `projects/`.
+same checkbox format and counts `- ` lines in `inbox.md`. All three skip
+project directories whose names start with a dot. Archived projects live
+outside `projects/`.
 
 ### Prompt cache
 
@@ -87,9 +88,6 @@ tracker request is waiting on the network.
 
 ## Known rough edges
 
-- The prompt counts actions in hidden project directories. With Bash's
-  default glob settings, `todo` and `pick` skip them. Use visible project
-  directories to keep the lists and counts consistent.
 - A failed inbox commit leaves the capture on disk. Inspect and commit the
   edit before capturing again.
 - A detached watcher can fail silently after successful registration.

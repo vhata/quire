@@ -20,7 +20,7 @@ source ~/src/quire/shell.sh
 quire_prompt_enable ~/garden
 ```
 
-An empty journal shows `[gdn 0]`. Quire counts lines starting with `- [ ] ` in `projects/*/TODO.md` and `- ` in `inbox.md`. The prompt reads only cached counts, so no badge appears before the first refresh. A trailing `~` appears after 90 seconds.
+An empty journal shows `[gdn 0]`. Quire counts lines starting with `- [ ] ` in `projects/*/TODO.md` and `- ` in `inbox.md`. The prompt, `todo` and `pick` skip project directories whose names start with a dot. The prompt reads only cached counts, so no badge appears before the first refresh. A trailing `~` appears after 90 seconds.
 
 Repeat the refresh command after edits, or use `quire_prompt_enable ~/garden --watch` for automatic updates on Linux with `setsid`. To keep the badge in new terminals, put the `source` and `quire_prompt_enable` lines after your usual prompt setup in `~/.bashrc`.
 

@@ -6,7 +6,7 @@ if (( $# > 1 )); then
     exit 2
 fi
 cd -- ./projects
-for file in */TODO.md; do
+for file in [!.]*/TODO.md; do
     project=${file%/TODO.md}
     [[ -f $file && $project == *"${1-}"* ]] || continue
     printf '\n=== %s ===\n' "$project"
