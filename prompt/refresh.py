@@ -30,6 +30,7 @@ class Quire:
     asana: bool = False
     todoist: str = ""
     issues: str = ""
+    git: bool = True
 
     def __post_init__(self):
         if not re.fullmatch("[a-z][a-z0-9]*", self.label):
@@ -38,6 +39,8 @@ class Quire:
             raise ValueError(f"{self.label}: invalid visibility")
         if any(c in str(self.root) for c in "\t\n\r"):
             raise ValueError(f"{self.label}: unsupported path")
+        if not isinstance(self.git, bool):
+            raise ValueError(f"{self.label}: expected git boolean")
         if not isinstance(self.asana, bool) or not isinstance(self.todoist, str):
             raise ValueError(f"{self.label}: expected asana boolean or todoist filter name")
         if self.todoist.startswith("-"):
@@ -143,6 +146,28 @@ def load_trackers(config, previous=()):
     return trackers
 
 
+def git_state(root):
+    # A watcher can inherit another repository's Git environment.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1")
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "--no-optional-locks", *args], cwd=root, env=env, timeout=5,
+            stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+    try:
+        if (root / ".git").exists() and os.path.samefile(root, git("rev-parse", "--show-toplevel").rstrip(b"\n")):
+            committed = int(git("log", "-1", "--no-show-signature", "--format=%ct", "HEAD"))
+            changes = git("status", "--porcelain", "--untracked-files=normal")
+            return committed, int(bool(changes))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Missing Git, unborn HEAD or a failed status must not hide local counts.
+        pass
+    return "-", 0
+
+
 def row(tracker):
     w = tracker.quire
     try:
@@ -155,8 +180,9 @@ def row(tracker):
     except (OSError, UnicodeError):
         tasks = inbox = "?"
     badge = tracker.read()
+    committed, dirty = git_state(w.root) if w.git else ("-", 0)
     expires = int(time.time()) + 3 * LOCAL_SECONDS
-    return f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\n"
+    return f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\t{committed}\t{dirty}\n"
 
 
 def refresh(trackers, cache):
@@ -253,7 +279,10 @@ def watch(root, registration, lock, resume, original):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--watch", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--watch", action="store_true")
+    mode.add_argument("--diagnose", action="store_true",
+                      help="check configuration and cache locks without refreshing")
     parser.add_argument("--shell-pid", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--resume", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -292,7 +321,11 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             parser.exit(0, "Prompt refresh is already running.\n")
-        if args.watch:
+        if args.diagnose:
+            # Check write access even if the lock files already existed.
+            with tempfile.TemporaryFile(dir=cache):
+                print("Configuration valid and cache writable. No refresh is running.")
+        elif args.watch:
             watch(root, registration, lock, args.resume, original)
         else:
             refresh(trackers, cache)

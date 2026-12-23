@@ -2,24 +2,34 @@
 _QUIRE_PROMPT_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 1
 
 _quire_prompt_read() {
-    local root mode label tasks inbox badge expires parts stale
+    local root mode label tasks inbox badge expires committed dirty parts stale marks days
     [[ -f $1 && -r $1 ]] || return 0
 
     # Only Bash builtins here. Treat cache contents as data, never shell code.
-    while IFS=$'\t' read -r root mode label tasks inbox badge expires; do
+    while IFS=$'\t' read -r root mode label tasks inbox badge expires committed dirty; do
         [[ $label =~ ^[a-z][a-z0-9]*$ && $tasks =~ ^([0-9]+|[?])$ &&
            $inbox =~ ^([0-9]+|[?])$ && $badge =~ ^(-|[ati]([?]|[0-9]+[~]?))$ &&
            $expires =~ ^[0-9]{1,12}$ ]] || continue
+        marks=
+        if [[ $committed =~ ^[0-9]{1,12}$ && $dirty =~ ^[01]$ ]]; then
+            days=$(( (EPOCHSECONDS - 10#$committed) / 86400 ))
+            if (( days > 0 )); then marks="${days}d"; fi
+            if [[ $dirty == 1 ]]; then marks+='!'; fi
+        elif [[ $committed || $dirty ]]; then
+            # Accept disabled Git marks and old rows with both fields absent.
+            [[ $committed == - && $dirty == 0 ]] || continue
+        fi
         stale=
         if (( EPOCHSECONDS > 10#$expires )); then stale=' ~'; fi
         case $mode in
             always) ;;
             local) [[ $PWD == "$root" || $PWD == "$root/"* ]] || continue ;;
-            attention) [[ $inbox != 0 || $badge != - || $tasks == '?' || $stale ]] || continue ;;
+            attention) [[ $inbox != 0 || $badge != - || $tasks == '?' || $marks || $stale ]] || continue ;;
             *) continue ;;
         esac
         parts="$label $tasks"
         if [[ $badge != - ]]; then parts+=" $badge"; fi
+        if [[ $marks ]]; then parts+=" $marks"; fi
         if [[ $inbox != 0 ]]; then parts+=" inbox:$inbox"; fi
         QUIRE_PROMPT+="[$parts$stale] "
     done < "$1"
@@ -36,8 +46,8 @@ quire_prompt_update() {
 
 quire_prompt_enable() {
     local root dir hook registered='' hooked=''
-    if [[ -z ${1-} || ${1-} == - ]] || (( $# > 2 )) || [[ $# == 2 && ${2-} != --watch ]]; then
-        echo 'usage: quire_prompt_enable DIRECTORY [--watch]' >&2
+    if [[ -z ${1-} || ${1-} == - ]] || (( $# > 2 )) || [[ $# == 2 && $2 != --watch && $2 != --diagnose ]]; then
+        echo 'usage: quire_prompt_enable DIRECTORY [--watch|--diagnose]' >&2
         return 2
     fi
     root=$(CDPATH='' cd -L -- "$1" && pwd -L) || return 1
@@ -45,11 +55,16 @@ quire_prompt_enable() {
         printf 'Cannot read %s/quire.toml\n' "$root" >&2
         return 1
     fi
-    if [[ ${2-} == --watch ]]; then
+    if (( $# == 2 )); then
         # The worker takes a per-journal lock. Other shells can safely try too.
         if [[ ! -x $HOME/.venv/default/bin/python ]] || ! command -v setsid >/dev/null; then
-            echo 'quire_prompt_enable --watch needs setsid and ~/.venv/default/bin/python' >&2
+            echo 'Watcher startup needs setsid and ~/.venv/default/bin/python' >&2
             return 1
+        fi
+        if [[ $2 == --diagnose ]]; then
+            # Wait for the same launcher and interpreter to report startup errors.
+            setsid -f -w "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" --diagnose
+            return
         fi
         setsid -f "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" \
             --watch --shell-pid "$BASHPID" \

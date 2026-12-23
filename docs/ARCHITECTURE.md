@@ -42,6 +42,13 @@ tab-separated row with these fields in order.
 5. Inbox count
 6. Tracker badge or `-`
 7. Expiry in Unix seconds
+8. HEAD committer timestamp in Unix seconds, or `-` when unavailable or disabled
+9. Dirty flag (`1` for staged, unstaged or untracked changes, otherwise `0`)
+
+The worker reads Git only for configured worktree roots with `git` enabled.
+It writes `-` and `0` when it cannot read both the latest commit and status.
+Bash validates the pair and uses `EPOCHSECONDS` to compute whole days since
+the commit. It displays seven-field caches without Git marks.
 
 Change the Python writer and Bash reader together. Keep task titles and
 credentials out of the cache. See the [prompt guide](../prompt/README.md)
@@ -67,6 +74,12 @@ interpreter and journal lock. Pass along the idle timer and the digest of
 the checked file so another edit during startup triggers a fresh upgrade.
 Only a fresh launch clears the stop file.
 
+`quire_prompt_enable DIR --diagnose` waits for the launcher and interpreter
+and shows their errors in the terminal. It validates the current configuration
+before probing both cache locks without blocking. If the locks are free it
+checks cache write access. It never registers a shell, polls trackers or
+replaces counts.
+
 ## Invariants
 
 - Only a validated Bash identifier enters a generated function definition.
@@ -90,8 +103,8 @@ tracker request is waiting on the network.
 
 - A failed inbox commit leaves the capture on disk. Inspect and commit the
   edit before capturing again.
-- A detached watcher can fail silently after successful registration.
-  Run a foreground refresh to diagnose configuration errors. Last successful
-  tracker counts live only in worker memory.
+- Detached startup is asynchronous. The [diagnostic check](../prompt/README.md#diagnose-a-missing-or-stale-badge)
+  reports current conditions. Last successful tracker counts live only in
+  worker memory.
 - For `local` visibility, use the same logical path for registration,
   refresh and navigation. A symlink and its target can match differently.

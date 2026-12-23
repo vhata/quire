@@ -20,7 +20,7 @@ source ~/src/quire/shell.sh
 quire_prompt_enable ~/garden
 ```
 
-An empty journal shows `[gdn 0]`. Quire counts lines starting with `- [ ] ` in `projects/*/TODO.md` and `- ` in `inbox.md`. The prompt, `todo` and `pick` skip project directories whose names start with a dot. The prompt reads only cached counts, so no badge appears before the first refresh. A trailing `~` appears after 90 seconds.
+A clean, freshly committed journal with no tasks shows `[gdn 0]`. Quire counts lines starting with `- [ ] ` in `projects/*/TODO.md` and `- ` in `inbox.md`. The prompt, `todo` and `pick` skip project directories whose names start with a dot. The prompt reads only cached counts, so no badge appears before the first refresh. A trailing `~` appears after 90 seconds.
 
 Repeat the refresh command after edits, or use `quire_prompt_enable ~/garden --watch` for automatic updates on Linux with `setsid`. To keep the badge in new terminals, put the `source` and `quire_prompt_enable` lines after your usual prompt setup in `~/.bashrc`.
 
@@ -49,9 +49,24 @@ One hook renders the badges in loop order. Repeating a directory registers it on
 - The watcher reads `quire.toml` each cycle. Changes, including new tracker settings, take effect automatically. Only watch journals whose edits you trust. An invalid file pauses polling and leaves the last cache to go stale. Correct the file to resume. Removing it stops the watcher.
 - Changes to the installed `prompt/refresh.py` take effect on the next cycle. The worker restarts in place and polls its trackers afresh. It retries unreadable files and syntax errors on later cycles. If an incompatible update crashes at runtime, fix it and run `--watch` registration again. Updates to Bash functions still need a new shell or a fresh `source ~/src/quire/shell.sh`.
 - To stop early, remove the journal from the loop and run `touch ~/garden/.cache/quire/stop`. The watcher exits after the current refresh and sleep. Other journals continue refreshing.
-- For a one-time refresh or to diagnose configuration errors, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden`. It checks configuration even if a watcher already owns the cache.
+- For a one-time refresh, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden`.
 
 When upgrading from a version without automatic reload, stop the old worker once, wait for it to exit, then reload `shell.sh` and register each journal again with `--watch`.
+
+## Diagnose a missing or stale badge
+
+If `--watch` returned quietly and the badge stays missing or stale, run this in Bash on Linux.
+
+```bash
+source ~/src/quire/shell.sh
+quire_prompt_enable ~/garden --diagnose
+```
+
+The check waits for the launcher and interpreter, validates `quire.toml` and checks the cache locks. It prints errors in this terminal without starting a watcher, polling trackers or changing your prompt.
+
+- If it reports `cannot load`, correct the indicated configuration error. An existing watcher resumes polling after the fix.
+- `Prompt refresh is already running` means another process holds a refresh lock. A watcher or a one-time refresh may be using it.
+- If no refresh is running, start one with `quire_prompt_enable ~/garden --watch`.
 
 ## Settings
 
@@ -61,8 +76,18 @@ Each section of [`quire.toml`](quire.toml.example) defines one badge and require
 | --- | --- |
 | `always` | Every prompt, including zero open actions |
 | `local` | In this quire or its descendants, matching Bash's logical path including any configured symlink |
-| `attention` | Inbox items, a positive tracker count, missing data or stale counts |
+| `attention` | Inbox items, a positive tracker count, Git marks, missing data or stale counts |
 | `off` | Hidden and skipped by the worker |
+
+### Git marks
+
+In `[ctx 38 a1 2d! inbox:1]`, `2d` means the last commit was two whole days ago. The age appears after 24 hours. A `!` marks staged, unstaged or untracked changes. A new commit, including `dump`, resets the age on the next refresh. The `!` stays if other changes remain.
+
+These marks appear only when the configured path is a Git worktree root with a commit. Set `git = false` in a badge's section to disable both marks and skip Git checks for that journal.
+
+After upgrading, run `source ~/src/quire/shell.sh` in open terminals. Older shells skip rows with Git fields until you reload them. New shells can display earlier caches while waiting for a refresh.
+
+### Optional trackers
 
 Choose at most one optional tracker per quire. All active entries refresh regardless of the current directory. Fresh zero tracker counts are hidden.
 
