@@ -139,6 +139,106 @@ class PromptTests(unittest.TestCase):
         )
         self.assertEqual(output, "[inf 1] ")
 
+    def test_multi_journal_watch_loop(self):
+        infra, garden = self.base / "infra", self.base / "garden"
+        for root in infra, garden:
+            (root / "quire.toml").write_text(f'[{root.name}]\nvisibility="always"\n')
+
+        # Run the real worker on a short cycle. Each launch leaves a distinct
+        # exit marker, including contenders that find the journal locked.
+        python = self.base / ".venv/default/bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_text("""#!/bin/sh
+exec "$TEST_PYTHON" -B - "$@" 2>"$2/$EXIT_MARKER.log" <<'PY'
+import atexit, os, signal, sys
+from pathlib import Path
+signal.alarm(30)
+sys.argv.pop(0)
+sys.path.insert(0, str(Path(sys.argv[0]).parent))
+import refresh
+refresh.LOCAL_SECONDS = 1
+if sys.platform != "linux":
+    os.setsid()
+marker = Path(sys.argv[1]) / os.environ["EXIT_MARKER"]
+running = marker.with_suffix(".running")
+running.touch()
+atexit.register(running.unlink)
+assert os.getsid(0) == os.getpid()
+try:
+    refresh.main()
+except SystemExit as exc:
+    if exc.code != 0:
+        raise
+marker.touch()
+PY
+""")
+        python.chmod(0o700)
+
+        def wait_for(condition, description):
+            deadline = time.monotonic() + 8
+            while not condition():
+                if time.monotonic() >= deadline:
+                    self.fail(f"Timed out waiting for {description}")
+                time.sleep(0.03)
+
+        def register(marker, *roots):
+            # On hosts without Linux setsid, fork here and start the new
+            # session in the child above. Keep the shell alive through launch.
+            script = r"""
+                set -eu
+                source "$1/shell.sh"
+                shift
+                if [[ $OSTYPE != linux* ]]; then
+                    setsid() { [[ $1 == -f ]] || return 1; shift; "$@" & }
+                fi
+                for journal in "$@"; do
+                    [[ -r "$journal/quire.toml" ]] || continue
+                    quire_add "$journal" --watch
+                done
+                for journal in "$@"; do
+                    until [[ -s $journal/.cache/quire/counts ]]; do sleep 0.03; done
+                    if [[ $OSTYPE == linux* && $EXIT_MARKER == first ]]; then
+                        markers=("$journal/.cache/quire/shell-$BASHPID-"*)
+                        [[ -f ${markers[0]} ]]
+                    fi
+                done
+                quire_prompt_update
+                printf '%s' "$QUIRE_PROMPT"
+            """
+            return subprocess.check_output(
+                ["bash", "--norc", "-c", script, "test", HERE.parent, *roots],
+                cwd=self.base, timeout=8, text=True,
+                env=dict(os.environ, HOME=str(self.base), TEST_PYTHON=sys.executable, EXIT_MARKER=marker),
+            )
+
+        def stop_workers():
+            for root in infra, garden:
+                (root / "quire.toml").unlink(missing_ok=True)
+            wait_for(lambda: not any(self.base.glob("*/*.running")), "all workers to stop")
+
+        self.addCleanup(stop_workers)
+        expected = "[infra 1] [garden 1] "
+        self.assertEqual(register("first", infra, garden), expected)
+        self.assertEqual(register("second", infra, garden), expected)
+        for root in infra, garden:
+            wait_for((root / "second").exists, f"duplicate {root.name} worker to exit")
+            self.assertIn("already running", (root / "second.log").read_text())
+            self.assertTrue((root / "first.running").exists())
+
+        (garden / ".cache/quire/stop").touch()
+        wait_for((garden / "first").exists, "garden to stop")
+        self.assertEqual((garden / "first.log").read_text(), "")
+        for root in infra, garden:
+            (root / "inbox.md").write_text("- new\n")
+        counts = infra / ".cache/quire/counts"
+        wait_for(lambda: "\tinfra\t1\t1\t" in counts.read_text(), "infra to refresh")
+        self.assertTrue((infra / "first.running").exists())
+        counts = garden / ".cache/quire/counts"
+        self.assertIn("\tgarden\t1\t0\t", counts.read_text())
+        register("restart", garden)
+        wait_for(lambda: "\tgarden\t1\t1\t" in counts.read_text(), "garden to restart")
+        self.assertTrue((garden / "restart.running").exists())
+
     def test_watcher_stops_in_its_own_cache(self):
         root = self.base / "garden"
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
@@ -159,6 +259,10 @@ class PromptTests(unittest.TestCase):
 
     def test_watch_expires_after_last_shell_leaves(self):
         self.configure('[inf]\nvisibility="always"')
+        # Exercise registration with a stable identity even without Linux /proc.
+        if sys.platform != "linux":
+            self.enterContext(patch.object(refresh, "shell_marker",
+                                           side_effect=lambda cache, pid: cache / f"shell-{pid}-1"))
         now = 0
 
         def tick(interval):
@@ -312,6 +416,7 @@ Path('.cache/quire/stop').touch()
                 if worker.poll() is None:
                     worker.kill()
 
+    @unittest.skipUnless(sys.platform == "linux", "shell identity uses Linux /proc")
     def test_shell_identity_and_journal_isolation(self):
         pid = os.getpid()
         stale = self.cache / f"shell-{pid}-0"

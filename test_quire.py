@@ -72,6 +72,75 @@ class QuireTests(unittest.TestCase):
                              "inbox.md\n")
         self.assertEqual(self.command(self.first, "git", "diff", "--cached", "--name-only"), "NOW.md\n")
 
+    def committed_thoughts(self, rev):
+        inbox = self.command(self.first, "git", "show", f"{rev}:inbox.md")
+        return [line[2:] for line in inbox.splitlines() if line.startswith("- ")]
+
+    def test_concurrent_captures_commit_each_thought_separately(self):
+        root = self.first
+        self.command(root, "git", "add", "NOW.md")
+        (root / "NOW.md").write_text("unstaged changes\n")
+
+        # Rendezvous at the real directory lock so both dumps are in flight
+        # even when the scheduler gives the first process a head start.
+        self.shell("""
+            quire_add garden
+            flock() {
+                touch ".git/$own"
+                until [[ -e .git/$other ]]; do
+                    (( SECONDS < 10 )) || return 1
+                    sleep 0.01
+                done
+                command flock "$@"
+            }
+            export -f flock
+            own=first other=second garden dump first &
+            first=$!
+            own=second other=first garden dump second &
+            second=$!
+            status=0
+            wait "$first" || status=1
+            wait "$second" || status=1
+            [[ -f garden/.git/first && -f garden/.git/second && $status == 0 ]]
+        """)
+        self.assertEqual(self.command(root, "git", "rev-list", "--count", "HEAD"), "3\n")
+        thoughts = []
+        for rev in ("HEAD~1", "HEAD"):
+            self.assertEqual(self.command(root, "git", "show", "--format=", "--name-only", rev),
+                             "inbox.md\n")
+            subject = self.command(root, "git", "show", "-s", "--format=%s", rev).strip()
+            thoughts.insert(0, subject.removeprefix("Inbox: "))
+            self.assertEqual(self.committed_thoughts(rev), thoughts)
+        self.assertCountEqual(thoughts, ["first", "second"])
+        self.assertEqual(self.command(root, "git", "status", "--porcelain", "--", "inbox.md"), "")
+        self.assertEqual(self.command(root, "git", "diff", "--cached", "--name-only"), "NOW.md\n")
+        self.assertEqual(self.command(root, "git", "show", ":NOW.md"), "garden\n")
+        self.assertEqual((root / "NOW.md").read_text(), "unstaged changes\n")
+
+    def test_failed_capture_requires_recovery(self):
+        root = self.first
+        dump = (TOOLKIT / "bin/quire", root, "dump")
+        hook = root / ".git/hooks/pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o700)
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            self.command(self.base, *dump, "keep this")
+        self.assertIn("Saved to inbox.md, but the commit failed", failed.exception.stderr)
+        inbox = root / "inbox.md"
+        pending = inbox.read_text()
+        self.assertIn("- keep this\n", pending)
+        hook.unlink()
+        with self.assertRaises(subprocess.CalledProcessError) as refused:
+            self.command(self.base, *dump, "try later")
+        self.assertIn("existing inbox.md changes", refused.exception.stderr)
+        self.assertEqual(inbox.read_text(), pending)
+        self.assertEqual(self.command(root, "git", "show", "HEAD:inbox.md"), "# Inbox\n")
+
+        self.command(root, "git", "commit", "-qm", "Recover capture", "--only", "--", "inbox.md")
+        self.command(self.base, *dump, "try later")
+        self.assertEqual(self.committed_thoughts("HEAD"), ["try later", "keep this"])
+
     def test_cli_and_existing_inbox_edits(self):
         cli = TOOLKIT / "bin/quire"
         (self.first / "quire.toml").unlink()
@@ -119,6 +188,21 @@ class QuireTests(unittest.TestCase):
             garden morning
         """)
         self.assertEqual(output, f"{self.first}\ntriage\n{self.first}\nmorning\n")
+
+    def test_hidden_projects_are_excluded_from_lists_picks_and_badges(self):
+        hidden = self.first / "projects/.hidden"
+        hidden.mkdir()
+        (hidden / "TODO.md").write_text("- [ ] Hidden task\n")
+        self.command(self.base, sys.executable, "-B", TOOLKIT / "prompt/refresh.py", self.first)
+        output = self.shell("""
+            shopt -s dotglob
+            export BASHOPTS
+            quire_add garden --prompt
+            garden todo
+            garden pick
+            printf '%s' "$QUIRE_PROMPT"
+        """)
+        self.assertEqual(output, "\n=== one ===\n- [ ] Visit garden\n1. [one] Visit garden\n[gdn 1] ")
 
     def test_separate_prompt_caches(self):
         for root in self.first, self.second:

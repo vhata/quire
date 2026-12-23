@@ -65,12 +65,18 @@ superseded run. Local pushes never wait for these checks.
   installation, partial staging, checkout attributes, deletions and failures.
 - [Command tests](../test_quire.py) create temporary Git journals and check
   command names, journal isolation, agent dispatch, inbox edits, unrelated
-  staged files and separate prompt caches.
+  staged files and separate prompt caches. Two simultaneous captures meet
+  at the journal lock. A rejecting Git hook exercises capture recovery.
 - [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,
   badge order and visibility, logical paths, existing prompt hooks, rendering
   without external commands, malformed data and stale tracker counts.
-  They check shell identity and simulate registration, idle expiry,
-  configuration edits, malformed settings, recovery and explicit stops.
+  Two Bash shells register the same journals with `--watch`. Detached
+  workers refresh local counts every second during the test. It checks
+  badge order, duplicate launches, shell exit and independent stop and
+  restart. Linux checks real shell identities through `/proc` and launches
+  with `setsid -f`. On other systems the test detaches workers with
+  Python's `os.setsid()` and skips the Linux process identity test.
+  The suite simulates idle expiry, configuration edits and recovery.
   A disposable worker replaces its own process to test source upgrades,
   lock continuity and a stop request during startup.
 
@@ -78,8 +84,8 @@ superseded run. Local pushes never wait for these checks.
 
 The suites use a stub agent and simulated tracker data. They cannot confirm
 live authentication, tracker permissions or an interactive agent's behavior.
-They also leave real detached watcher startup and shutdown, concurrent
-captures and recovery from failed commits to separate checks.
+The watcher test shortens the refresh interval and uses local counts only.
+It does not exercise a live terminal's startup files.
 
 Use disposable journals for additional checks. For example, after changing
 watcher startup, try the [registration loop](../README.md#choose-which-badges-to-show)
