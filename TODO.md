@@ -32,7 +32,8 @@ What remains: run it once with a saved Todoist filter, the Asana file of a
 journal that has one, and `--start-agent` for each agent in use, for example
 
     ~/.venv/default/bin/python -B tools/live_check.py --todoist 'FILTER' \
-        --asana ~/JOURNAL/.cache/asana --start-agent --agent claude
+        --asana "$(quire_prompt_cache ~/JOURNAL)/asana" \
+        --start-agent --agent claude
 
 Then fill in the row and paste the output under
 [Last live result](docs/CHECK-GATE.md#last-live-result). Finished when that

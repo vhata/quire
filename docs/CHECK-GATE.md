@@ -504,7 +504,8 @@ and record the result [below](#last-live-result).
 
     ~/.venv/default/bin/python -B tools/live_check.py \
         --todoist 'A saved filter' --issues owner/repo \
-        --asana ~/garden/.cache/asana --start-agent --agent claude
+        --asana "$(quire_prompt_cache ~/garden)/asana" \
+        --start-agent --agent claude
 
 Every option can be left out.
 
@@ -512,7 +513,7 @@ Every option can be left out.
 | --- | --- | --- |
 | `--todoist FILTER` | A saved Todoist filter, as in `quire.toml`. | Lists the inbox with `td inbox --all --json`, which proves the session and the parsing. The badge check is skipped, because the worker's read needs a filter name. |
 | `--issues OWNER/REPO` | A GitHub repository, as in `quire.toml`. | Searches the public `cli/cli` for open issues assigned to you, which is usually none. |
-| `--asana FILE` | The file another program keeps for a journal, usually `.cache/asana`. | Both Asana checks are skipped. Quire sends nothing to Asana. |
+| `--asana FILE` | The file another program keeps for a journal: `asana` in the directory that `quire_prompt_cache DIRECTORY` prints. | Both Asana checks are skipped. Quire sends nothing to Asana. |
 | `--start-agent` | Starts the agent. A real agent can cost money. | The agent is looked up on `PATH` and not started. |
 | `--agent PROGRAM` | The agent to start. | `$QUIRE_AGENT`, or `codex`. |
 | `--action triage` or `morning` | The command the agent is started through. | `triage`. |
@@ -596,6 +597,14 @@ interrupted. The summary says so, or lists any it could not remove. What
 stays is the sample journal, the worker's cache with its counts, the
 empty guard directory and what the tools wrote for themselves.
 
+The worker, the Bash that draws the prompt and the worker's code in the
+check's process all get the same `XDG_CACHE_HOME`, `xdg/cache` in the
+new directory. Quire's cache for the journal is therefore
+`xdg/cache/quire/NAME` there, named by the worker's own rule, beside the
+caches `td` and `gh` keep, and nothing is read from or written to your
+own cache home. The Asana copy goes into that directory, which the check
+makes for you alone, as the worker requires.
+
 `td` and `gh` keep your own `HOME`. On macOS both keep their token in
 the Keychain, which is found through `HOME`: with another `HOME`, `td`
 8.0.2 reported that no default keychain could be found and `gh` 2.108.0
@@ -655,8 +664,8 @@ A full pass needs `--todoist`, `--asana` and `--start-agent`.
 
 The [live check tests](../tests/test_live_check.py) run in the gate.
 They run the script with stand-ins for `td`, `gh` and the agent as the
-only tools on `PATH` besides Bash, Git and `dirname`, and with an empty
-home directory. The tests that call the script's functions in their own
+only tools on `PATH` besides Bash, Git, `dirname` and `sha256sum` or
+`shasum`, and with an empty home directory. The tests that call the script's functions in their own
 process replace `PATH` for that process too, so no test can reach an
 installed `td` or `gh`.
 

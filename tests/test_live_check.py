@@ -1,7 +1,7 @@
 """Run the live check against stand-ins for td, gh and the agent.
 
 Nothing here reaches a tracker or starts a real agent. The stand-ins sit
-alone on PATH with Bash, Git and dirname, so a tool that is installed on
+alone on PATH with Bash, Git, dirname and a SHA-256 tool, so a tool that is installed on
 this machine cannot be found by mistake.
 """
 
@@ -103,6 +103,9 @@ class LiveCheckTests(unittest.TestCase):
             directory.mkdir()
         for tool in ("bash", "git", "dirname"):
             (self.bin / tool).symlink_to(shutil.which(tool))
+        # The prompt names its cache with whichever of these there is.
+        digest = next(tool for tool in ("sha256sum", "shasum") if shutil.which(tool))
+        (self.bin / digest).symlink_to(shutil.which(digest))
         for tool in ("td", "gh"):
             (self.bin / tool).write_text(FAKE)
             (self.bin / tool).chmod(0o700)
@@ -144,8 +147,11 @@ class LiveCheckTests(unittest.TestCase):
         # copy of the Asana file.
         for private in (PLANT, FILTER, REPOSITORY, self.asana.read_text()):
             self.assertEqual(held(made[0], private), [])
-        for removed in ("livecheck/quire.toml", "livecheck/.cache/asana", "guard/td", "guard/gh"):
+        for removed in ("livecheck/quire.toml", "guard/td", "guard/gh"):
             self.assertFalse((made[0] / removed).exists(), removed)
+        # The worker's cache is in the check's directory and not the journal.
+        self.assertEqual(list(made[0].rglob("asana")) + list(made[0].rglob("tracker-*")), [])
+        self.assertFalse((made[0] / "livecheck/.cache").exists())
         self.assertIn("were removed. Everything else was left.", output)
         self.assertEqual(self.listing(self.home), [])
         self.assertEqual(sorted(path.name for path in self.base.iterdir()), ["asana", "bin", "fake", "home", "tmp"])
@@ -665,7 +671,12 @@ class CommandTests(unittest.TestCase):
                     self.assertIn("the worker's code tried to start a program", output)
                 report = live_check.Report()
                 with contextlib.redirect_stdout(io.StringIO()) as printed:
-                    self.assertIsNone(live_check.asana_file(report, source, self.base))
+                    self.assertIsNone(live_check.asana_file(report, source, self.base, self.base))
+                # The worker's code was shown the check's cache home, not the caller's.
+                self.assertNotIn("XDG_CACHE_HOME", os.environ)
+                self.assertFalse((self.base / ".cache").exists())
+                self.assertEqual([path.parent.parent for path in self.base.rglob("asana") if path != source],
+                                 [self.base / "xdg/cache/quire"])
                 self.assertEqual(report.results[0].status, "failed")
                 self.assertIn("which the check refused", printed.getvalue())
                 self.assertNotIn(PLANT, output + printed.getvalue())

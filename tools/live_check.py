@@ -39,7 +39,9 @@ Everything it writes goes under one new temporary directory, which it
 names and leaves in place. `td` and `gh` keep the caller's HOME, because
 that is where the macOS Keychain and their configuration are found, and
 get XDG_CACHE_HOME and XDG_STATE_HOME inside the temporary directory. Git
-and the prompt run with a HOME inside it. Three kinds of file hold what the
+and the prompt run with a HOME inside it. The worker and the prompt get
+the same XDG_CACHE_HOME, so Quire's cache for the journal is inside the
+temporary directory too and never in the caller's own cache home. Three kinds of file hold what the
 output withholds: the quire.toml and the guard scripts name the filter and
 repository, and the Asana copy is the caller's file. The check removes
 them, and the worker's stored counts, as soon as the badges are compared
@@ -200,10 +202,21 @@ class Report:
         return next((r.status for r in self.results if r.name == name), None)
 
 
+def cache_home(base):
+    """The one cache home of the check.
+
+    The worker, the Bash that draws the prompt and the worker's code in
+    this process all get it as XDG_CACHE_HOME, so each names the same cache
+    directory for the journal, inside the check's own directory. td and gh
+    get it too and keep their caches beside Quire's `quire` directory.
+    """
+    return base / "xdg/cache"
+
+
 def tracker_env(base):
     """The caller's environment with the tools' caches and state moved."""
     env = dict(os.environ, GH_PROMPT_DISABLED="1")
-    env["XDG_CACHE_HOME"] = str(base / "xdg/cache")
+    env["XDG_CACHE_HOME"] = str(cache_home(base))
     env["XDG_STATE_HOME"] = str(base / "xdg/state")
     return env
 
@@ -211,7 +224,7 @@ def tracker_env(base):
 def local_env(base):
     """For Git and the prompt, which need nothing of the caller's."""
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
-    env.update(HOME=str(base / "home"), XDG_CACHE_HOME=str(base / "xdg/cache"),
+    env.update(HOME=str(base / "home"), XDG_CACHE_HOME=str(cache_home(base)),
                XDG_STATE_HOME=str(base / "xdg/state"), XDG_CONFIG_HOME=str(base / "xdg/config"),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     return env
@@ -231,8 +244,11 @@ class NoCommands:
 
 
 @contextlib.contextmanager
-def worker_code(answer=refuse):
+def worker_code(answer=refuse, base=None):
     """Call into prompt/refresh.py with no program in reach by name.
+
+    Given the check's directory, the worker's code also finds its cache
+    there and not in the caller's own cache home.
 
     Tracker commands are run by run_read alone. Whatever the worker's code
     does with its query function or its subprocess module in here raises
@@ -241,12 +257,20 @@ def worker_code(answer=refuse):
     names no directory. One started by its full path is not stopped.
     """
     saved = refresh.query, refresh.subprocess
+    home = os.environ.get("XDG_CACHE_HOME")
     refresh.query, refresh.subprocess = answer, NoCommands()
     try:
+        if base is not None:
+            os.environ["XDG_CACHE_HOME"] = str(cache_home(base))
         with no_programs_by_name():
             yield
     finally:
         refresh.query, refresh.subprocess = saved
+        if base is not None:
+            if home is None:
+                del os.environ["XDG_CACHE_HOME"]
+            else:
+                os.environ["XDG_CACHE_HOME"] = home
 
 
 def todoist_argv(name):
@@ -389,25 +413,36 @@ def tracker_read(report, name, tool, argv, env, count, what, noun, login):
     return number
 
 
-def asana_path(journal):
-    """Where the worker reads a journal's Asana file."""
-    return journal / ".cache/asana"
+def asana_path(journal, base):
+    """Where the worker reads the journal's Asana file, by its own rule."""
+    with worker_code(base=base):
+        return refresh.cache_dir(journal) / "asana"
 
 
-def asana_file(report, source, journal):
+def asana_file(report, source, journal, base):
     """Copy the caller's Asana file and read it as the worker does."""
     name = "asana file"
     if source is None:
         report.add(name, "skipped", "Quire sends nothing to Asana. It reads a file another program keeps.",
-                   "Pass --asana FILE with that file, usually .cache/asana in a journal, to check it.")
+                   "Pass --asana FILE with that file to check it. For a journal it is the file `asana` in the "
+                   "directory that `quire_prompt_cache DIRECTORY` prints.")
         return None
     try:
         with open(source, "rb") as file:
             data = file.read(MAX_ASANA_BYTES + 1)
         if len(data) > MAX_ASANA_BYTES:
             raise ValueError("too large")
-        asana_path(journal).parent.mkdir(parents=True, exist_ok=True)
-        asana_path(journal).write_bytes(data)
+        copy = asana_path(journal, base)
+        # The worker refuses a cache that anyone else can write to.
+        cache_home(base).mkdir(parents=True, exist_ok=True)
+        for directory in (copy.parent.parent, copy.parent):
+            directory.mkdir(mode=0o700, exist_ok=True)
+            directory.chmod(0o700)
+        copy.write_bytes(data)
+    except Refused:
+        report.add(name, "failed", "reason: the worker's code tried to start a program to name its cache, "
+                   "which the check refused")
+        return None
     except (OSError, ValueError) as exc:
         report.add(name, "failed", f"reason: the file could not be copied ({type(exc).__name__})")
         return None
@@ -416,7 +451,7 @@ def asana_file(report, source, journal):
                  f"overdue line: {'yes' if any(line.startswith(b'overdue=') for line in lines) else 'no'}; "
                  f"checked line: {'yes' if any(line.startswith(b'checked=') for line in lines) else 'no'}")
     try:
-        with worker_code():
+        with worker_code(base=base):
             count, stale = refresh.tracker_count(refresh.Quire("lc", journal, "always", asana=True))
         valid(count)
     except Refused:
@@ -474,9 +509,11 @@ def write_guards(base, approved, path):
 def forget(journal, base):
     """Remove the files that hold what the output withholds."""
     kept = []
-    cache = journal / ".cache/quire"
-    stored = sorted(cache.glob("tracker-lc?")) if cache.is_dir() else []
-    for path in (journal / "quire.toml", asana_path(journal), base / "guard/td", base / "guard/gh", *stored):
+    # Every cache directory under the check's cache home, whatever name
+    # the worker gave the journal's, so this asks nothing of its code.
+    caches = cache_home(base) / "quire"
+    stored = [*sorted(caches.glob("*/asana")), *sorted(caches.glob("*/tracker-lc?"))]
+    for path in (journal / "quire.toml", base / "guard/td", base / "guard/gh", *stored):
         try:
             path.unlink(missing_ok=True)
         except OSError:
@@ -515,7 +552,9 @@ def refresh_once(journal, base, approved):
     except (OSError, subprocess.SubprocessError) as exc:
         return f"the prompt could not be drawn ({type(exc).__name__})", {}
     if drawn.returncode:
-        return f"the prompt could not be drawn (status {drawn.returncode})", {}
+        # Status 3 is a journal registered without its badge.
+        return (f"the prompt could not be drawn (status {drawn.returncode}). Naming its cache needs "
+                "sha256sum or shasum on PATH"), {}
     shown = {}
     for label, rest in re.findall(r"\[(lc[tia]) ([^\]]*)\]", drawn.stdout.decode(errors="replace")):
         fields = rest.split(" ")
@@ -794,7 +833,7 @@ def checks(report, args, repository, journal, base):
     wanted["issues"] = ("The GitHub read did not pass." if issues is None
                         else (repository, expected_badge("i", issues)))
 
-    asana = asana_file(report, args.asana, journal)
+    asana = asana_file(report, args.asana, journal, base)
     wanted["asana"] = ("No Asana file was read." if asana is None
                        else (True, expected_badge("a", *asana)))
 
