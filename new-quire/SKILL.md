@@ -30,7 +30,7 @@ A journal holds the user's notes, local instructions and optional prompt configu
 
 ## Verify
 
-- Check links and priority text. From another directory in a temporary Bash session, register the journal and check that `help` names the chosen launcher. Run now, todo, a project filter and pick. An empty journal should show no tasks.
+- Check links and priority text. From another directory in a temporary Bash session, register the journal and check that `help` names the chosen launcher. Run now, todo, a project filter and pick. An empty journal should show no tasks, and `todo` prints nothing when no work is open.
 - In a disposable Git copy with a tracked inbox, stage another file, capture two thoughts and verify two inbox-only commits, newest first under one date, with the other file still staged. Capture one of them with the heredoc command from the journal conventions, using text that contains `$(date)`, and check that the inbox holds it unchanged.
 - For a prompt with local counts, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden` with the chosen directory. Confirm the label and count in a disposable shell with `--prompt`. Repeated registration should show each badge once.
 - Check final status and report the path, command, setup commit and any missing dependencies or unverified behavior.

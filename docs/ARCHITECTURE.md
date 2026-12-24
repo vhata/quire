@@ -64,7 +64,8 @@ keeps the helper waiting, as it would any command that reads to the end.
 quoted heredoc, because a shell expands `$`, backticks and quotes in an
 argument before `dump` sees it.
 
-[todo](../bin/todo) shows project TODO files. [pick](../bin/pick) samples
+[todo](../bin/todo) shows the open work in project TODO files, and each
+file whole with `--all`. [pick](../bin/pick) samples
 lines starting with `- [ ] ` in `projects/*/TODO.md`. The prompt counts the
 same checkbox format and counts `- ` lines in `inbox.md`. All three skip
 project directories whose names start with a dot. Archived projects live
@@ -73,6 +74,39 @@ outside `projects/`.
 `todo` and `pick` pass each project file to `sed` and `awk` as `./NAME/TODO.md`,
 so a directory name is never read as an option or an awk assignment. Both
 print the name without the prefix.
+
+By default `todo` prints `=== NAME ===` for each project and then the lines
+of its file, leaving these out:
+
+- a first line that starts with `# `
+- blank lines outside fenced code
+- a finished item, which is a `-`, `*` or `+` bullet at any indentation
+  whose checkbox is `[x]` or `[X]`, together with the lines after it that
+  are indented further, across blank lines
+- a heading of the second level or deeper with nothing left before the
+  next heading of its own level or a higher one
+
+A finished item with an open `[ ]` item nested anywhere under it is kept
+as that item's parent. Its own lines stay and the finished items under it
+are judged the same way. A plain bullet or a fence under a finished item
+does not keep it. A fenced block, opened by three or more backticks or
+tildes at any indentation, is printed as written, blank lines included,
+and nothing inside it is read as an item or a heading. It belongs to a
+finished item when its opening line is indented under that item, and an
+unclosed fence runs to the end of the file. Tabs count to the next
+multiple of four columns. Lines are matched as bytes and printed
+unchanged, so carriage returns and bytes outside UTF-8 pass through.
+
+A project with nothing left prints nothing, not even its name. One blank
+line separates projects, with none before the first or after the last.
+With no open work, or no matching project, the command prints nothing and
+exits with status 0. `--all` prints a blank line, the name line and the
+file without its first-line title for every matching project, which was
+the only output before the compact form existed. `--all` is accepted on
+either side of the project text. `--` ends the options, and any other
+argument starting with `-` followed by more text is refused with the usage
+line and status 2, so a project text such as `-old` needs `--` before it.
+The whole file is held in `awk` while it is judged.
 
 The worker counts bytes and splits lines on newline only, as `sed`, `awk`
 and `grep` do, so a form feed or U+2028 inside a line does not add a count.

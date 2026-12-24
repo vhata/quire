@@ -273,6 +273,9 @@ superseded run. Local pushes never wait for these checks.
   escapes must list and pick under their own names without running
   anything. That test repeats with `gsed` and `gawk` where the default
   tools are not GNU, and reports a skip when it finds no GNU sed.
+  The `todo` tests cover each rule of the compact output, `--all` against
+  the whole files, the argument forms, carriage returns, bytes outside
+  UTF-8 and project names with a dash, a space and a newline.
 - [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,
   badge order and visibility, logical paths, wrapped `cd`, existing prompt hooks, rendering
   without external commands, malformed data and stale tracker counts.

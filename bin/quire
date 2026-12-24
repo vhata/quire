@@ -35,14 +35,14 @@ case $action in
     morning|triage) exec "$agent" "$action" ;;
     help|-h|--help)
         cat <<HELP
-$name now               Show current focus and next actions
-$name todo [project]    List tasks across projects or filter by part of a name
-$name pick [n] [name]   Pick up to n random open actions (default 5)
-$name dump <text>       Capture a line and commit the inbox locally
-$name dump < file       Capture the one line on standard input instead
-$name protect           Enable local secret checks for Git commits
-$name morning           Start $agent to refresh project notes
-$name triage            Start $agent to sort the inbox with me
+$name now                  Show current focus and next actions
+$name todo [--all] [name]  List open work in projects, or every line with --all
+$name pick [n] [name]      Pick up to n random open actions (default 5)
+$name dump <text>          Capture a line and commit the inbox locally
+$name dump < file          Capture the one line on standard input instead
+$name protect              Enable local secret checks for Git commits
+$name morning              Start $agent to refresh project notes
+$name triage               Start $agent to sort the inbox with me
 HELP
         ;;
     *) echo "Unknown command '$action'. Try $name help." >&2; exit 2 ;;
