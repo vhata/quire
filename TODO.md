@@ -98,8 +98,8 @@ Gitleaks and Ruff read every worktree's copy of the code as well.
 
 Choose one ignored directory for worktrees, add it to `.gitignore`, skip it
 in the whitespace walk and the Gitleaks scan, and name it in the
-[review guide](docs/REVIEW.md). Test that a bad file there does not fail the
-gate.
+[review guide](docs/REVIEW.md) and the [check gate guide](docs/CHECK-GATE.md).
+Test that a bad file there does not fail the gate.
 
 ## Bugs and security
 

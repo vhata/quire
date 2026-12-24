@@ -9,26 +9,30 @@ recorded on the pull request so it can be read later.
 
 - **Code:** anything under `bin/`, `prompt/`, `journal-hooks/`, `.githooks/`,
   `tools/` and `.github/`, plus `shell.sh`, `setup`, `check` and the tests.
-  These get the full review below.
+  [JOURNAL.md](../JOURNAL.md) and `new-quire/` count as code too, because
+  agents carry out their instructions. These get the full review below.
 - **A coordinator's own work:** code the coordinator wrote, and any commit it
   added or amended on another author's branch.
 - **Documentation only:** a lighter review. Check that each claim matches the
-  code and that links and commands work.
-- **Entries in [TODO.md](../TODO.md):** none. A commit that only records work
-  to be done may go straight to `main`.
+  code and that links and commands work. Record it the same way.
+- **[TODO.md](../TODO.md):** none. A commit that changes only `TODO.md` may go
+  straight to `main`.
 
 ## The order of work
 
 1. The author works on one branch in its own worktree, runs `./check` and
-   opens a draft pull request. The description says what changed and why. It
-   becomes the commit message when the pull request is squashed.
+   opens a draft pull request. When authors work in parallel they report to
+   the coordinator, who opens it. The description says what changed and why.
+   It becomes the commit message when the pull request is squashed.
 2. A reviewer who did not write the change follows the brief below. One
    reviewer may cover several unrelated pull requests.
 3. The author fixes confirmed findings on the same branch. The reviewer, or a
    fresh one, checks each fix against the original failure.
-4. The review is posted as a comment on the pull request.
-5. The pull request is marked ready. It goes back to draft if a rebase or a
-   later fix changes code the review covered.
+4. The coordinator, or the author when working alone, posts the reviewer's
+   verdict and findings as a comment on the pull request, unchanged, and adds
+   what was done about each finding.
+5. The pull request is marked ready. It goes back to draft if the diff the
+   review covered changes.
 
 Merging stays with the maintainer. A review by an agent never authorises a
 merge.
@@ -53,8 +57,10 @@ that the change touches.
 Verify the description's claims yourself:
 - Reproduce the behaviour the change says it fixes, on the base commit, in a
   disposable journal.
-- Run `./check` on the head commit and read the output.
+- Run `./check` on the head commit and read the output. "Before committing"
+  in AGENTS.md has the macOS and worktree settings.
 - For each new test, break the code it covers and confirm the test fails.
+  Do that in a scratch copy or a throwaway worktree.
 - Where the change says behaviour is unchanged, check that on an input the
   author did not use.
 
@@ -62,7 +68,7 @@ Look for correctness bugs, missing error handling, changes beyond the TODO
 entries named in the title, behaviour changes the description and guides do
 not mention, and tests that would pass with the bug present.
 
-Do not edit files, push or comment on the pull request. Report a verdict
+Do not change the branch, push or comment on the pull request. Report a verdict
 (approve, approve with nits, changes needed), each finding with its
 location, a failure scenario and evidence, the claims you verified and how,
 and anything you could not check.
@@ -104,7 +110,9 @@ old one.
   entries. They describe the entry in their report, or write it with the
   placeholder id `Q?`, and the coordinator numbers it before the branch is
   pushed. Otherwise two branches choose the same next id.
-- Remove a branch's worktree once its pull request has merged.
+- Remove a branch's worktree once its pull request has merged. Until Q35 in
+  `TODO.md` lands, the main checkout's `./check` also scans any worktree
+  kept inside the checkout.
 
 ## Auditing the codebase
 
