@@ -159,6 +159,8 @@ for journal in ~/context ~/infra ~/garden; do
 done
 ```
 
+`--watch` needs Linux with `setsid`. Where the watcher or badge cannot start, `quire_add` prints a warning, returns status 3 and still registers the journal's command.
+
 Each `quire_add` selects the agent again. For Claude Code, use `quire_add "$journal" --agent claude --watch` in the loop. Use `--prompt` instead of `--watch` to read existing caches without starting workers. The [prompt guide](prompt/README.md) covers placement, visibility, trackers and stopping a watcher.
 
 ## Developing Quire

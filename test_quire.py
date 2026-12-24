@@ -248,6 +248,115 @@ class QuireTests(unittest.TestCase):
         """)
         self.assertEqual(output, "garden\n")
 
+    def version_guard(self, script):
+        # The guard is everything up to the first `fi`. Only comments may precede it.
+        lines = (TOOLKIT / script).read_text().splitlines()
+        end = lines.index("fi")
+        start = next(i for i, line in enumerate(lines) if not line.startswith("#"))
+        self.assertTrue(lines[start].startswith("if "), lines[start])
+        guard = "\n".join(lines[start:end + 1])
+        self.assertIn("BASH_VERSINFO", guard)
+        return guard
+
+    def test_old_bash_is_refused_before_anything_is_defined(self):
+        old = "/bin/bash"
+        probe = 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'
+        try:
+            version = tuple(map(int, self.command(self.base, old, "-c", probe).split()))
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            self.skipTest(f"cannot run {old}")
+        if version >= (5, 1):
+            self.skipTest(f"{old} is Bash {version[0]}.{version[1]}, which Quire supports")
+        for script in ("shell.sh", "prompt/prompt.sh"):
+            with self.subTest(script=script):
+                result = subprocess.run([old, "--norc", "-c", """
+                    source "$1/$2"
+                    echo "status=$?"
+                    for name in $(compgen -v) $(compgen -A function); do
+                        case $name in _QUIRE*|QUIRE_PROMPT|_quire*|quire*) echo "$name" ;; esac
+                    done
+                """, "test", TOOLKIT, script], cwd=self.base, env=self.env, text=True,
+                    capture_output=True)
+                self.assertEqual(result.stdout, "status=1\n")
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                self.assertIn("Bash 5.1 or later", result.stderr)
+                self.assertIn(f"{version[0]}.{version[1]}", result.stderr)
+
+    def test_version_guard_accepts_only_bash_5_1_or_later(self):
+        # BASH_VERSINFO is read-only, so run each file's guard against a stand-in array.
+        for script in ("shell.sh", "prompt/prompt.sh"):
+            guard = self.version_guard(script).replace("BASH_VERSINFO", "fake")
+            output = subprocess.run(["bash", "--norc", "-c", """
+                check() {
+                    local fake=("$@")
+                    """ + guard + """
+                    echo "accepted $*"
+                }
+                for version in '' '3 2' '4 2' '4 4' '5 0' '5 1' '5 3' '6 0' '10 0'; do
+                    # shellcheck disable=SC2086
+                    if check $version; then :; else echo "refused $version status=$?"; fi
+                done
+            """], cwd=self.base, env=self.env, text=True, capture_output=True)
+            with self.subTest(script=script):
+                self.assertEqual(output.stdout.splitlines(), [
+                    "refused  status=1", "refused 3 2 status=1", "refused 4 2 status=1",
+                    "refused 4 4 status=1", "refused 5 0 status=1", "accepted 5 1",
+                    "accepted 5 3", "accepted 6 0", "accepted 10 0"])
+                self.assertEqual(output.stderr.count("Bash 5.1 or later"), 5, output.stderr)
+
+    def test_failed_prompt_setup_still_registers_the_command(self):
+        (self.second / "quire.toml").unlink()
+        result = subprocess.run(["bash", "--norc", "-c", """
+            source "$1/shell.sh"
+            PS1='> '
+            PROMPT_COMMAND=existing_hook
+            path=$PATH
+            PATH=$PWD/no-such-directory
+            quire_add garden --watch
+            echo "watch=$?"
+            quire_add "my trips" --as travel --prompt
+            echo "prompt=$?"
+            PATH=$path
+            echo "badges=${_QUIRE_PROMPT_DIRS[*]-} hooks=${PROMPT_COMMAND[*]} PS1=$PS1"
+            cd /
+            garden now
+            travel now
+        """, "test", TOOLKIT], cwd=self.base, env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.stdout, "watch=3\nprompt=3\nbadges= hooks=existing_hook PS1=> \ngarden\nmy trips\n")
+        self.assertEqual(result.stderr.splitlines(), [
+            "Watcher startup needs setsid and ~/.venv/default/bin/python",
+            "Registered garden without its prompt badge.",
+            f"Cannot read {self.second}/quire.toml",
+            "Registered travel without its prompt badge.",
+        ])
+
+    def test_wrapped_cd_and_pwd_cannot_change_registered_paths(self):
+        wrappers = {
+            "function": """
+                cd() { builtin cd "$@" && echo "now in $PWD"; }
+                pwd() { echo wrapped; }
+            """,
+            # Interactive shells expand aliases. Do the same here.
+            "alias": """
+                shopt -s expand_aliases
+                alias cd='echo aliased; cd' pwd='echo aliased; pwd'
+            """,
+        }
+        for kind, wrapper in wrappers.items():
+            with self.subTest(kind=kind):
+                output = self.command(self.base, "bash", "--norc", "-c", "set -eu" + wrapper + """
+                    source "$1/shell.sh"
+                    [[ $_QUIRE_HOME -ef $1 && $_QUIRE_PROMPT_DIR -ef $1/prompt ]]
+                    quire_add garden --prompt
+                    quire_add "my trips" --as travel
+                    [[ ${_QUIRE_ROOTS[garden]} == "$PWD/garden" ]]
+                    [[ ${_QUIRE_ROOTS[travel]} == "$PWD/my trips" ]]
+                    [[ ${_QUIRE_PROMPT_DIRS[*]} == "$PWD/garden" ]]
+                    garden now
+                    travel now
+                """, "test", TOOLKIT)
+                self.assertEqual(output, "garden\nmy trips\n")
+
     def test_dash_cannot_redirect_a_capture_to_previous_directory(self):
         self.create("-", "dash")
         with self.assertRaises(subprocess.CalledProcessError):
