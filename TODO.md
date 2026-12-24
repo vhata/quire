@@ -32,19 +32,6 @@ installed agent to run it and confirm the results.
 
 ## Ready
 
-### Q7 — Recover from a failed inbox commit
-
-When the commit in [dump](bin/dump) fails, the capture stays in `inbox.md`
-uncommitted and every later capture is refused until someone commits it by
-hand. Either restore the previous inbox when the commit fails and report
-"Nothing captured", or let the next `dump` finish a pending capture it can
-recognise as its own.
-
-Finished when a rejecting hook leaves the journal able to capture again
-without manual Git work, a test in [test_quire.py](test_quire.py) covers it,
-and the rough edge is removed from the [architecture guide](docs/ARCHITECTURE.md).
-Q17 removes two of the avoidable causes.
-
 ### Q8 — Keep tracker counts across worker restarts
 
 `Tracker.last_good` in [refresh.py](prompt/refresh.py) lives only in worker
@@ -78,7 +65,7 @@ Detach in Python instead of with `setsid -f`, and identify a shell without
 Finished when two shells on macOS share one worker that exits after the last
 shell does, the process identity test in [test_prompt.py](prompt/test_prompt.py)
 no longer skips there, and the Linux-only notes in the [prompt guide](prompt/README.md)
-and [check gate guide](docs/CHECK-GATE.md) are updated. Do Q21 first or with it.
+and [check gate guide](docs/CHECK-GATE.md) are updated.
 
 ### Q11 — Test a real interactive shell startup
 
@@ -103,82 +90,22 @@ Test that a bad file there does not fail the gate.
 
 ## Bugs and security
 
-### Q13 — A `.gitleaksignore` in the journal turns the secret checks off
+### Q33 — A secret on a Gitleaks read boundary is missed
 
-Security, high. [scan](bin/scan) passes `--gitleaks-ignore-path` for the
-toolkit, but Gitleaks also reads `.gitleaksignore` from the directory it
-scans, which is the journal. The file need not be tracked. A line of the form
-`:RULE:1` disables that rule for every capture, and `FILE:RULE:LINE` lets a
-staged secret through the hook. A cloned journal, an agent or a stray file can
-do this.
+Security, low. [scan](bin/scan) pipes captures, messages and staged files to
+`gitleaks stdin`. Gitleaks 8.30.1 reads its input in pieces and extends each
+piece to the next blank line, giving up after 25 kB. In a longer run of text
+with no blank line it cuts wherever the piece ends, and a secret that
+straddles the cut is not reported. Measured with 20,000 synthetic tokens, one
+per line with no blank lines (820 kB): 25 were not reported, spaced about
+28.7 kB apart. Notes with paragraphs are unaffected. A pasted export, log or
+minified file is exposed, and so is `gitleaks dir` in [check](check).
 
-Run Gitleaks where no journal-controlled ignore file is in scope, for example
-from an empty directory with the content on stdin. Test both the capture and
-the staged path with an ignore file present. This shares `bin/scan` with Q14.
-
-### Q14 — The staged scan depends on how Git renders the diff
-
-Security, high. `gitleaks git --pre-commit --staged` parses Git's diff output,
-so anything that changes or hides that output lets a staged secret through
-with no message:
-
-- `color.ui=always` or `color.diff=always` in any Git config;
-- a `-diff` or `binary` attribute, including one staged in the same commit;
-- a file containing a NUL byte;
-- paths on Gitleaks' default allowlist, such as `node_modules/`, `go.sum`,
-  `package-lock.json`, `*.png`, `*.svg` and `*.pdf`;
-- a secret used as a file name.
-
-Read the staged blobs and names directly, with `git diff --cached --name-only -z`
-and `git cat-file`, and feed them to the scanner, so user configuration and
-attributes cannot change what is checked. Decide whether to keep the default
-path allowlist and record the choice in the architecture guide. Test each case
-above in [test_quire.py](test_quire.py).
-
-### Q16 — Old Bash sends every command to the last journal
-
-Bug, medium. Under Bash older than 4.2, such as `/bin/bash` 3.2 on macOS,
-`declare -gA` in [shell.sh](shell.sh) fails but sourcing carries on and
-returns 0. `_QUIRE_ROOTS` becomes an indexed array in which every name is
-index 0, so after `quire_add garden; quire_add work`, `garden dump` commits
-into `work`. Between 4.2 and 5.0 the prompt hook never runs when
-`PROMPT_COMMAND` is already set (reasoned from the code, not reproduced), and
-without `EPOCHSECONDS` the age and stale marks never appear.
-
-Check `BASH_VERSINFO` at the top of `shell.sh` and [prompt.sh](prompt/prompt.sh)
-and return 1 with a message below 5.1. Test with `/bin/bash` where it is older.
-
-### Q17 — `dump` commits onto a detached HEAD and writes before a doomed commit
-
-Bug, medium. With an old commit checked out or a rebase stopped, [dump](bin/dump)
-commits the capture onto the detached HEAD and reports success. Switching back
-to the branch drops it from `inbox.md`, leaving it only in the reflog. With a
-merge in progress the partial commit cannot succeed, yet the inbox is written
-first.
-
-Before writing, require a branch (`git symbolic-ref -q HEAD`) and no merge,
-rebase or cherry-pick in progress. Refuse with "Nothing captured" and say why.
-Test each state.
-
-### Q18 — `dump` replaces a symlinked inbox and resets its permissions
-
-Bug, medium. `mv` replaces the directory entry, so a tracked symlink
-`inbox.md` becomes a regular file committed as a type change and its target
-never receives the capture. The temporary file from `mktemp` is mode 600, so a
-644 inbox becomes 600 after the first capture.
-
-Refuse a symlinked inbox, or write beside its target. Copy the original mode
-onto the temporary file before the move. Test both.
-
-### Q21 — A failed `--watch` leaves the journal without its command
-
-Bug, medium. [quire_add](shell.sh) enables the prompt before it defines the
-function and returns on failure. On macOS, where the watcher cannot start, the
-loop in the README prints the watcher message and no `garden` command exists.
-
-Define the command first and report a watcher failure as a warning. Say in the
-README loop that `--watch` needs Linux until Q10 lands. Test registration with
-`setsid` missing from `PATH`.
+Scan a second copy of the staged content with a blank line added after every
+line and require both passes to be clean, or split long runs at line ends
+before they reach the scanner. Either way a single line longer than 25 kB
+stays exposed, so say so in the architecture guide. Test with a token at each
+offset across one cut in a file with no blank lines.
 
 ### Q19 — Journal hooks stop without warning when the checkout moves
 
@@ -191,17 +118,6 @@ Have `bin/quire` or the refresh worker warn when the configured hooks path is
 missing, or install small stub hooks in the journal that fail closed without
 the toolkit. Say in the README that the failure is silent.
 
-### Q28 — `dump` duplicates date headings
-
-Bug, low. When the first dated heading in `inbox.md` is later than today, as
-after travelling west or a clock change, [dump](bin/dump) adds a second
-heading for today above it even though one exists further down. An inbox with
-CRLF line endings gets a duplicate heading on every capture, and LF lines are
-written into it.
-
-Find today's heading wherever it is and ignore a trailing carriage return, or
-refuse a CRLF inbox. Test both.
-
 ### Q27 — A truncated `refresh.py` makes the worker exit silently
 
 Bug, low. `upgrade()` re-executes the script when it changes, is non-empty and
@@ -210,15 +126,6 @@ the new process never reaches `main()` and exits 0.
 
 Require a marker at the end of the file, such as a version constant after the
 `main()` call, before the exec. Test with a truncated copy.
-
-### Q29 — `shell.sh` fails when `cd` is wrapped
-
-Bug, low. `_QUIRE_HOME` and the journal root capture the output of
-`cd ... && pwd`. A `cd` function or alias that prints anything pollutes both,
-so sourcing fails and `quire_add` is never defined.
-
-Use `builtin cd` with output discarded and `builtin pwd` in [shell.sh](shell.sh)
-and [prompt.sh](prompt/prompt.sh). Test with a `cd` function that echoes.
 
 ### Q30 — Asana freshness is wrong for an hour when clocks go back
 

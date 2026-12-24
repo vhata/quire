@@ -17,8 +17,16 @@ Markdown, local agent instructions and an optional `quire.toml`.
 
 ### Commands
 
-`quire_add DIR --as NAME` stores the logical root and launcher under `NAME`.
-The resulting command calls `bin/quire DIR ACTION …`. The dispatcher requires
+`shell.sh` and `prompt/prompt.sh` each start with a version check written
+for Bash 3.2. Below Bash 5.1 they print one message, return 1 and define
+nothing. Without it an old shell fails `declare -gA`, carries on and files
+every journal under the same array index.
+
+`quire_add DIR --as NAME` stores the logical root and launcher under `NAME`
+and defines the command before it enables the prompt. With `--prompt` or
+`--watch`, a badge or watcher that cannot start leaves the command in place.
+`quire_add` then warns on stderr and returns 3. Status 1 or 2 means nothing
+was registered. The resulting command calls `bin/quire DIR ACTION …`. The dispatcher requires
 `projects/` and `inbox.md` and changes directory before running a helper.
 `morning` and `triage` pass the action name to the agent, which follows the
 journal's instructions.
@@ -54,8 +62,36 @@ It checks for existing hooks first. The pre-commit hook scans the proposed
 index, including Git's temporary index for a path-limited commit. The
 commit-msg hook reads the proposed message. These checks use the bundled
 Gitleaks rules and block on a finding or scanner failure without forwarding
-scanner output. The toolkit's own [hook](../.githooks/pre-commit) runs a
-separate development check.
+scanner or Git output. The toolkit's own [hook](../.githooks/pre-commit) runs
+a separate development check.
+
+Every check pipes its input to `gitleaks stdin`, which runs in the toolkit's
+hooks directory. Gitleaks reads `.gitleaksignore` from its working directory,
+so it must never run inside the journal. A journal's `.gitleaksignore`,
+`.gitleaks.toml` and `gitleaks:allow` comments have no effect. The input
+starts with a block of newlines longer than Gitleaks' first read of 100 kB.
+Gitleaks discards the whole input when that read looks like an executable,
+a document or an archive, and stops looking once it has seen a newline.
+
+The staged check reads the index and never a rendered diff.
+`git diff-index --cached` lists the entries the commit adds or changes
+against `HEAD`, or against the empty tree for a first commit, and
+`git cat-file` supplies each blob. Colour settings, `diff` and `binary`
+attributes, filters, NUL bytes and replacement refs cannot change what is
+scanned. Each listed file is scanned whole, after its path. A match that
+predates the checks therefore blocks later edits and renames of that file,
+including captures while it sits in `inbox.md`. Deletions pass unread. A
+symlink is scanned as its target path and a submodule entry by name only.
+A blob that cannot be read blocks the commit. Blank lines separate the
+paths and files so that the end of one and the start of the next cannot
+read as a single credential.
+
+Standard input has no path, so the path allowlist in the bundled rules does
+not apply. That list skips `node_modules/`, lock files, images, PDFs and
+similar paths. Dropping it is deliberate. A journal holds private notes and
+a credential can be pasted into any file, whatever its name. The bundled
+rules still allow known placeholder values. The toolkit's own tracked files
+produce no findings when scanned this way.
 
 ### Prompt cache
 
@@ -160,11 +196,17 @@ replaces counts.
 
 - Only a validated Bash identifier enters a generated function definition.
   Pass paths, launchers and arguments as data. Clear `CDPATH` when resolving
-  roots and reject empty paths and bare `-`. Bash treats `cd -` as a request
+  roots and reject empty paths and bare `-`. Resolve with `builtin cd` and
+  `builtin pwd` so a `cd` or `pwd` function or alias cannot add to the path. Bash treats `cd -` as a request
   to return to `$OLDPWD`.
-- [dump](../bin/dump) checks the Git root and refuses pending inbox edits.
+- [dump](../bin/dump) checks the Git root and refuses, before writing, a
+  detached HEAD, a merge, rebase, cherry-pick or revert in progress, pending
+  inbox edits, and an inbox that is a symbolic link or read-only.
   Hold the directory lock through atomic replacement and the inbox-only commit
   so concurrent captures stay separate and unrelated staged files stay staged.
+- A capture either lands as a commit or leaves `inbox.md` as it was. The
+  helper keeps the committed inbox beside the new one until the commit lands
+  and puts it back on any exit where `inbox.md` differs from `HEAD`.
 - The worker treats journal files as untrusted input. Read them through
   the bounded readers in `refresh.py`, and keep file contents and exception
   messages out of the cache and the log.
@@ -180,8 +222,13 @@ tracker request is waiting on the network.
 
 ## Known rough edges
 
-- A failed inbox commit leaves the capture on disk. Inspect and commit the
-  edit before capturing again.
+- A capture killed with `SIGKILL` or cut off by a power loss between the
+  inbox replacement and the commit leaves the edit and a `.inbox.*.previous`
+  file behind. Commit the inbox or run `git checkout -- inbox.md`, then
+  delete the leftover file.
+- Gitleaks reads long input in pieces and prefers to end a piece at a blank
+  line. In a run of more than 25 kB with no blank line it can cut through
+  a secret and miss it. [TODO.md](../TODO.md) tracks this as Q33.
 - Detached startup is asynchronous. The [diagnostic check](../prompt/README.md#diagnose-a-missing-or-stale-badge)
   reports current conditions. Last successful tracker counts live only in
   worker memory.
