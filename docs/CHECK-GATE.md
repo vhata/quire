@@ -107,6 +107,9 @@ directories called `.git`, `.cache` and `__pycache__`, and
 the files before it makes its temporary directory, so a `TMPDIR` inside
 the checkout is not copied.
 
+A directory or a long file the script cannot read stops the gate with
+status 2, although the directory scan passes over it.
+
 A part of `notes/long.txt` is stored as `40000/notes/long.txt`: the byte
 offset of the part, then the file's path. An allowlist that matches the
 end of a path or a directory anywhere in it therefore applies to the
