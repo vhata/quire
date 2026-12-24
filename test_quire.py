@@ -1,6 +1,7 @@
 """Exercise the shared toolkit against journals containing only notes and config."""
 
 from pathlib import Path
+import json
 import os
 import secrets
 import shutil
@@ -430,6 +431,65 @@ class QuireTests(unittest.TestCase):
         self.command(root, "git", "commit", "-qm", "Add many notes")
         self.assertEqual(self.command(root, "git", "status", "--porcelain", "--", "projects"), "")
 
+    def reported(self):
+        """Put a scanner on PATH that also writes its findings, unredacted, to a file."""
+        real = shutil.which("gitleaks", path=self.env["PATH"])
+        report = self.base / "findings.json"
+        scanner = self.base / "gitleaks"
+        scanner.write_text(f"""#!/bin/sh
+for arg do
+    shift
+    [ "$arg" = --redact ] || set -- "$@" "$arg"
+done
+exec '{real}' "$@" --report-format json --report-path '{report}'
+""")
+        scanner.chmod(0o700)
+        self.env["PATH"] = f"{self.base}:{self.env['PATH']}"
+        return lambda: {finding["Secret"] for finding in json.loads(report.read_text())}
+
+    def test_scan_finds_every_token_in_long_runs_without_blank_lines(self):
+        root = self.first
+        self.protect(root)
+        found = self.reported()
+        # Tokens fill each run, so a scanner piece that ends anywhere inside
+        # it ends inside a token. Unshaped, each run spans several pieces.
+        tokens = ["ghp_" + secrets.token_hex(18) for _ in range(7500)]
+        lines, long, message = tokens[:2500], tokens[2500:5000], tokens[5000:]
+
+        self.stage(root, "export.csv", "".join(token + "\n" for token in lines))
+        self.stage(root, "minified.js", " ".join(long) + "\n")
+        self.stage(root, "packed.bin", b"\0".join(token.encode() for token in long) + b"\xff")
+        self.assert_commit_blocked(root, tokens[0])
+        self.assertEqual(found(), set(lines + long))
+        self.command(root, "git", "reset", "-q")
+
+        (self.base / "message").write_text("".join(token + "\n" for token in message))
+        self.assert_blocked("commit message", message[0], root,
+                            "git", "commit", "--allow-empty", "-qF", self.base / "message")
+        self.assertEqual(found(), set(message))
+
+        self.assert_blocked("capture", long[0], self.base,
+                            TOOLKIT / "bin/quire", root, "dump", " ".join(long))
+        self.assertEqual(found(), set(long))
+        self.assertEqual((root / "inbox.md").read_text(), "# Inbox\n")
+
+    def test_scan_finds_keys_that_contain_blank_lines(self):
+        root = self.first
+        self.protect(root)
+        found = self.reported()
+        # A scanner piece may end at a blank line, such as the one after the
+        # headers of an encrypted key. Unshaped, most pieces would end at one.
+        rule = "-" * 5
+        bodies = [[secrets.token_hex(32) for _ in range(24)] for _ in range(80)]
+        self.stage(root, "keys.md", "".join(
+            f"{rule}BEGIN RSA PRIVATE {'KEY'}{rule}\nProc-Type: 4,ENCRYPTED\n\n"
+            + "\n".join(body) + f"\n{rule}END RSA PRIVATE {'KEY'}{rule}\nNotes on this key\n"
+            for body in bodies))
+        self.assert_commit_blocked(root, bodies[0][0])
+        findings = found()
+        for body in bodies:
+            self.assertTrue(any(body[0] in finding and body[-1] in finding for finding in findings))
+
     def test_staged_scan_checks_what_a_commit_adds_or_changes(self):
         root = self.first
         token = "ghp_" + secrets.token_hex(18)
@@ -516,6 +576,18 @@ class QuireTests(unittest.TestCase):
                 self.command(self.first, *args)
             self.assertIn("Cannot check", failed.exception.stderr)
             self.assertNotIn("private-diagnostic", failed.exception.stdout + failed.exception.stderr)
+        self.assertEqual((self.first / "inbox.md").read_text(), "# Inbox\n")
+
+    def test_a_failing_stream_filter_blocks_captures_and_commits(self):
+        self.shell("quire_add garden; garden protect")
+        (self.base / "perl").write_text("#!/bin/sh\ncat\nexit 1\n")
+        (self.base / "perl").chmod(0o700)
+        self.env["PATH"] = f"{self.base}:{self.env['PATH']}"
+        for args in [(TOOLKIT / "bin/quire", ".", "dump", "a thought"),
+                     ("git", "commit", "--allow-empty", "-qm", "A message")]:
+            with self.assertRaises(subprocess.CalledProcessError) as failed:
+                self.command(self.first, *args)
+            self.assertIn("Cannot check", failed.exception.stderr)
         self.assertEqual((self.first / "inbox.md").read_text(), "# Inbox\n")
 
     def test_unreadable_staged_content_blocks_the_commit(self):

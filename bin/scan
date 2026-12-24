@@ -54,10 +54,43 @@ input() {
     if [[ $source == 'staged changes' ]]; then staged; else cat; fi
 }
 
+# Gitleaks scans its input in pieces. A piece ends where a read happens to
+# end, runs on to the next blank line and is cut after 25,000 more bytes
+# without one. A match that crosses the end of a piece is not reported. So
+# end every piece here. Hide the blank lines in the content behind a form
+# feed, which a rule still reads as white space, and send the content in
+# parts of at most 24,000 bytes, each followed by a blank line. Each part
+# repeats at least the last 8,000 bytes of the one before, so a match up to
+# that length is whole in one of them. Parts start and end at a line break
+# where the lines are short enough.
+parts() {
+    perl -e '
+        use strict;
+        binmode STDIN;
+        binmode STDOUT;
+        my ($most, $keep, $text) = (24000, 8000, "");
+        while (1) {
+            my $got = read STDIN, $text, 1 << 16, length $text;
+            defined $got or die;
+            $text =~ s/\n(?=[ \t\r]*\n)/\n\f/g;
+            while (length $text > $most) {
+                my $end = 1 + rindex $text, "\n", $most - 1;
+                $end = $most if $end <= 2 * $keep;
+                my $next = 1 + rindex $text, "\n", $end - $keep - 1;
+                $next = $end - $keep if $next <= $end - $keep - $keep / 2;
+                print substr($text, 0, $end), "\n\n" or die;
+                substr($text, 0, $next) = "";
+            }
+            last unless $got;
+        }
+        print $text, "\n\n" or die;
+    '
+}
+
 # Gitleaks also reads .gitleaksignore from its working directory. Run it in
 # the toolkit so the journal cannot supply one. A failed stage of the pipeline
 # counts as a scanner failure.
-if { { lead; input; } | (
+if { { lead; input | parts; } | (
         CDPATH='' cd -- "$hooks"
         exec gitleaks stdin --redact --exit-code 42 --ignore-gitleaks-allow \
             --config "$hooks/gitleaks.toml" --gitleaks-ignore-path "$hooks/.gitleaksignore"

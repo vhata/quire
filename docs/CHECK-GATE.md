@@ -81,6 +81,14 @@ superseded run. Local pushes never wait for these checks.
   and symlink targets, and cover a first commit, deletions, renames, files
   with an older match, several hundred staged files, neighbouring files and
   a staged object that cannot be read.
+  A stand-in scanner on `PATH` runs the real Gitleaks and also writes its
+  findings to a file. With it the tests fill a staged file, a one-line
+  file, a NUL-separated file, a commit message and a capture with tokens,
+  about 100 kB each with no blank line, and expect every token reported.
+  Wherever the scanner ends a piece in such a run, it ends inside a token.
+  Another file holds 80 key blocks with a blank line after the headers and
+  expects every key whole. A `perl` that fails must block captures and
+  commits.
   Registration tests cover taken and unsafe names, a `--watch` with
   `setsid` missing from `PATH` and `cd` and `pwd` wrapped by functions or
   aliases. Where `/bin/bash` is older than 5.1, as on macOS, one test
@@ -128,8 +136,12 @@ live authentication, tracker permissions or an interactive agent's behavior.
 The watcher test shortens the refresh interval and uses local counts only.
 It does not exercise a live terminal's startup files. On Linux no test
 runs the shell helpers under a real Bash older than 5.1. The secret tests
-use one token format and the installed Gitleaks. They do not show that a
-token is found at every position in a long file without blank lines.
+use one token format and the installed Gitleaks. The long-run tests cannot
+choose where the scanner's reads end. They rely on tokens filling the run
+and on the part sizes measured for Gitleaks 8.30.1. They do not cover a
+match longer than the 8,000 bytes that neighbouring parts share. `gitleaks
+dir` in the gate itself reads files in pieces too, and no test covers a
+tracked file long enough to be cut.
 
 Use disposable journals for additional checks. For example, after changing
 watcher startup, try the [registration loop](../README.md#choose-which-badges-to-show)

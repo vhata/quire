@@ -90,22 +90,20 @@ Test that a bad file there does not fail the gate.
 
 ## Bugs and security
 
-### Q33 — A secret on a Gitleaks read boundary is missed
+### Q37 — The repository gate can miss a secret in a file over 125 kB
 
-Security, low. [scan](bin/scan) pipes captures, messages and staged files to
-`gitleaks stdin`. Gitleaks 8.30.1 reads its input in pieces and extends each
-piece to the next blank line, giving up after 25 kB. In a longer run of text
-with no blank line it cuts wherever the piece ends, and a secret that
-straddles the cut is not reported. Measured with 20,000 synthetic tokens, one
-per line with no blank lines (820 kB): 25 were not reported, spaced about
-28.7 kB apart. Notes with paragraphs are unaffected. A pasted export, log or
-minified file is exposed, and so is `gitleaks dir` in [check](check).
+Security, low. `gitleaks dir` in [check](check) reads each file 100,000
+bytes at a time, runs on to the next blank line and cuts after 25,000 more
+bytes without one. Measured with 20,000 synthetic tokens, one per line, in
+one file: the token across byte 125,000 was not reported, then one about
+every 28.7 kB. A file of 98,400 bytes lost none. No tracked text file is
+over 50 kB today, so nothing is exposed yet. The history scan on pull
+requests has not been measured.
 
-Scan a second copy of the staged content with a blank line added after every
-line and require both passes to be clean, or split long runs at line ends
-before they reach the scanner. Either way a single line longer than 25 kB
-stays exposed, so say so in the architecture guide. Test with a token at each
-offset across one cut in a file with no blank lines.
+The stream filter in [scan](bin/scan) does not apply, because Gitleaks reads
+the files itself. Fail the gate when a tracked file that Gitleaks scans is
+longer than 100,000 bytes, or pipe such files through `gitleaks stdin` in
+parts the way `scan` does. Test with a token across byte 125,000.
 
 ### Q19 — Journal hooks stop without warning when the checkout moves
 
