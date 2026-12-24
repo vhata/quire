@@ -32,13 +32,15 @@ Before every action except `protect`, in a journal with its own `.git`, it
 runs `journal_protection` from [bin/journal-protection.sh](../bin/journal-protection.sh)
 and passes its report to standard error. The function asks Git which hooks
 directory it will use and compares that with the repository's own. It
+puts the two questions in separate calls, because `git rev-parse` ends
+each answer with a newline and a path may hold one. It
 reports a configured hooks path that names a missing directory, where Git
 runs no hooks. In a journal that has `quire.journalHooks`, it also reports
 Git reading hooks from another directory, a hooks path that is relative or
 unset, an installed hook that is missing, not executable or different from
 [bin/journal-hook](../bin/journal-hook), and a recorded toolkit without
 journal hooks, where every commit is blocked. The dispatcher's check runs
-Git three times and reads the two hook files in the shell. The command then
+Git four times and reads the two hook files in the shell. The command then
 runs as usual. [dump](../bin/dump) calls the same function before it writes
 and refuses to capture when protect has been run in the journal but a
 commit would not reach the checks. The notes an agent commits itself under
