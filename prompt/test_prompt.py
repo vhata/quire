@@ -1924,17 +1924,39 @@ Path('.cache/quire/stop').touch()
                 self.assertEqual(self.render(colour=value), "[inf 3 inbox:2] > ")
         self.assertFalse(list(self.base.rglob("injected")))
 
-        # The reader takes its codes as arguments. Variables in the shell
-        # that calls it, or a call without them, add no colour.
+        # The codes travel as arguments only. Variables in the calling shell
+        # add no colour, whether the reader is called without codes or the
+        # hook runs with colour off, and readonly ones do not stop the hook
+        # or change what it draws with colour on.
+        self.counts.write_text("".join(f"/\talways\t{fields}\n" for fields in (rows[0][0], rows[2][0], rows[10][0])))
+        plain = "[inf 3] [inf 3 inbox:2] [inf 3 ~] "
+        names = "_quire_sgr_quiet _quire_sgr_attention _quire_sgr_problem quiet attention problem codes sgr"
         script = """
             source "$1/prompt.sh"
-            _quire_sgr_quiet=9 _quire_sgr_attention=9 _quire_sgr_problem=9 quiet=9 attention=9 problem=9 sgr=9
+            _QUIRE_PROMPT_DIRS=("$2")
+            PS1='${QUIRE_PROMPT}'
+            for name in $4; do
+                case $3 in
+                    plain) printf -v "$name" '%s' $'9m\\e]0;x\\a' ;;
+                    readonly) readonly "$name"=$'9m\\e]0;x\\a' ;;
+                    integer) declare -i "$name"=9 ;;
+                esac
+            done
             QUIRE_PROMPT=
             _quire_prompt_read "$2/.cache/quire/counts" ""
+            printf '%s|' "$QUIRE_PROMPT"
+            quire_prompt_update
+            printf '%s|' "$QUIRE_PROMPT"
+            QUIRE_PROMPT_COLOR=1
+            quire_prompt_update
             printf '%s' "$QUIRE_PROMPT"
         """
-        output = subprocess.check_output(["bash", "--norc", "-c", script, "test", HERE, self.base], text=True)
-        self.assertEqual(output, "[inf 3 inbox:2] ")
+        expected = (coloured("2", "[inf 3]") + coloured("33", "[inf 3 inbox:2]") + coloured("31", "[inf 3 ~]"))
+        for kind in ("plain", "readonly", "integer"):
+            with self.subTest(kind=kind):
+                result = subprocess.run(["bash", "--norc", "-c", script, "test", HERE, self.base, kind, names],
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual((result.stdout, result.stderr), (f"{plain}|{plain}|{expected}", ""))
 
     def test_invalid_cache_data(self):
         self.config.write_text('[inf]\nvisibility="always"\n')

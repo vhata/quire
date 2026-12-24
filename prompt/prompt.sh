@@ -10,9 +10,20 @@ fi
 # Use the builtins directly. A cd or pwd function or alias may print.
 _QUIRE_PROMPT_DIR=$(CDPATH='' builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && builtin pwd -P) || return 1
 
+# Add one badge, $1, to QUIRE_PROMPT in the colour whose code is $2, or
+# plain when $2 is empty. \001 and \002 tell Readline that the bytes between
+# them take no room on the line.
+_quire_prompt_badge() {
+    if [[ $2 ]]; then
+        QUIRE_PROMPT+=$'\001\e['"$2"$'m\002'"$1"$'\001\e[0m\002 '
+    else
+        QUIRE_PROMPT+="$1 "
+    fi
+}
+
 _quire_prompt_read() {
     local root mode label tasks inbox badge expires committed dirty physical later
-    local parts stale marks days named sgr rows=0
+    local parts stale marks days named rows=0
     # $2 is the resolved form of the registered directory, or empty. $3 to $5
     # are the colour codes for a quiet badge, one to act on and one that
     # cannot be trusted, already checked by the caller, or empty for no colour.
@@ -72,42 +83,44 @@ _quire_prompt_read() {
         if [[ $marks ]]; then parts+=" $marks"; fi
         if [[ $inbox != 0 ]]; then parts+=" inbox:$inbox"; fi
         # Colour by what the badge says. Counts that cannot be trusted come
-        # first, then anything to act on. \001 and \002 tell Readline that
-        # the bytes between them take no room on the line.
+        # first, then anything to act on. The chosen code is handed on as an
+        # argument and held in no variable, for the reason given in the hook.
         if [[ $stale || $tasks == '?' || $inbox == '?' || $badge == *[?~] ]]; then
-            sgr=${5-}
+            _quire_prompt_badge "[$parts$stale]" "${5-}"
         elif [[ $inbox != 0 || $badge != - || $marks ]]; then
-            sgr=${4-}
+            _quire_prompt_badge "[$parts$stale]" "${4-}"
         else
-            sgr=${3-}
-        fi
-        if [[ $sgr ]]; then
-            QUIRE_PROMPT+=$'\001\e['"$sgr"$'m\002'"[$parts$stale]"$'\001\e[0m\002 '
-        else
-            QUIRE_PROMPT+="[$parts$stale] "
+            _quire_prompt_badge "[$parts$stale]" "${3-}"
         fi
     done < "$1"
     return 0
 }
 
 quire_prompt_update() {
-    local index quiet='' attention='' problem=''
+    local index
     # QUIRE_PROMPT_COLOR=1 turns colour on. Three codes separated by colons
     # choose the colours for a quiet badge, one to act on and one that cannot
-    # be trusted. Only digits and semicolons reach the escape sequence. The
-    # pattern is held in a variable so that no backslash is needed in it,
-    # and it is tried only on a value with a colon, which leaves
-    # BASH_REMATCH alone in every other shell.
-    local codes='^([0-9][0-9;]{0,15}):([0-9][0-9;]{0,15}):([0-9][0-9;]{0,15})$'
-    if [[ ${QUIRE_PROMPT_COLOR-} == 1 ]]; then
-        quiet=2 attention=33 problem=31
-    elif [[ ${QUIRE_PROMPT_COLOR-} == *:* && $QUIRE_PROMPT_COLOR =~ $codes ]]; then
-        quiet=${BASH_REMATCH[1]} attention=${BASH_REMATCH[2]} problem=${BASH_REMATCH[3]}
-    fi
+    # be trusted. Each starts with a digit and holds at most 16 digits and
+    # semicolons, and nothing else reaches the escape sequence.
+    # The codes are kept in this function's own arguments and nowhere else.
+    # A variable would need `local`, which fails when the shell holds a
+    # readonly variable of the same name and would then let that variable's
+    # value through. The digits are listed because a range can match other
+    # characters in some locales.
+    set -- '' '' ''
+    case ${QUIRE_PROMPT_COLOR-} in
+        1) set -- 2 33 31 ;;
+        *:*:*)
+            set -- "${QUIRE_PROMPT_COLOR%%:*}" "${QUIRE_PROMPT_COLOR#*:}"
+            set -- "$1" "${2%%:*}" "${2#*:}"
+            if [[ $1 != [0123456789]* || $2 != [0123456789]* || $3 != [0123456789]* ||
+                  "$1$2$3" == *[!0123456789\;]* || ${#1} -gt 16 || ${#2} -gt 16 || ${#3} -gt 16 ]]; then
+                set -- '' '' ''
+            fi ;;
+    esac
     QUIRE_PROMPT=
     for index in "${!_QUIRE_PROMPT_DIRS[@]}"; do
-        _quire_prompt_read "${_QUIRE_PROMPT_DIRS[index]}/.cache/quire/counts" "${_QUIRE_PROMPT_REAL[index]-}" \
-            "$quiet" "$attention" "$problem"
+        _quire_prompt_read "${_QUIRE_PROMPT_DIRS[index]}/.cache/quire/counts" "${_QUIRE_PROMPT_REAL[index]-}" "$@"
     done
     # A hook that ran before this one may have assigned PS1 afresh. Leave PS1
     # alone when it already places the badges. Single quotes defer expansion
