@@ -44,48 +44,74 @@ installed agent to run it, because starting a real agent can cost money.
 
 ## Ready
 
+### Q45 — Cache directories of journals that are gone are never removed
+
+Found while fixing Q34. The prompt cache of a journal is a directory under
+`~/.cache/quire/` named by the digest of the journal's path. A journal
+that is moved, renamed or deleted leaves its directory behind, and nothing
+lists or removes them. Each is a few small files, so this costs clutter
+and not space.
+
+Decide whether a command should list the directories whose journal no
+longer exists, and leave the deleting to the user. Each row of `counts`
+starts with the path of one badge, which is the journal only when that
+section of `quire.toml` sets no `path`, so the journal itself may need
+recording in the directory first. A directory with no `counts`, such as one
+that only holds an Asana file, has no path to check.
+
+### Q47 — Two spellings of one journal get two caches and two workers
+
+Found in review of Q34. The cache is named by the journal's path as it is
+spelled. On a file system that ignores case, which is the default on
+macOS, `~/Garden` and `~/garden` are one directory, and a
+shell registered under one spelling shows nothing from a refresh run
+under the other. Registering both with `--watch` starts two workers that
+poll the same trackers. A refresh run as `refresh.py .` now takes the
+shell's spelling from `PWD`, which covers the common case.
+
+Bash has no builtin that gives the name on disk, so a fix has to
+canonicalise where a command may run: at registration, and in the worker
+with `F_GETPATH` on macOS. Decide whether that is worth a second naming
+rule, and test on a case-insensitive volume. Until then the guides tell
+users to keep to one spelling.
+
+### Q46 — New journals still ignore `.cache/` for a cache that has moved
+
+Found while fixing Q34. The by-hand recipe in [README.md](README.md) and
+step 1 of the [creation skill](new-quire/SKILL.md) put `.cache/` in a new
+journal's `.gitignore`. Quire no longer writes anything there. The rule is
+harmless and still covers an earlier version's leftovers and other tools.
+
+Decide whether new journals should start without it. If so, change the
+recipe and the skill together.
+
 ## Bugs and security
 
-### Q34 — A committed cache renders invented badges
+### Q43 — A journal whose directory name ends in a newline is refused
 
-Security, low. Left over from Q23. The worker now refuses a symlinked or
-foreign `.cache/quire`, but [prompt.sh](prompt/prompt.sh) still renders any
-valid `counts` file it finds there, so a cloned journal that commits
-`.cache/quire/counts` shows badges nobody computed until the first refresh.
-The worker's check and its writes are also separate system calls.
+Low. [bin/journal-git.sh](bin/journal-git.sh) compares
+`$(git rev-parse --show-toplevel)` with the working directory, and command
+substitution drops every newline at the end of the answer. In a journal at
+`notes<newline>`, `protect` and `dump` then stop with `Initialize Git in
+the journal root first.` The worker's `git_state` in
+[prompt/refresh.py](prompt/refresh.py) strips the answer the same way, so
+a badge that reaches the journal through a symlink shows no Git marks.
+`journal_protection` reads its two paths whole and is not affected.
 
-Keep the cache outside the journal, keyed by the journal path, for example
-under `${XDG_CACHE_HOME:-~/.cache}/quire/`. Change the writer, the reader,
-the stop file path in the guides and the Asana file location together. Test
-that a committed `counts` file is ignored.
+Read each path whole and drop only the one newline Git adds. Test a
+journal whose directory name ends in a newline: `protect` enables the
+checks, `dump` captures, and the badge shows its Git marks.
 
-### Q41 — One invalid section of quire.toml stops every badge refreshing
+### Q44 — A badge left out for its path does not change the exit status
 
-Low. Found while fixing Q38. `load` in [refresh.py](prompt/refresh.py)
-raises on the first invalid entry, so a bad `path`, label or tracker
-setting in one section leaves every row in `counts` to go stale until the
-file is repaired. The launcher and `--diagnose` name only that first entry.
+Low. Found while fixing Q41. A one-time refresh and `--diagnose` in
+[refresh.py](prompt/refresh.py) exit with 3 when a section of `quire.toml`
+is invalid, but with 0 when an entry is left out because the cache file
+cannot encode its path. In both cases a configured badge is missing, and
+a script that checks the status hears of only one. `--diagnose` also
+prints the invalid sections on standard error and the unencodable entries
+on standard output.
 
-Decide whether the valid sections should keep refreshing. If so, collect
-the errors for each section, write rows for the rest, and report every
-invalid entry from the launcher, the log and `--diagnose`. A file that is
-not valid TOML still fails whole. Test that a half-typed edit to one
-section does not start polling a tracker the user is removing, which is
-why the worker pauses today.
-
-### Q42 — A journal whose path holds a newline is reported as unchecked
-
-Low. `journal_protection` in [bin/journal-protection.sh](bin/journal-protection.sh)
-reads the two answers of `git rev-parse --git-path hooks --git-common-dir`
-one line each. With a newline in the journal's real path, the second read
-takes the tail of the first answer, so the two directories never match. In
-a protected journal at `a<newline>b`, every Quire command then warns that
-`core.hooksPath` names a missing directory, [dump](bin/dump) refuses to
-capture, although commits there are checked. The prompt badge shows
-`unchecked` too, but only when `quire.toml` reaches the journal through a
-symlink, because the configuration refuses a path that holds a newline.
-
-Read the two answers apart, for example with two calls or with NUL
-separators where Git offers them, and test a protected journal whose
-directory name holds a newline: no warning, a working `dump` and, with the
-badge configured through a symlink to it, no mark.
+Decide whether an unencodable path should return 3 as well and go to
+standard error. If so, change both commands, the tests that expect 0 in
+[test_prompt.py](prompt/test_prompt.py) and the two guides.

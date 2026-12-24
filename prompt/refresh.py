@@ -45,6 +45,13 @@ GIT_SECONDS = 5
 # The log says a commit check runs again after this many cycles without a
 # failure, so a check that fails every other cycle is not reported each time.
 CHECK_STEADY = 10
+LABEL = "[a-z][a-z0-9]*"
+SETTINGS = ("path", "visibility", "asana", "todoist", "issues", "git")
+# A report of invalid sections names this many and counts the rest.
+INVALID_SHOWN = 20
+# A one-time refresh and --diagnose exit with this when a section is invalid.
+# An uncaught error exits with 1 and argparse with 2.
+INVALID_STATUS = 3
 
 
 @dataclass
@@ -58,27 +65,66 @@ class Quire:
     git: bool = True
 
     def __post_init__(self):
-        if not re.fullmatch("[a-z][a-z0-9]*", self.label):
+        # The caller names the section, so these messages do not.
+        if not re.fullmatch(LABEL, self.label):
             raise ValueError("use lowercase letters and digits for prompt labels")
         if self.visibility not in ("always", "local", "attention", "off"):
-            raise ValueError(f"{self.label}: invalid visibility")
+            raise ValueError("invalid visibility")
         # Bash's read drops a NUL, so the row would match another directory.
         if any(c in str(self.root) for c in "\t\n\r\0"):
-            raise ValueError(f"{self.label}: unsupported path")
+            raise ValueError("unsupported path")
         if not isinstance(self.git, bool):
-            raise ValueError(f"{self.label}: expected git boolean")
+            raise ValueError("expected git boolean")
         if not isinstance(self.asana, bool) or not isinstance(self.todoist, str):
-            raise ValueError(f"{self.label}: expected asana boolean or todoist filter name")
+            raise ValueError("expected asana boolean or todoist filter name")
         if self.todoist.startswith("-"):
-            raise ValueError(f"{self.label}: use a Todoist filter name or id")
-        if self.issues and not re.fullmatch(r"[\w.-]+/[\w.-]+", self.issues):
-            raise ValueError(f"{self.label}: use owner/repo for issues")
+            raise ValueError("use a Todoist filter name or id")
+        # A false or empty value of any type means no tracker, as for asana.
+        if self.issues and not (isinstance(self.issues, str) and re.fullmatch(r"[\w.-]+/[\w.-]+", self.issues)):
+            raise ValueError("use owner/repo for issues")
         if sum(map(bool, (self.asana, self.todoist, self.issues))) > 1:
-            raise ValueError(f"{self.label}: choose one tracker")
+            raise ValueError("choose one tracker")
 
 
 class CacheError(Exception):
     """The cache path is not a directory this user owns."""
+
+
+def cache_dir(root):
+    """Name the cache directory of the journal at root.
+
+    It sits under XDG_CACHE_HOME, or HOME/.cache when that is unset, empty
+    or relative, in a directory named by the SHA-256 of the journal's
+    resolved path. Nothing in a journal can then supply the files the
+    prompt reads, a path of any length or content gives one safe name, and
+    a symlink shares the cache of its target. _quire_prompt_cache in
+    prompt.sh names the same directory. Change the two together.
+    """
+    base = os.environ.get("XDG_CACHE_HOME", "")
+    if not base.startswith("/"):
+        base = os.environ.get("HOME", "")
+        if not base.startswith("/"):
+            raise CacheError("no place for the cache: set HOME or XDG_CACHE_HOME to an absolute path")
+        base += "/.cache"
+    return Path(base, "quire", sha256(os.fsencode(os.path.realpath(root))).hexdigest())
+
+
+def logical(directory):
+    """Make a directory name absolute as Bash's `cd -L` does.
+
+    A relative name is joined to PWD when that still names the working
+    directory, so the path is spelled as the shell that runs this spells
+    it. getcwd() gives the name on disk, which resolves symlinks and, on
+    a file system that ignores case, can differ in case from what the
+    shell hashes for the cache.
+    """
+    here = os.environ.get("PWD", "")
+    try:
+        if not here.startswith("/") or not os.path.samefile(here, "."):
+            here = os.getcwd()
+    except OSError:
+        here = os.getcwd()
+    return Path(os.path.normpath(os.path.join(here, directory)))
 
 
 def open_regular(path):
@@ -120,14 +166,76 @@ def count_lines(path, prefix):
     return count
 
 
+def cut(text):
+    return text if len(text) <= 40 else text[:40] + "..."
+
+
+def quoted(text):
+    # Bounded ASCII, because the text comes from the file and goes to a terminal.
+    return ascii(cut(text))
+
+
 def load(path):
+    """Return the enabled entries and a (label, reason) pair for each invalid section.
+
+    A file that cannot be read as a set of sections raises instead, and the
+    caller then polls nothing. A half-typed line is rarely valid TOML, so
+    an edit in progress pauses the worker. A setting outside every section
+    is what a deleted header leaves behind and belongs to no label. An
+    invalid section is not returned, so nothing is read or asked for it.
+    """
     entries = tomllib.loads(read_small(path).decode())
     for label, settings in entries.items():
-        # Match Bash's logical PWD, including a configured symlink.
-        root = Path(os.path.abspath(path.parent / Path(settings.pop("path", ".")).expanduser()))
-        quire = Quire(label, root, **settings)
+        if not isinstance(settings, dict):
+            raise ValueError(f"{quoted(label)}: expected a section, not a setting outside one")
+    quires, invalid = [], []
+    for label, settings in entries.items():
+        try:
+            unknown = [name for name in settings if name not in SETTINGS]
+            if unknown:
+                raise ValueError(f"unknown setting {quoted(unknown[0])}")
+            if "visibility" not in settings:
+                raise ValueError("missing visibility")
+            if not isinstance(settings.get("path", "."), str):
+                raise ValueError("expected path string")
+            # Match Bash's logical PWD, including a configured symlink.
+            root = Path(os.path.abspath(path.parent / Path(settings.pop("path", ".")).expanduser()))
+            quire = Quire(label, root, **settings)
+        except CONFIG_ERRORS as exc:
+            invalid.append((label, str(exc)))
+            continue
         if quire.visibility != "off":
-            yield quire
+            quires.append(quire)
+    return quires, invalid
+
+
+def invalid_lines(invalid):
+    """Return a line for each invalid section, for a terminal.
+
+    A label of valid form has no length limit and a file can hold many
+    thousands of sections, so both the lines and their number are bounded.
+    """
+    lines = [f"{cut(label) if re.fullmatch(LABEL, label) else quoted(label)}: {reason}"
+             for label, reason in invalid[:INVALID_SHOWN]]
+    if len(invalid) > INVALID_SHOWN:
+        lines.append(f"and {len(invalid) - INVALID_SHOWN} more")
+    return lines
+
+
+def invalid_summary(invalid):
+    """Name the invalid sections for the log, or return an empty string.
+
+    A valid label is written as it is, like those of other entries, up to
+    the bounds of invalid_lines(). Any other label is counted and the
+    reasons are left out, because both can quote the file.
+    """
+    names = [cut(label) for label, _ in invalid if re.fullmatch(LABEL, label)]
+    unnamed = len(invalid) - len(names)
+    if len(names) > INVALID_SHOWN:
+        names[INVALID_SHOWN:] = [f"and {len(names) - INVALID_SHOWN} more"]
+    if unnamed:
+        names += ["and"] * bool(names) + [f"{unnamed} section{'s' * (unnamed > 1)} with an invalid label"]
+    return " ".join(names)
 
 
 def query(*args):
@@ -174,7 +282,7 @@ def asana_checked(text):
 
 def tracker_count(quire):
     if quire.asana:
-        text = read_small(quire.root / ".cache/asana").decode()
+        text = read_small(cache_dir(quire.root) / "asana").decode()
         values = dict(line.split("=", 1) for line in text.splitlines())
         age = time.time() - asana_checked(values["checked"])
         return int(values["overdue"]), not (-60 <= age <= 2 * TRACKER_SECONDS)
@@ -206,8 +314,8 @@ def tracker_key(quire):
 def load_state(path, key):
     """Return the stored (count, time read) for this tracker setting, or None.
 
-    The file sits in the journal, so it is untrusted. Only a whole match of
-    the one-line format, the expected key and a recent time are accepted.
+    Only a whole match of the one-line format, the expected key and a
+    recent time are accepted.
     """
     try:
         match = STATE.fullmatch(read_small(path))
@@ -291,13 +399,19 @@ class Tracker:
 def load_trackers(config, previous=()):
     # Preserve poll deadlines and last-good counts only for unchanged entries.
     # A new or changed entry starts from the count stored in the cache.
+    # Return the invalid sections as well, as load() does.
     by_label = {tracker.quire.label: tracker for tracker in previous}
-    cache = config.parent / ".cache/quire"
+    try:
+        cache = cache_dir(config.parent)
+    except CacheError:
+        # prepare_cache reports this. Until then the counts live in memory.
+        cache = None
     trackers = []
-    for quire in load(config):
+    quires, invalid = load(config)
+    for quire in quires:
         old = by_label.get(quire.label)
         trackers.append(old if old and old.quire == quire else Tracker(quire, cache))
-    return trackers
+    return trackers, invalid
 
 
 def git_state(root):
@@ -474,28 +588,35 @@ def replace_file(path, text):
 
 
 def prepare_cache(root):
-    # A cloned journal can ship .cache or .cache/quire as a symlink, which
-    # would send the lock files and counts to its target.
-    cache = root
-    for name, mode in ((".cache", 0o777), ("quire", 0o700)):
-        cache = cache / name
+    cache = cache_dir(root)
+    # The user chooses the directory that holds the caches, which may be a
+    # symlink to another disk. It only has to be theirs, so a shared
+    # directory such as /tmp is refused.
+    base = cache.parent.parent
+    # Create nothing in a directory that belongs to someone else. A root
+    # shell that keeps the user's HOME would leave them a cache home that
+    # their own worker then refuses.
+    parent = base
+    while not os.path.exists(parent):
+        parent = parent.parent
+    if os.stat(parent).st_uid != os.geteuid():
+        raise CacheError(f"refusing to use {base}: {parent} is not a directory you own")
+    os.makedirs(base, 0o700, exist_ok=True)
+    status = os.stat(base)
+    if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.geteuid():
+        raise CacheError(f"refusing to use {base}: it must be a directory you own")
+    # The two below it are Quire's own. No one else may write to them, so
+    # only this user's processes can put a file where the prompt reads one
+    # or swap a directory between this check and a later write.
+    for path in (cache.parent, cache):
         try:
-            os.mkdir(cache, mode)
+            os.mkdir(path, 0o700)
         except FileExistsError:
             pass
-        status = os.lstat(cache)
-        if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.geteuid():
-            raise CacheError(f"refusing to use {cache}: it must be a directory you own, not a symlink")
-    # Hide the cache from the journal's Git status without editing the
-    # journal's own .gitignore.
-    ignore = cache / ".gitignore"
-    try:
-        current = os.lstat(ignore)
-        hidden = stat.S_ISREG(current.st_mode) and current.st_size == 2 and ignore.read_bytes() == b"*\n"
-    except OSError:
-        hidden = False
-    if not hidden:
-        replace_file(ignore, "*\n")
+        status = os.lstat(path)
+        if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.geteuid() or status.st_mode & 0o022:
+            raise CacheError(f"refusing to use {path}: it must be a directory you own "
+                             "that no one else can write to, not a symlink")
     return cache
 
 
@@ -520,6 +641,8 @@ class Log:
         self.refused = None
         # Labels of the entries last reported as left out of the cache.
         self.skipped = []
+        # The invalid sections last reported, as invalid_summary() names them.
+        self.invalid = ""
 
     def write(self, message):
         # A failure that repeats every cycle is recorded once.
@@ -677,8 +800,10 @@ def worker_lock(path, resume):
     if not resume:
         return open_lock(path)
     fd = int(resume[0])
-    if not os.path.samefile(fd, path):
-        raise ValueError("inherited lock belongs to a different journal")
+    # A worker from before the cache left the journal restarts into this
+    # code holding the lock in the journal's own .cache/quire.
+    if not os.path.lexists(path) or not os.path.samefile(fd, path):
+        raise ValueError("inherited lock belongs to a different cache")
     os.set_inheritable(fd, False)
     return os.fdopen(fd, "a")
 
@@ -746,13 +871,17 @@ def reattach(cache, registration, lock, shells):
 
 def watch(root, registration, lock, resume, original):
     config = root / "quire.toml"
-    cache = root / ".cache/quire"
+    cache = cache_dir(root)
     stop = cache / "stop"
     log = Log(cache)
     if not resume:
         stop.unlink(missing_ok=True)
     idle_since = float(resume[1]) if resume and resume[1] != "None" else None
     trackers = []
+    # Trackers of sections that are invalid for now. A section that comes
+    # back unchanged keeps its poll deadline, so an edit that passes through
+    # an invalid state does not ask its tracker again.
+    parked = []
     shells = []
     while True:
         fcntl.flock(registration, fcntl.LOCK_EX)
@@ -761,6 +890,11 @@ def watch(root, registration, lock, resume, original):
         # Catch Exception only, here and below. KeyboardInterrupt and
         # SystemExit still end the worker.
         try:
+            if cache_dir(root) != cache:
+                # The directory now resolves to another place, which has a
+                # cache and perhaps a worker of its own. Leave that alone.
+                log.write("exit: the journal's resolved path changed")
+                return
             prepare_cache(root)
             if not (holds(registration, cache / "registration") and holds(lock, cache / "lock")):
                 if not reattach(cache, registration, lock, shells):
@@ -788,12 +922,22 @@ def watch(root, registration, lock, resume, original):
             upgrade(SCRIPT, original, root, lock, idle_since, log)
             if usable:
                 try:
-                    trackers = load_trackers(config, trackers)
+                    loaded, invalid = load_trackers(config, trackers + parked)
                 except CONFIG_ERRORS as exc:
                     # An edit may be incomplete. Leave the snapshot to age and
                     # avoid querying trackers the user may be removing.
                     log.error("config", exc)
                 else:
+                    labels = {label for label, _ in invalid}
+                    parked = [tracker for tracker in trackers + parked if tracker.quire.label in labels]
+                    trackers = loaded
+                    # An invalid section gets no row and is not polled. Say
+                    # which ones when that changes, as for the rows below.
+                    summary = invalid_summary(invalid)
+                    if summary != log.invalid:
+                        log.invalid = summary
+                        if summary:
+                            log.write(f"config: left out {summary}: invalid settings, which --diagnose names")
                     # Say which rows are left out when that changes, not on
                     # every cycle. Labels only: the path is journal data.
                     skipped = [tracker.quire.label for tracker in unwritable(trackers)]
@@ -823,10 +967,18 @@ def main():
     parser.add_argument("--shell-pid", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--resume", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    root = Path(os.path.abspath(args.directory.expanduser()))
+    root = logical(args.directory.expanduser())
     config = root / "quire.toml"
     if not config.is_file():
         parser.error(f"cannot find {config}")
+    # Set by a one-time refresh and by --diagnose, which return INVALID_STATUS for them.
+    invalid = []
+
+    def report(sections):
+        print(f"{parser.prog}: invalid sections of {config} show no badge:", file=sys.stderr)
+        for line in invalid_lines(sections):
+            print(f"  {line}", file=sys.stderr)
+        sys.stderr.flush()
     if args.watch and args.resume:
         # Compare against the validated replacement, even if another edit
         # landed while this interpreter was starting.
@@ -839,9 +991,12 @@ def main():
             original = None
     else:
         try:
-            trackers = load_trackers(config)
+            trackers, invalid = load_trackers(config)
         except CONFIG_ERRORS as exc:
             parser.error(f"cannot load {config}: {exc}")
+        # Before the lock probe too. The valid sections are still refreshed.
+        if invalid:
+            report(invalid)
         if args.diagnose:
             # Before the lock probe, so a running watcher does not hide it.
             for tracker in unwritable(trackers):
@@ -853,6 +1008,21 @@ def main():
         cache = prepare_cache(root)
     except (CacheError, OSError) as exc:
         parser.error(f"cannot use the cache: {exc}")
+    if args.diagnose:
+        # Before the lock probe too. The directory's name is a digest, and
+        # it holds the log and the stop file of a watcher that is running.
+        # ASCII when the terminal may not encode the name, as above.
+        def shown(path):
+            return str(path) if str(path).isascii() else ascii(str(path))
+
+        print(f"Cache directory: {shown(cache)}", flush=True)
+        for tracker in trackers:
+            if tracker.quire.asana:
+                print(f"{tracker.quire.label}: the Asana count is read from "
+                      f"{shown(cache_dir(tracker.quire.root) / 'asana')}", flush=True)
+        if os.path.lexists(root / ".cache/quire") or os.path.lexists(root / ".cache/asana"):
+            print("The journal's own .cache/quire or .cache/asana is left from an earlier "
+                  "version. Nothing reads it now and it can be deleted.", flush=True)
     # Serialize registrations with the final idle check. Release the worker
     # lock first on exit so an arriving shell can always elect a successor.
     with ExitStack() as stack:
@@ -861,6 +1031,12 @@ def main():
             lock = stack.enter_context(worker_lock(cache / "lock", args.resume))
         except OSError as exc:
             parser.error(f"cannot open the cache locks: {exc}")
+        except ValueError:
+            # Shells that register from now on start a worker in the new
+            # cache, so this one ends and none is left writing the old one.
+            Log(cache).write("exit: this worker held the lock of another cache directory. "
+                             "Register again with --watch.")
+            return
         if args.detach and args.watch and not args.resume:
             # Errors up to here reach the launching terminal. Opening the
             # locks writes nothing when they exist, so prove that the shell
@@ -873,11 +1049,15 @@ def main():
             # A file that does not load is reported and the worker starts
             # anyway. It registers this shell and waits for a repair, as a
             # worker that was already running does.
+            # Invalid sections are named too, and the rest are refreshed.
             try:
-                load_trackers(config)
+                unusable = load_trackers(config)[1]
             except CONFIG_ERRORS as exc:
                 print(f"{parser.prog}: cannot load {config}: {exc}\n"
                       "The watcher shows no new counts until the file is repaired.", file=sys.stderr)
+            else:
+                if unusable:
+                    report(unusable)
             # Detach before waiting for a lock, which another shell may
             # hold for a while.
             try:
@@ -893,11 +1073,12 @@ def main():
                     marker.touch()
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            parser.exit(0, "Prompt refresh is already running.\n")
+            parser.exit(INVALID_STATUS if invalid else 0, "Prompt refresh is already running.\n")
         if args.diagnose:
             # Check write access even if the lock files already existed.
             with tempfile.TemporaryFile(dir=cache):
-                print("Configuration valid and cache writable. No refresh is running.")
+                print("Cache writable. No refresh is running." if invalid else
+                      "Configuration valid and cache writable. No refresh is running.")
             if shell_marker(cache, os.getpid()) is None:
                 print("This system does not show when a process started, so a watcher "
                       "cannot see its shells and exits after five minutes.")
@@ -905,8 +1086,10 @@ def main():
             watch(root, registration, lock, args.resume, original)
         else:
             refresh(trackers, cache)
-            for report in check_reports(trackers):
-                print(f"{parser.prog}: {report}", file=sys.stderr)
+            for line in check_reports(trackers):
+                print(f"{parser.prog}: {line}", file=sys.stderr)
+        if invalid:
+            parser.exit(INVALID_STATUS)
 
 
 if __name__ == "__main__":
