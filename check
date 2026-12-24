@@ -38,5 +38,7 @@ ruff check --isolated --target-version py314 --no-cache --select E4,E7,E9,F .
 "$python" -B tests/test_repository.py
 "$python" -B tests/test_hooks.py
 "$python" -B tests/test_interactive.py
+# The live check itself is run by hand. This runs it against stand-ins.
+"$python" -B tests/test_live_check.py
 "$python" -B test_quire.py
 "$python" -B prompt/test_prompt.py

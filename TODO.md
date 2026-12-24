@@ -19,16 +19,28 @@ naming the id in the commit message.
 
 ## Blocked
 
-### Q12 — Check live trackers and a real agent end to end
+### Q12 — Run the live check and record its result
 
 The suites use a stub agent and simulated tracker data, so they cannot confirm
-live authentication, tracker permissions or an interactive agent's behaviour.
-Write a short manual checklist, or an opt-in script kept out of `./check`, that
-runs `td`, `gh` and the configured agent against a disposable journal and
-reports what each returned. Record it in the [check gate guide](docs/CHECK-GATE.md).
+live authentication, tracker permissions or a real agent starting.
+[tools/live_check.py](tools/live_check.py) checks those against a disposable
+journal, read-only, and the [check gate guide](docs/CHECK-GATE.md#the-live-check)
+says how to run it and what it leaves out. Nobody has yet run it with an agent
+started.
+
+What remains: run it once with a saved Todoist filter, the Asana file of a
+journal that has one, and `--start-agent` for each agent in use, for example
+
+    ~/.venv/default/bin/python -B tools/live_check.py --todoist 'FILTER' \
+        --asana ~/JOURNAL/.cache/asana --start-agent --agent claude
+
+Then fill in the row and paste the output under
+[Last live result](docs/CHECK-GATE.md#last-live-result). Finished when that
+section holds a run in which no check failed and the agent check was not
+skipped. Open a new entry for anything that fails.
 
 Blocked by: needs a person with authenticated `td` and `gh` sessions and an
-installed agent to run it and confirm the results.
+installed agent to run it, because starting a real agent can cost money.
 
 ## Ready
 

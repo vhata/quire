@@ -143,7 +143,8 @@ superseded run. Local pushes never wait for these checks.
   installation, partial staging, checkout attributes, deletions and failures.
   The gate tests in the same file commit a copy of the toolkit, add a
   worktree under `.claude/worktrees/` and run the real `./check` in both,
-  with the hook, interactive, command and prompt suites emptied in the copy.
+  with the hook, interactive, live check, command and prompt suites emptied in
+  the copy.
   A synthetic token, an unused import and trailing whitespace pass when they
   sit in the worktree directory of the tree being checked. Each one fails
   the gate from inside the worktree, in a directory of the same name deeper
@@ -402,3 +403,145 @@ hand for one added file and has no test.
 Use disposable journals for additional checks. For example, after changing
 watcher startup, try the [registration loop](../README.md#choose-which-badges-to-show)
 with local counts only, then [stop the workers](../prompt/README.md#refresh-and-stop).
+
+## The live check
+
+[`tools/live_check.py`](../tools/live_check.py) runs the real `td`, `gh`
+and agent once against a disposable journal and prints what each
+returned. `./check` never runs it. Run it by hand, from any directory,
+after a change to the tracker reads, the prompt or the agent commands,
+and record the result [below](#last-live-result).
+
+    ~/.venv/default/bin/python -B tools/live_check.py \
+        --todoist 'A saved filter' --issues owner/repo \
+        --asana ~/garden/.cache/asana --start-agent --agent claude
+
+Every option can be left out.
+
+| Option | What it selects | Without it |
+| --- | --- | --- |
+| `--todoist FILTER` | A saved Todoist filter, as in `quire.toml`. | Lists the inbox with `td inbox --all --json`, which proves the session and the parsing. The badge check is skipped, because the worker's read needs a filter name. |
+| `--issues OWNER/REPO` | A GitHub repository, as in `quire.toml`. | Searches the public `cli/cli` for open issues assigned to you, which is usually none. |
+| `--asana FILE` | The file another program keeps for a journal, usually `.cache/asana`. | Both Asana checks are skipped. Quire sends nothing to Asana. |
+| `--start-agent` | Starts the agent. A real agent can cost money. | The agent is looked up on `PATH` and not started. |
+| `--agent PROGRAM` | The agent to start. | `$QUIRE_AGENT`, or `codex`. |
+| `--action triage` or `morning` | The command the agent is started through. | `triage`. |
+| `--agent-seconds N` | How long to wait for the agent's first output. | 30. |
+
+### What it runs
+
+The check is read-only against the trackers. It takes each command from
+[the worker](../prompt/refresh.py) at run time and refuses to run one
+that is not `td filter view NAME --all --json` or
+`gh api -X GET search/issues -f q=... -f per_page=1`. Each tool is also
+asked for its version. No task, issue or comment is created, changed or
+closed.
+
+- `todoist read` and `github read` run the worker's command with the
+  worker's time limit of 15 seconds and count the answer with the
+  worker's own code.
+- `asana file` copies the file you name into the disposable journal and
+  reads it as the worker does. The original is only read.
+- The three `badge` checks write a `quire.toml` with one entry for each
+  read that passed, run the worker once, load `shell.sh` in a new Bash,
+  register the journal with `--prompt` and compare each badge in
+  `QUIRE_PROMPT` with the count from the read. A count of zero shows no
+  tracker badge, so name a filter or repository with something in it to
+  see a count rendered.
+- `agent start` runs `bin/quire JOURNAL triage` on a pseudo-terminal from
+  another directory. `QUIRE_AGENT` names a small script the check writes,
+  which records its arguments and directory, prints a line to mark where
+  the agent's output begins and then replaces itself with the agent, given
+  the same arguments. The check waits for the agent's
+  first output, lets it run two more seconds, sends `SIGTERM` to its
+  process group and waits up to ten seconds for it to exit. It passes
+  when the agent got the one argument, started in the journal, wrote to
+  the terminal and exited. The journal's `AGENTS.md` and `CLAUDE.md` tell
+  the agent to answer `ready` and do nothing else.
+
+It prints statuses, counts, exit codes, versions, sizes and timings. It
+never prints a title, the filter or repository you named, or any other
+output of the tools. An answer that does not parse is described by its
+length, its line count and the kind of JSON value it holds. The output is
+meant to be pasted into this guide as it is.
+
+Everything is written under one new directory in `TMPDIR`, which the last
+line names and which the check leaves in place: the journal, a home
+directory for Git and the prompt, and the tools' cache and state
+directories. `td` and `gh` keep your own `HOME`. On macOS both keep
+their token in the Keychain, which is found through `HOME`: with another
+`HOME`, `td` 8.0.2 reported that no default keychain could be found and
+`gh` 2.108.0 got HTTP 422 for the search. They get
+`XDG_CACHE_HOME` and `XDG_STATE_HOME` inside the new directory, where
+those two versions each left one file under the state directory. The agent runs in your own
+environment unchanged and keeps its session records wherever it usually
+does.
+
+### Reading the result
+
+Each check ends as `passed`, `failed` with a reason, or `skipped` with
+what to do about it. A tool that is not on `PATH` or not signed in is
+skipped, and the other checks still run. The exit status is 0 when
+nothing failed and 1 otherwise, so a run with skips can exit 0. The
+summary then says `Not a full pass` and lists what was skipped. A full
+pass ends like this, with all seven checks passed:
+
+    Result: 7 passed, 0 failed, 0 skipped.
+    A full pass: every check ran and passed.
+
+A full pass needs `--todoist`, `--asana` and `--start-agent`.
+
+### What it does not cover
+
+- Anything after the agent starts. It is ended two seconds after its
+  first output, which can be before it has sent a request and, in a
+  folder it has not seen, while it is still asking whether to trust the
+  folder. Whether it reads `JOURNAL.md`, proposes homes for inbox items,
+  waits for agreement or commits is not checked.
+- The agent started directly by `bin/quire`. The recording script sits
+  between the two, so the agent is found on `PATH` by `sh` and not by
+  Bash, with the same arguments, directory and environment.
+- A watcher. The worker runs once, in the foreground, so the ten-minute
+  polling, the stored count after a restart and a tracker that fails
+  after it has answered are left to the suites.
+- The program that writes the Asana file, and any request to Asana.
+- Write access to a tracker, which Quire never uses.
+- Linux. The check has been run on macOS only, where the tools keep
+  their tokens in the Keychain.
+- Other versions of the tools. A signed-out session is recognised by the
+  messages of `td` 8.0.2 and `gh` 2.108.0. Another wording is reported as
+  `failed` with the exit status.
+
+### Tests of the check
+
+The [live check tests](../tests/test_live_check.py) run in the gate.
+They run the script with stand-ins for `td`, `gh` and the agent as the
+only tools on `PATH` besides Bash, Git and `dirname`, and with an empty
+home directory. Titles planted in the stand-ins' answers and error
+messages, the filter and repository names and the home directory must
+never appear in the output. The home directory, the test directory and
+the toolkit's `tools/` and `prompt/` must hold nothing new after a run,
+and `TMPDIR` exactly one directory. The stand-ins' logs must hold only
+the version request and the worker's read, twice. Missing and signed-out
+tools must be skipped with the command to run, and answers that are not
+JSON, are incomplete or lack a task id must fail with a description of
+their shape. A refused request, a slow tool, a prompt that disagrees
+with the read and an unreadable Asana file must fail. The agent must not
+be started without the flag. With it, a stand-in that waits must receive
+the action in the journal and be gone afterwards, one that exits with
+status 3 must fail, one that writes nothing must fail although Quire's
+own warning reached the terminal before it, and one that exits with
+status 0 must pass. No test covers an agent that ignores `SIGTERM`.
+
+### Last live result
+
+Fill in one row for each run and paste the output of the latest run
+below the table. Leave the filter, repository and file names out.
+
+| Date | Toolkit commit | System | Options used | Passed | Failed | Skipped | Run by |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  |  |  |  |  |  |  |
+
+Output of the latest run:
+
+    (not yet run)

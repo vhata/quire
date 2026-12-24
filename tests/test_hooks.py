@@ -140,8 +140,8 @@ class GateTests(unittest.TestCase):
         shutil.copytree(TOOLKIT, cls.outer, ignore=skipped, symlinks=True)
         # The gate under test is everything before these suites. Running them
         # here would repeat the whole gate, and this file would call itself.
-        for suite in ("tests/test_hooks.py", "tests/test_interactive.py", "test_quire.py",
-                      "prompt/test_prompt.py"):
+        for suite in ("tests/test_hooks.py", "tests/test_interactive.py", "tests/test_live_check.py",
+                      "test_quire.py", "prompt/test_prompt.py"):
             if not (cls.outer / suite).is_file():
                 raise AssertionError(f"{suite} is missing from the copy")
             (cls.outer / suite).write_bytes(b"")
