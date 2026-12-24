@@ -15,7 +15,7 @@ A journal holds the user's notes, local instructions and optional prompt configu
 
 ## Create the journal
 
-1. Check that Git and Gitleaks are on `PATH`. Initialize a separate Git repository for a new journal. Never commit into a parent checkout. Ignore `.cache/` and any private inputs or generated files. Record only credential references and rotation tasks. Never ask for or repeat secret values.
+1. Check that Git, Gitleaks and Perl are on `PATH`. Initialize a separate Git repository for a new journal. Never commit into a parent checkout. Ignore `.cache/` and any private inputs or generated files. Record only credential references and rotation tasks. Never ask for or repeat secret values.
 2. Read [the journal conventions](../JOURNAL.md). Copy `assets/NOW.md` and `assets/inbox.md` into the journal root. Fill Focus and Up next from the user's priorities.
 3. Create `projects/<slug>/README.md`, `TODO.md` and `notes.md` per project. Track empty `projects/` and `archive/` directories with `.gitkeep`.
 4. Use `assets/instructions.md` for `CLAUDE.md` with Claude Code or `AGENTS.md` with Codex. Keep the reference to the shared conventions and add the user's domain-specific instructions. For both agents, keep shared instructions in `AGENTS.md` and import them with an `@AGENTS.md` line in `CLAUDE.md`.

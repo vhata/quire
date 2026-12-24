@@ -155,6 +155,41 @@ starts with a block of newlines longer than Gitleaks' first read of 100 kB.
 Gitleaks discards the whole input when that read looks like an executable,
 a document or an archive, and stops looking once it has seen a newline.
 
+Gitleaks scans its input in pieces and reports no match that crosses the
+end of one. A piece ends where a read from the pipe happens to end, runs on
+to the next blank line, and is cut after 25,000 more bytes when there is
+none. Read sizes vary from run to run, so the cuts do too. No single
+arrangement of the input keeps every match whole, so `scan` starts two
+Gitleaks runs at once from a small Perl program, feeds both as it reads,
+and blocks when either reports.
+
+- The first run gets the input unchanged. A stretch of up to 25,000 bytes
+  between blank lines stays in one piece, however long the match in it. In
+  a longer stretch a cut can fall inside a match, and a match that contains
+  a blank line can be split there.
+- The second run gets the input in parts that end every piece. A form feed
+  goes into every blank line of the content, and the content is sent in
+  parts of at most 24,000 bytes, each followed by a blank line. Those are
+  then the only blank lines in the stream. Each part repeats at least the
+  last 8,000 bytes of the part before it, so a match of up to 8,000 bytes
+  is whole in at least one part wherever the boundaries fall. A part ends
+  at a line break when one falls in its last 8,000 bytes, and starts at
+  the beginning of a line when one begins in the 4,000 bytes before the
+  shared 8,000. Longer lines are broken mid-line. The bundled rules read a
+  form feed as white space, but a rule that allows only a few white space
+  characters between a label and its value can stop matching. The first
+  run still applies such a rule to the unchanged input.
+
+Whatever a single run over the unchanged input reports is therefore still
+reported, and the second run adds the matches that a cut would have split.
+The program works on bytes, so NUL bytes and invalid UTF-8 reach both runs
+unchanged. The runs share the processor time of two scans but finish
+together, and the second reads about one and a half times the content for
+text with short lines. `QUIRE_SCAN_PASS` is `whole` or `parts` in each
+run's environment so that tests can tell them apart. A missing or failing
+`perl`, a run that fails and a run that stops reading before the end of
+its input each count as a scanner failure.
+
 The staged check reads the index and never a rendered diff.
 `git diff-index --cached` lists the entries the commit adds or changes
 against `HEAD`, or against the empty tree for a first commit, and
@@ -437,9 +472,16 @@ tracker request is waiting on the network.
   inbox replacement and the commit leaves the edit and a `.inbox.*.previous`
   file behind. Commit the inbox or run `git checkout -- inbox.md`, then
   delete the leftover file.
-- Gitleaks reads long input in pieces and prefers to end a piece at a blank
-  line. In a run of more than 25 kB with no blank line it can cut through
-  a secret and miss it. [TODO.md](../TODO.md) tracks this as Q33.
+- A match longer than 8,000 bytes is only sure to be found when it sits
+  in a stretch of at most 25,000 bytes between blank lines. Inside a longer
+  stretch, or when it contains a blank line itself, it can fall across two
+  pieces in both scanner runs and go unreported. A
+  very large armored key block pasted into a long export is the likely
+  case. A line longer than 4,000 bytes can be broken mid-line where a part
+  starts or ends, and the cut end can read as a shorter credential and
+  block a commit that the whole line would not. The part sizes rely on how
+  Gitleaks 8.30.1 reads a pipe. Measure again before changing the supported
+  version.
 - A shell running as another user, such as a root shell that keeps your
   `HOME`, cannot register with your worker. The worker it launches refuses
   a cache it does not own and says so. On macOS your worker could not read
