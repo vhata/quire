@@ -132,8 +132,8 @@ superseded run. Local pushes never wait for these checks.
   and symlink targets, and cover a first commit, deletions, renames, files
   with an older match, several hundred staged files, neighbouring files and
   a staged object that cannot be read.
-  Registration tests cover taken and unsafe names, a `--watch` with
-  `setsid` missing from `PATH` and `cd` and `pwd` wrapped by functions or
+  Registration tests cover taken and unsafe names, a `--watch` with no
+  interpreter under `HOME` and `cd` and `pwd` wrapped by functions or
   aliases. Where `/bin/bash` is older than 5.1, as on macOS, one test
   sources both shell helpers with it and expects a refusal that defines
   nothing. It skips elsewhere. Another runs each file's version check
@@ -151,17 +151,52 @@ superseded run. Local pushes never wait for these checks.
   Two Bash shells register the same journals with `--watch`. Detached
   workers refresh local counts every second during the test. It checks
   badge order, duplicate launches, shell exit and independent stop and
-  restart. Linux checks real shell identities through `/proc` and launches
-  with `setsid -f`. On other systems the test detaches workers with
-  Python's `os.setsid()` and skips the Linux process identity test.
+  restart. Each worker must lead its own session with `/dev/null` on its
+  standard streams, and the launcher runs with a `setsid` that fails.
+  A second test keeps two shells open on a worker with a short idle
+  limit. The worker must outlast the first shell and exit after the
+  second. The identity tests use real processes on Linux and macOS: a
+  marker with another start time, a PID too large to exist, a zombie, a
+  reader with another locale and time zone, and three processes started
+  within a fraction of a second. Through the real launcher, a symlinked
+  cache and a read-only cache that already holds its lock files must
+  each print the reason, return 1 from `quire_prompt_enable` and 3 from
+  `quire_add`, and start nothing. The read-only case is left out when the
+  suite runs as root. A `quire.toml` that does not load must be named in
+  the terminal while the worker starts and refreshes after a repair. A
+  launch must return while another process holds both cache locks.
   Diagnostics distinguish malformed configuration from an active watcher
   and a free cache. Disposable Git journals exercise commit ages, dirty
   marks, attention mode, capture resets and the per-badge opt-out. Tests
   cover seven-field caches, invalid Git fields that drop only the marks,
   and commit times outside the range the worker writes.
+  A `local` badge is refreshed, registered and entered through a symlink
+  and through its target in all eight combinations, and through a second
+  symlink that must not match. Further tests cover a configured
+  subdirectory under the registered name, a directory beside the
+  registered one that shares the start of its name, registered directories
+  named with `*`, `?` and `[`, and three journals registered together with
+  two behind symlinks. The worker must leave out a resolved path with a
+  tab, one the cache file cannot encode, one that would reach the line
+  limit counted in bytes, and one for a
+  configured path with a NUL, whose row must not stop the others. Reader
+  tests cover rows with a malformed tenth field or fields after it, paths
+  that look like patterns or commands, and the line limit from nine fields
+  up.
   The suite simulates idle expiry, configuration edits and recovery.
   A disposable worker replaces its own process to test source upgrades,
-  lock continuity and a stop request during startup.
+  lock continuity and a stop request during startup. Copies of `refresh.py`
+  cut at every line, and inside its last line, must not be run, nor a file
+  whose last line only ends with the closing marker. A refused copy is
+  logged once per distinct file. A detached
+  worker given a copy that stops before the call of `main()` keeps
+  refreshing and later restarts into the complete file.
+  Stored tracker counts are checked across a restart, at both ends of the
+  age limit, for when they are written and first read, after a changed filter, tracker type or Asana path, and against
+  malformed, oversized and non-regular state files. Asana times are read as
+  Unix seconds, with a UTC offset and in local time at both occurrences of
+  01:30 on 2026-11-01 in `America/New_York`. That test skips when the host
+  has no data for the zone.
   A watcher meets a failing row and a failed cache write, then recovers,
   and the log is checked for the exception type without its message.
   Removing the cache is tested in one process, where the watcher recreates
@@ -181,7 +216,9 @@ The interactive test reads a startup file written for it, with `TERM=dumb`
 and `--prompt`. It does not read your own startup files or anything they
 load, such as a prompt theme, and it does not start a watcher. A Bash
 built to read a system-wide file such as `/etc/bash.bashrc` reads it before
-the test's file. On Linux no test
+the test's file. Each system runs only its own way of reading a process
+start time, so the pull request run on Linux never reaches the macOS code
+and a local run on macOS never reaches `/proc`. On Linux no test
 runs the shell helpers under a real Bash older than 5.1. The secret tests
 use one token format and the installed Gitleaks. They do not show that a
 token is found at every position in a long file without blank lines.
