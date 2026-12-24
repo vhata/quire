@@ -160,7 +160,7 @@ under `${XDG_CACHE_HOME:-~/.cache}/quire/`. Change the writer, the reader,
 the stop file path in the guides and the Asana file location together. Test
 that a committed `counts` file is ignored.
 
-### Q? — A configured path with a NUL is written to the cache
+### Q38 — A configured path with a NUL is written to the cache
 
 Low. `Quire.__post_init__` in [refresh.py](prompt/refresh.py) rejects a tab,
 newline or carriage return in `path` and accepts a NUL. The worker writes
