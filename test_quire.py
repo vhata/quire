@@ -3,6 +3,7 @@
 from pathlib import Path
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -397,6 +398,63 @@ class QuireTests(unittest.TestCase):
             printf '%s' "$QUIRE_PROMPT"
         """)
         self.assertEqual(output, "\n=== one ===\n- [ ] Visit garden\n1. [one] Visit garden\n[gdn 1 !] ")
+
+    def tool_variants(self, name, gnu_name):
+        """Yield PATH values using the default tool, then the GNU one where it differs."""
+        yield "default " + name, self.env["PATH"]
+        version = subprocess.run([name, "--version"], env=self.env, text=True, capture_output=True,
+                                 stdin=subprocess.DEVNULL)
+        gnu = shutil.which(gnu_name, path=self.env["PATH"])
+        if "GNU" in version.stdout or not gnu:
+            return
+        shim = self.base / ("shim " + gnu_name)
+        shim.mkdir()
+        (shim / name).symlink_to(gnu)
+        yield gnu_name, f"{shim}{os.pathsep}{self.env['PATH']}"
+
+    def listing(self, command, path, *args):
+        return subprocess.run([TOOLKIT / "bin" / command, *args], cwd=self.first, text=True,
+                              env=dict(self.env, PATH=path), capture_output=True, check=True,
+                              stdin=subprocess.DEVNULL).stdout
+
+    def test_project_names_are_never_read_as_options(self):
+        projects = self.first / "projects"
+        crafted = "-e1e touch PWNED #"
+        for name, text in [("-old", "# Old\n- [ ] Old task\n"), (crafted, "- [ ] Crafted task\n"),
+                           ("a=b", "- [ ] Assigned task\n"), ("back\\tslash", "- [ ] Escaped task\n")]:
+            (projects / name).mkdir()
+            (projects / name / "TODO.md").write_text(text)
+        # GNU sed would read the crafted name as a script that edits this file.
+        (projects / "1{" / "^# ").mkdir(parents=True)
+        (projects / "1{" / "^# " / "d;}").write_text("decoy\n")
+        saw_gnu_sed = False
+        for label, path in self.tool_variants("sed", "gsed"):
+            with self.subTest(sed=label):
+                saw_gnu_sed = saw_gnu_sed or "GNU" in subprocess.run(
+                    ["sed", "--version"], env=dict(self.env, PATH=path), text=True,
+                    capture_output=True, stdin=subprocess.DEVNULL).stdout
+                output = self.listing("todo", path)
+                self.assertIn("\n=== -old ===\n- [ ] Old task\n", output)
+                self.assertIn(f"\n=== {crafted} ===\n- [ ] Crafted task\n", output)
+                self.assertIn("\n=== one ===\n- [ ] Visit garden\n", output)
+                self.assertNotIn("decoy", output)
+                self.assertEqual(list(self.first.rglob("PWNED")), [])
+                self.assertEqual(self.listing("todo", path, "-old"),
+                                 "\n=== -old ===\n- [ ] Old task\n")
+                self.assertEqual(self.listing("todo", path, "-e"),
+                                 f"\n=== {crafted} ===\n- [ ] Crafted task\n")
+        for label, path in self.tool_variants("awk", "gawk"):
+            with self.subTest(awk=label):
+                picked = [line.split(". ", 1)[1] for line in self.listing("pick", path, "9").splitlines()]
+                self.assertEqual(sorted(picked), [
+                    "[-e1e touch PWNED #] Crafted task", "[-old] Old task", "[a=b] Assigned task",
+                    "[back\\tslash] Escaped task", "[one] Visit garden"])
+                self.assertEqual(self.listing("pick", path, "9", "-old"), "1. [-old] Old task\n")
+                self.assertEqual(self.listing("pick", path, "-old"), "1. [-old] Old task\n")
+                self.assertEqual(self.listing("pick", path, "1", "a=b"), "1. [a=b] Assigned task\n")
+                self.assertEqual(list(self.first.rglob("PWNED")), [])
+        if not saw_gnu_sed:
+            self.skipTest("no GNU sed to exercise option parsing")
 
     def test_separate_prompt_caches(self):
         for root in self.first, self.second:

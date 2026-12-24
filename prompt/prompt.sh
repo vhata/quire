@@ -11,22 +11,30 @@ fi
 _QUIRE_PROMPT_DIR=$(CDPATH='' builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && builtin pwd -P) || return 1
 
 _quire_prompt_read() {
-    local root mode label tasks inbox badge expires committed dirty parts stale marks days
+    local root mode label tasks inbox badge expires committed dirty parts stale marks days rows=0
     [[ -f $1 && -r $1 ]] || return 0
 
     # Only Bash builtins here. Treat cache contents as data, never shell code.
-    while IFS=$'\t' read -r root mode label tasks inbox badge expires committed dirty; do
+    # Bound the work per prompt: at most 64 lines of fewer than 8184 characters
+    # from each file. A final line without a newline is never rendered.
+    while (( rows++ < 64 )) &&
+            IFS=$'\t' read -r -n 8192 root mode label tasks inbox badge expires committed dirty; do
+        # A read that hit the limit stopped inside a line, so what follows is
+        # not the start of a row. The eight separators are not in the fields.
+        if (( ${#root} + ${#mode} + ${#label} + ${#tasks} + ${#inbox} + ${#badge} +
+              ${#expires} + ${#committed} + ${#dirty} >= 8184 )); then
+            break
+        fi
         [[ $label =~ ^[a-z][a-z0-9]*$ && $tasks =~ ^([0-9]+|[?])$ &&
            $inbox =~ ^([0-9]+|[?])$ && $badge =~ ^(-|[ati]([?]|[0-9]+[~]?))$ &&
            $expires =~ ^[0-9]{1,12}$ ]] || continue
+        # Git marks need both fields. Anything else, including the `-` and `0`
+        # of disabled marks and the absent fields of old caches, shows none.
         marks=
         if [[ $committed =~ ^[0-9]{1,12}$ && $dirty =~ ^[01]$ ]]; then
             days=$(( (EPOCHSECONDS - 10#$committed) / 86400 ))
             if (( days > 0 )); then marks="${days}d"; fi
             if [[ $dirty == 1 ]]; then marks+='!'; fi
-        elif [[ $committed || $dirty ]]; then
-            # Accept disabled Git marks and old rows with both fields absent.
-            [[ $committed == - && $dirty == 0 ]] || continue
         fi
         stale=
         if (( EPOCHSECONDS > 10#$expires )); then stale=' ~'; fi
@@ -51,6 +59,13 @@ quire_prompt_update() {
     for dir in "${_QUIRE_PROMPT_DIRS[@]}"; do
         _quire_prompt_read "$dir/.cache/quire/counts"
     done
+    # A hook that ran before this one may have assigned PS1 afresh. Leave PS1
+    # alone when it already places the badges. Single quotes defer expansion
+    # until Bash draws the prompt.
+    # shellcheck disable=SC2016
+    if [[ ${PS1-} != *'${QUIRE_PROMPT}'* && ${PS1-} != *'$QUIRE_PROMPT'* ]]; then
+        PS1='${QUIRE_PROMPT}'"${PS1-}"
+    fi
 }
 
 quire_prompt_enable() {
@@ -87,8 +102,6 @@ quire_prompt_enable() {
         if [[ $hook == quire_prompt_update ]]; then hooked=1; fi
     done
     if [[ ! $hooked ]]; then PROMPT_COMMAND+=(quire_prompt_update); fi
-    # Defer expansion until Bash draws the prompt.
-    # shellcheck disable=SC2016
-    if [[ ${PS1-} != *'${QUIRE_PROMPT}'* ]]; then PS1='${QUIRE_PROMPT}'"${PS1-}"; fi
+    # The hook also puts the badges into PS1 and keeps them there.
     quire_prompt_update
 }
