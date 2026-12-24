@@ -6,12 +6,6 @@ hooks=$(CDPATH='' cd -- "$(dirname -- "$0")/../journal-hooks" && pwd -P)
 # Blank lines keep neighbouring names and files from reading as one credential.
 gap=$'\n\n\n\n\n\n\n\n'
 
-# Gitleaks drops the whole input when its first read of up to 100 kB looks
-# like an executable, document or archive. Fill that read with newlines.
-lead() {
-    printf '%*s' 131072 '' | tr ' ' '\n'
-}
-
 # Print the path and full content of every entry the proposed commit adds or
 # changes. Raw index records and object reads bypass diff settings, attributes
 # and filters. A hook's GIT_INDEX_FILE selects the index of a partial commit.
@@ -54,51 +48,83 @@ input() {
     if [[ $source == 'staged changes' ]]; then staged; else cat; fi
 }
 
+# Run Gitleaks twice at once over the same input and block if either run
+# reports. Both runs start with a block of newlines, because Gitleaks drops
+# the whole input when its first read of up to 100 kB looks like an
+# executable, document or archive.
+#
 # Gitleaks scans its input in pieces. A piece ends where a read happens to
 # end, runs on to the next blank line and is cut after 25,000 more bytes
-# without one. A match that crosses the end of a piece is not reported. So
-# end every piece here. Hide the blank lines in the content behind a form
-# feed, which a rule still reads as white space, and send the content in
-# parts of at most 24,000 bytes, each followed by a blank line. Each part
-# repeats at least the last 8,000 bytes of the one before, so a match up to
-# that length is whole in one of them. Parts start and end at a line break
-# where the lines are short enough.
-parts() {
-    perl -e '
-        use strict;
-        binmode STDIN;
-        binmode STDOUT;
-        my ($most, $keep, $text) = (24000, 8000, "");
-        while (1) {
-            my $got = read STDIN, $text, 1 << 16, length $text;
-            defined $got or die;
-            $text =~ s/\n(?=[ \t\r]*\n)/\n\f/g;
-            while (length $text > $most) {
-                my $end = 1 + rindex $text, "\n", $most - 1;
-                $end = $most if $end <= 2 * $keep;
-                my $next = 1 + rindex $text, "\n", $end - $keep - 1;
-                $next = $end - $keep if $next <= $end - $keep - $keep / 2;
-                print substr($text, 0, $end), "\n\n" or die;
-                substr($text, 0, $next) = "";
-            }
-            last unless $got;
+# without one. A match that crosses the end of a piece is not reported.
+#
+# The first run gets the input unchanged. A long match between blank lines
+# stays in one piece there, but a cut can fall anywhere in a long run of text
+# and at any blank line.
+#
+# The second run gets the input in parts that end every piece. A form feed
+# hides each blank line, and a blank line follows each part of at most 24,000
+# bytes. Each part repeats at least the last 8,000 bytes of the one before,
+# so a match up to that length is whole in one of them. Parts start and end
+# at a line break where the lines are short enough. The form feeds can stop
+# a rule that counts white space, which the first run still applies.
+#
+# QUIRE_SCAN_PASS tells the two runs apart for the tests. Exit 42 for a
+# finding and 2 when either run failed or stopped reading early.
+# shellcheck disable=SC2016
+both='
+    use strict;
+    $SIG{PIPE} = "IGNORE";
+    binmode STDIN;
+    my ($most, $keep, $text, %run, %cut) = (24000, 8000, "");
+    my $send = sub {
+        my $pass = shift;
+        return if $cut{$pass};
+        print { $run{$pass} } @_ or $cut{$pass} = 1;
+    };
+    for my $pass ("whole", "parts") {
+        $ENV{QUIRE_SCAN_PASS} = $pass;
+        open $run{$pass}, "|-", @ARGV or exit 2;
+        binmode $run{$pass};
+        $send->($pass, "\n" x 131072);
+    }
+    while (1) {
+        my $got = read STDIN, my $block, 1 << 16;
+        defined $got or exit 2;
+        $send->("whole", $block);
+        $text .= $block;
+        $text =~ s/\n(?=[ \t\r]*\n)/\n\f/g;
+        while (length $text > $most) {
+            my $end = 1 + rindex $text, "\n", $most - 1;
+            $end = $most if $end <= 2 * $keep;
+            my $next = 1 + rindex $text, "\n", $end - $keep - 1;
+            $next = $end - $keep if $next <= $end - $keep - $keep / 2;
+            $send->("parts", substr($text, 0, $end), "\n\n");
+            substr($text, 0, $next) = "";
         }
-        print $text, "\n\n" or die;
-    '
-}
+        last unless $got;
+    }
+    $send->("parts", $text, "\n\n");
+    my ($found, $failed) = (0, 0);
+    for my $pass ("whole", "parts") {
+        close $run{$pass};
+        if ($? >> 8 == 42 && !($? & 127)) { $found = 1 }
+        elsif ($? || $cut{$pass}) { $failed = 1 }
+    }
+    exit($failed ? 2 : $found ? 42 : 0);
+'
 
 # Gitleaks also reads .gitleaksignore from its working directory. Run it in
 # the toolkit so the journal cannot supply one. A failed stage of the pipeline
 # counts as a scanner failure.
-if { { lead; input | parts; } | (
+if { input | (
         CDPATH='' cd -- "$hooks"
-        exec gitleaks stdin --redact --exit-code 42 --ignore-gitleaks-allow \
+        exec perl -e "$both" gitleaks stdin --redact --exit-code 42 --ignore-gitleaks-allow \
             --config "$hooks/gitleaks.toml" --gitleaks-ignore-path "$hooks/.gitleaksignore"
     ); } >/dev/null 2>&1; then
     exit 0
 elif (( $? == 42 )); then
     echo "Blocked $source. Replace the possible secret with a reference and retry." >&2
 else
-    echo "Cannot check $source. Check that Gitleaks 8.30.1 is available and working." >&2
+    echo "Cannot check $source. Check that Perl and Gitleaks 8.30.1 are available and working." >&2
 fi
 exit 1

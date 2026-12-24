@@ -3,6 +3,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -432,20 +433,101 @@ class QuireTests(unittest.TestCase):
         self.assertEqual(self.command(root, "git", "status", "--porcelain", "--", "projects"), "")
 
     def reported(self):
-        """Put a scanner on PATH that also writes its findings, unredacted, to a file."""
+        """Put a scanner on PATH that also writes each run's findings, unredacted, to a file."""
         real = shutil.which("gitleaks", path=self.env["PATH"])
-        report = self.base / "findings.json"
+        report = self.base / "findings"
         scanner = self.base / "gitleaks"
         scanner.write_text(f"""#!/bin/sh
 for arg do
     shift
     [ "$arg" = --redact ] || set -- "$@" "$arg"
 done
-exec '{real}' "$@" --report-format json --report-path '{report}'
+exec '{real}' "$@" --report-format json --report-path '{report}'."$QUIRE_SCAN_PASS"
 """)
         scanner.chmod(0o700)
         self.env["PATH"] = f"{self.base}:{self.env['PATH']}"
-        return lambda: {finding["Secret"] for finding in json.loads(report.read_text())}
+
+
+        def found(*runs):
+            return {finding["Secret"] for run in runs or ("whole", "parts")
+                    for finding in json.loads(Path(f"{report}.{run}").read_text())}
+        return found
+
+    def scan_bytes(self, source, content):
+        return subprocess.run([TOOLKIT / "bin/scan", source], cwd=self.base, env=self.env,
+                              input=content, capture_output=True)
+
+    def test_scan_passes_the_input_whole_and_in_overlapping_parts(self):
+        scanner = self.base / "gitleaks"
+        scanner.write_text(f"#!/bin/sh\nexec cat > '{self.base}'/stream.\"$QUIRE_SCAN_PASS\"\n")
+        scanner.chmod(0o700)
+        self.env["PATH"] = f"{self.base}:{self.env['PATH']}"
+        lead = b"\n" * 131072
+        blank = re.compile(rb"\n[ \t\r]*\n")
+        # Every byte value in short lines, notes in paragraphs, and one long line.
+        noise = secrets.token_bytes(300000)
+        notes = "".join(f"- [ ] Task {secrets.token_hex(8)} in a note\n" + "\n" * (number % 7 == 0)
+                        for number in range(6000)).encode()
+        line = secrets.token_bytes(200000).replace(b"\n", b" ") + b"\n"
+        for name, content in ("noise", noise), ("notes", notes), ("line", line), ("short", b"a thought\n"):
+            with self.subTest(content=name):
+                self.assertEqual(self.scan_bytes("message", content).returncode, 0)
+                # The first run reads what a single run would have read.
+                self.assertEqual((self.base / "stream.whole").read_bytes(), lead + content)
+                stream = (self.base / "stream.parts").read_bytes()
+                self.assertTrue(stream.startswith(lead) and stream.endswith(b"\n\n"))
+                # Gitleaks cuts a piece that goes 25,000 bytes without a blank line.
+                ends = [match.end() for match in blank.finditer(stream, len(lead) - 2)]
+                self.assertLessEqual(max(b - a for a, b in zip(ends, ends[1:])), 25000)
+                hidden = re.sub(rb"\n(?=[ \t\r]*\n)", b"\n\f", content)
+                parts, at = [], len(lead)
+                while at < len(stream):
+                    end = stream.index(b"\n\n", at)
+                    end += stream[end:end + 3] == b"\n\n\n"
+                    parts.append(stream[at:end])
+                    at = end + 2
+                # Each part repeats the last 8,000 bytes before it, and they cover the input.
+                self.assertTrue(hidden.startswith(parts[0]))
+                start, end = 0, len(parts[0])
+                for part in parts[1:]:
+                    self.assertIsNone(blank.search(part))
+                    start = hidden.rfind(part, start + 1, end - 8000 + len(part))
+                    self.assertGreater(start, 0)
+                    if name != "line":
+                        self.assertEqual(hidden[start - 1:start] + hidden[end - 1:end], b"\n\n")
+                    end = start + len(part)
+                self.assertEqual(end, len(hidden))
+                self.assertEqual(len(parts) > 1, name != "short")
+
+    def test_scan_blocks_what_only_the_whole_input_shows(self):
+        root = self.first
+        self.protect(root)
+        found = self.reported()
+        # A key block longer than neighbouring parts share, between paragraphs.
+        rule = "-" * 5
+        note = "Some ordinary words in a note line that is fairly short.\n" * 6 + "\n"
+        bodies = [[secrets.token_hex(32) for _ in range(size)] for size in (150, 200, 250, 300) * 3]
+        for number, body in enumerate(bodies):
+            self.stage(root, f"projects/keys {number}.md", note * (40 + 37 * number)
+                       + f"{rule}BEGIN PGP PRIVATE {'KEY'} BLOCK{rule}\n" + "\n".join(body)
+                       + f"\n{rule}END PGP PRIVATE {'KEY'} BLOCK{rule}\n\n" + note * 100)
+        self.assert_commit_blocked(root, bodies[0][0])
+        findings = found()
+        for body in bodies:
+            self.assertTrue(any(body[0] in finding and body[-1] in finding for finding in findings))
+        self.command(root, "git", "reset", "-q")
+
+        # Blank lines between a label and its value, which the parts fill with form feeds.
+        # Digits between rare letters, so no word the rule allows can appear in the value.
+        value = "".join(secrets.choice("0123456789") + secrets.choice("qxzjvwkQXZJVWK") for _ in range(20))
+        for text in "api_secret_key =\n\n\n\n" + value, "api_secret_key\n\n\n= " + value:
+            with self.subTest(text=text[:20]):
+                self.stage(root, "NOW.md", text + "\n")
+                self.assert_commit_blocked(root, value)
+                self.assertIn(value, found("whole"))
+                self.command(root, "git", "reset", "-q")
+                self.assert_blocked("commit message", value, root,
+                                    "git", "commit", "--allow-empty", "-qm", "Note\n\n" + text)
 
     def test_scan_finds_every_token_in_long_runs_without_blank_lines(self):
         root = self.first
@@ -460,17 +542,17 @@ exec '{real}' "$@" --report-format json --report-path '{report}'
         self.stage(root, "minified.js", " ".join(long) + "\n")
         self.stage(root, "packed.bin", b"\0".join(token.encode() for token in long) + b"\xff")
         self.assert_commit_blocked(root, tokens[0])
-        self.assertEqual(found(), set(lines + long))
+        self.assertEqual(found("parts"), set(lines + long))
         self.command(root, "git", "reset", "-q")
 
         (self.base / "message").write_text("".join(token + "\n" for token in message))
         self.assert_blocked("commit message", message[0], root,
                             "git", "commit", "--allow-empty", "-qF", self.base / "message")
-        self.assertEqual(found(), set(message))
+        self.assertEqual(found("parts"), set(message))
 
         self.assert_blocked("capture", long[0], self.base,
                             TOOLKIT / "bin/quire", root, "dump", " ".join(long))
-        self.assertEqual(found(), set(long))
+        self.assertEqual(found("parts"), set(long))
         self.assertEqual((root / "inbox.md").read_text(), "# Inbox\n")
 
     def test_scan_finds_keys_that_contain_blank_lines(self):
@@ -486,7 +568,7 @@ exec '{real}' "$@" --report-format json --report-path '{report}'
             + "\n".join(body) + f"\n{rule}END RSA PRIVATE {'KEY'}{rule}\nNotes on this key\n"
             for body in bodies))
         self.assert_commit_blocked(root, bodies[0][0])
-        findings = found()
+        findings = found("parts")
         for body in bodies:
             self.assertTrue(any(body[0] in finding and body[-1] in finding for finding in findings))
 
@@ -588,7 +670,26 @@ exec '{real}' "$@" --report-format json --report-path '{report}'
             with self.assertRaises(subprocess.CalledProcessError) as failed:
                 self.command(self.first, *args)
             self.assertIn("Cannot check", failed.exception.stderr)
+            self.assertIn("Perl", failed.exception.stderr)
         self.assertEqual((self.first / "inbox.md").read_text(), "# Inbox\n")
+
+    def test_either_scanner_run_can_block_and_both_must_finish(self):
+        scanner = self.base / "gitleaks"
+        self.env["PATH"] = f"{self.base}:{self.env['PATH']}"
+        scanner.touch(0o700)
+        for run in "whole", "parts":
+            for ending, message in (("cat > /dev/null; exit 42", "Blocked capture"),
+                                    ("cat > /dev/null; exit 3", "Cannot check capture"),
+                                    ("cat > /dev/null; kill -9 $$", "Cannot check capture"),
+                                    ("exit 0", "Cannot check capture")):
+                with self.subTest(run=run, ending=ending):
+                    scanner.write_text(f'#!/bin/sh\n[ "$QUIRE_SCAN_PASS" = {run} ] || exec cat > /dev/null\n'
+                                       + ending + "\n")
+                    result = self.scan_bytes("capture", b"a thought\n")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(message, result.stderr.decode())
+        scanner.write_text("#!/bin/sh\nexec cat > /dev/null\n")
+        self.assertEqual(self.scan_bytes("capture", b"a thought\n").returncode, 0)
 
     def test_unreadable_staged_content_blocks_the_commit(self):
         root = self.first

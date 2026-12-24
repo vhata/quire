@@ -132,7 +132,7 @@ Write “Rotate the API key” or the name of a password manager entry. Never pa
 
 The commit check reads every file a commit adds or changes in full, along with its path. File type, location and Git settings make no difference, and a `.gitleaksignore`, `.gitleaks.toml` or `gitleaks:allow` comment in the journal has no effect. A file that already holds a flagged value blocks further edits to it until you replace the value.
 
-If a check flags a possible secret, replace the value with a reference and retry. If the scanner fails, check `gitleaks version`, `perl -v` and your `PATH`. A rejected commit leaves your edits in place and Git may retain the proposed message in `.git/COMMIT_EDITMSG`. These checks can miss passwords in prose and unfamiliar formats. They don't scan existing history or prevent bypassing Git hooks.
+If a check flags a possible secret, replace the value with a reference and retry. If the scanner fails, check `gitleaks version`, `perl -v` and your `PATH`. A rejected commit leaves your edits in place and Git may retain the proposed message in `.git/COMMIT_EDITMSG`. These checks can miss passwords in prose, unfamiliar formats and a key block over 8,000 bytes in a long file without blank lines. They don't scan existing history or prevent bypassing Git hooks.
 
 ## Work with an agent
 
