@@ -170,9 +170,9 @@ superseded run. Local pushes never wait for these checks.
   Key blocks of 60,000 bytes after 60 kB of text and 20,000 bytes after
   90 kB, with no blank line in the file, must block as a staged file and
   as a commit message, with the opening line reported by both runs. Each
-  form of opening line must block alone, inside a sentence and in the
-  one-line form of a JSON key file, while public keys, certificates and a
-  closing line pass. A short key must still be reported whole by both
+  form of opening line must block alone, inside a sentence, in the
+  one-line form of a JSON key file and in lower and mixed case, while
+  public keys, certificates and a closing line pass. A short key must still be reported whole by both
   runs.
   A scanner that only records its input checks the two streams without
   Gitleaks, for random bytes, notes in paragraphs and one long line. The
