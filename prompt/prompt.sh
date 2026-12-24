@@ -12,7 +12,7 @@ _QUIRE_PROMPT_DIR=$(CDPATH='' builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 
 
 _quire_prompt_read() {
     local root mode label tasks inbox badge expires committed dirty physical later
-    local parts stale marks days named rows=0
+    local parts stale marks days named sgr rows=0
     # $2 is the resolved form of the registered directory, or empty.
     local here=${1%/.cache/quire/counts} real=${2-}
     [[ -f $1 && -r $1 ]] || return 0
@@ -69,13 +69,37 @@ _quire_prompt_read() {
         if [[ $badge != - ]]; then parts+=" $badge"; fi
         if [[ $marks ]]; then parts+=" $marks"; fi
         if [[ $inbox != 0 ]]; then parts+=" inbox:$inbox"; fi
-        QUIRE_PROMPT+="[$parts$stale] "
+        # Colour by what the badge says. Counts that cannot be trusted come
+        # first, then anything to act on. The codes were checked by the
+        # caller and are empty when colour is off. \001 and \002 tell
+        # Readline that the bytes between them take no room on the line.
+        if [[ $stale || $tasks == '?' || $inbox == '?' || $badge == *[?~] ]]; then
+            sgr=${_quire_sgr_problem-}
+        elif [[ $inbox != 0 || $badge != - || $marks ]]; then
+            sgr=${_quire_sgr_attention-}
+        else
+            sgr=${_quire_sgr_quiet-}
+        fi
+        if [[ $sgr ]]; then
+            QUIRE_PROMPT+=$'\001\e['"$sgr"$'m\002'"[$parts$stale]"$'\001\e[0m\002 '
+        else
+            QUIRE_PROMPT+="[$parts$stale] "
+        fi
     done < "$1"
     return 0
 }
 
 quire_prompt_update() {
-    local index
+    local index _quire_sgr_quiet='' _quire_sgr_attention='' _quire_sgr_problem=''
+    # QUIRE_PROMPT_COLOR=1 turns colour on. Three codes separated by colons
+    # choose the colours for a quiet badge, one to act on and one that cannot
+    # be trusted. Only digits and semicolons reach the escape sequence.
+    if [[ ${QUIRE_PROMPT_COLOR-} == 1 ]]; then
+        _quire_sgr_quiet=2 _quire_sgr_attention=33 _quire_sgr_problem=31
+    elif [[ ${QUIRE_PROMPT_COLOR-} =~ ^([0-9][0-9\;]{0,15}):([0-9][0-9\;]{0,15}):([0-9][0-9\;]{0,15})$ ]]; then
+        _quire_sgr_quiet=${BASH_REMATCH[1]} _quire_sgr_attention=${BASH_REMATCH[2]}
+        _quire_sgr_problem=${BASH_REMATCH[3]}
+    fi
     QUIRE_PROMPT=
     for index in "${!_QUIRE_PROMPT_DIRS[@]}"; do
         _quire_prompt_read "${_QUIRE_PROMPT_DIRS[index]}/.cache/quire/counts" "${_QUIRE_PROMPT_REAL[index]-}"

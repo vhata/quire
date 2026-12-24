@@ -18,6 +18,10 @@ import refresh
 
 HERE = Path(__file__).resolve().parent
 
+# Badge colours are the caller's own choice for their prompt. Drop it so the
+# expected prompts below hold whatever the shell running the tests has set.
+os.environ.pop("QUIRE_PROMPT_COLOR", None)
+
 
 @contextmanager
 def worker_clock(**effects):
@@ -137,8 +141,11 @@ class PromptTests(unittest.TestCase):
                     "late> ", "late [inf 1] > ",
                 ])
 
-    def render(self, directory="."):
+    def render(self, directory=".", colour=None):
         # A prompt must render without access to external commands or trackers.
+        env = dict(os.environ)
+        if colour is not None:
+            env["QUIRE_PROMPT_COLOR"] = colour
         script = """
             set -eu
             source "$1/prompt.sh"
@@ -153,7 +160,7 @@ class PromptTests(unittest.TestCase):
             printf '%s' "${PS1@P}"
         """
         return subprocess.check_output(["bash", "--norc", "-c", script, "test", HERE, self.base, directory],
-                                       cwd=self.base, text=True)
+                                       cwd=self.base, text=True, env=env)
 
     def test_prompt_requires_an_explicit_directory(self):
         (self.base / "garden").rename(self.base / "-")
@@ -1867,6 +1874,53 @@ Path('.cache/quire/stop').touch()
             with self.subTest(fields=fields):
                 self.counts.write_text(f"{row}\t{fields}\n")
                 self.assertEqual(self.render(), "[inf 1 a1 inbox:1] > ")
+        self.assertFalse(list(self.base.rglob("injected")))
+
+    def test_badge_colours(self):
+        self.config.write_text('[inf]\nvisibility="always"\n')
+        now = int(time.time())
+        fresh, old = now + 900, now - 5
+
+        def coloured(code, text):
+            # Readline skips what lies between \001 and \002 when it measures the line.
+            return f"\001\033[{code}m\002{text}\001\033[0m\002 "
+
+        rows = [  # cache fields after the path and mode, the plain badge, its state
+            (f"inf\t3\t0\t-\t{fresh}\t{now}\t0", "[inf 3]", "quiet"),
+            (f"inf\t0\t0\t-\t{fresh}", "[inf 0]", "quiet"),
+            (f"inf\t3\t2\t-\t{fresh}\t{now}\t0", "[inf 3 inbox:2]", "attention"),
+            (f"inf\t3\t0\tt2\t{fresh}\t{now}\t0", "[inf 3 t2]", "attention"),
+            (f"inf\t3\t0\t-\t{fresh}\t{now}\t1", "[inf 3 !]", "attention"),
+            (f"inf\t3\t0\t-\t{fresh}\t{now - 3 * 86400}\t0", "[inf 3 3d]", "attention"),
+            (f"inf\t3\t0\tt2~\t{fresh}\t{now}\t0", "[inf 3 t2~]", "problem"),
+            (f"inf\t3\t0\ta?\t{fresh}\t{now}\t0", "[inf 3 a?]", "problem"),
+            (f"inf\t?\t0\t-\t{fresh}\t{now}\t0", "[inf ?]", "problem"),
+            (f"inf\t3\t?\t-\t{fresh}\t{now}\t0", "[inf 3 inbox:?]", "problem"),
+            (f"inf\t3\t0\t-\t{old}\t{now}\t0", "[inf 3 ~]", "problem"),
+            # Counts that cannot be trusted outrank something to act on.
+            (f"inf\t3\t2\t-\t{old}\t{now}\t1", "[inf 3 ! inbox:2 ~]", "problem"),
+        ]
+        defaults = {"quiet": "2", "attention": "33", "problem": "31"}
+        chosen = {"quiet": "90", "attention": "1;33", "problem": "38;5;196"}
+        for fields, badge, state in rows:
+            with self.subTest(badge=badge):
+                self.counts.write_text(f"/\talways\t{fields}\n")
+                self.assertEqual(self.render(), f"{badge} > ")
+                self.assertEqual(self.render(colour="1"), coloured(defaults[state], badge) + "> ")
+                self.assertEqual(self.render(colour="90:1;33:38;5;196"), coloured(chosen[state], badge) + "> ")
+
+        # Each badge carries its own colour and its own reset.
+        self.counts.write_text("".join(f"/\talways\t{fields}\n" for fields, _, _ in rows[:3]))
+        self.assertEqual(self.render(colour="1"),
+                         coloured("2", "[inf 3]") + coloured("2", "[inf 0]") + coloured("33", "[inf 3 inbox:2]") + "> ")
+
+        # Any other value leaves the badges plain. Nothing but digits and
+        # semicolons may reach the escape sequence.
+        self.counts.write_text(f"/\talways\t{rows[2][0]}\n")
+        for value in ("", "0", "yes", "2", "1:2", "1:2:3:4", "x:1:2", ":1:2", ";1:2:3", "1:2:3 ", "1:2:3\n",
+                      "1:2:3m\033[2J", "1:2:$(touch injected)", "1:2:a[$(touch injected)]", "9" * 17 + ":1:2"):
+            with self.subTest(value=value):
+                self.assertEqual(self.render(colour=value), "[inf 3 inbox:2] > ")
         self.assertFalse(list(self.base.rglob("injected")))
 
     def test_invalid_cache_data(self):

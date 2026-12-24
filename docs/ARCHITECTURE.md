@@ -328,6 +328,16 @@ contains neither that text nor `$QUIRE_PROMPT`. This keeps the badges when
 an earlier hook assigns `PS1`. A hook that runs later must place the
 variable itself.
 
+`QUIRE_PROMPT_COLOR` is read by the hook on every run and belongs to the
+shell, not the cache. The reader wraps each badge in one SGR sequence and a
+reset, chosen from the fields it has already validated: counts that cannot
+be trusted first, then anything to act on, then neither. The codes come
+only from the variable, after it has matched a pattern of digits, semicolons
+and two colons, so no cache field and no other character reaches an escape
+sequence. Each sequence sits between the bytes 001 and 002, which Readline
+takes as marking text of no width. With the variable unset the output is
+byte for byte what it was.
+
 Change the Python writer and Bash reader together. Keep task titles and
 credentials out of the cache. See the [prompt guide](../prompt/README.md)
 for visibility, stale counts and worker lifecycle.

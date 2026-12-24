@@ -192,6 +192,10 @@ superseded run. Local pushes never wait for these checks.
   Hooks that assign `PS1` before and after the badge hook check that the
   prefix returns once and that the user's own placement is kept. Oversized
   caches check the row and line limits and an unterminated last line.
+  Badge colours are checked for each state, for the default and chosen
+  codes and for values that must leave the badges plain. No test draws a
+  coloured prompt on a terminal, so that Readline measures the line
+  correctly is not checked.
   Two Bash shells register the same journals with `--watch`. Detached
   workers refresh local counts every second during the test. It checks
   badge order, duplicate launches, shell exit and independent stop and

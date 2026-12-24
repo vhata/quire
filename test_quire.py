@@ -13,6 +13,10 @@ import tempfile
 import time
 import unittest
 
+# Badge colours are the caller's own choice for their prompt. Drop it so the
+# expected prompts below hold whatever the shell running the tests has set.
+os.environ.pop("QUIRE_PROMPT_COLOR", None)
+
 TOOLKIT = Path(__file__).resolve().parent
 
 
