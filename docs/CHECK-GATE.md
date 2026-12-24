@@ -313,6 +313,8 @@ superseded run. Local pushes never wait for these checks.
   `quire_add`, and start nothing. The read-only case is left out when the
   suite runs as root. A `quire.toml` that does not load must be named in
   the terminal while the worker starts and refreshes after a repair. A
+  file with two invalid sections must have both listed in the terminal
+  and in the detached worker's log while the valid section is refreshed. A
   launch must return while another process holds both cache locks.
   Diagnostics distinguish malformed configuration from an active watcher
   and a free cache. Disposable Git journals exercise commit ages, dirty
@@ -327,9 +329,26 @@ superseded run. Local pushes never wait for these checks.
   named with `*`, `?` and `[`, and three journals registered together with
   two behind symlinks. The worker must leave out a resolved path with a
   tab, one the cache file cannot encode and one that would reach the line
-  limit counted in bytes. A configured path with a NUL must stop the file
-  loading, be named by a one-time refresh and by `--diagnose`, and leave a
-  running worker's rows as they were. An entry whose own path cannot be
+  limit counted in bytes. A configured path with a NUL must make its
+  section invalid: named by a one-time refresh and by `--diagnose`, which
+  return 1, logged once by a running worker and never written, while the
+  other row is refreshed. Nine kinds of invalid section in one file must
+  each be listed with its reason by a one-time refresh and by
+  `--diagnose`, with and without the lock held, with status 1 and only
+  the valid row written. A file whose sections are all invalid must be
+  written empty. A line that is not TOML, a label defined twice, and a
+  setting or an array outside a section must each fail the whole file
+  with status 2 and write nothing. An in-process watcher with a mocked
+  Todoist follows one section through an edit: a second tracker beside
+  the first, a line that is not TOML, an invalid filter name, the
+  original text and a changed filter. The section must lose its row and
+  cause no call while invalid, the other row must stay fresh, the
+  unfinished line must pause both, the original text must bring the row
+  back without a call, and the changed filter must be asked once. The
+  log must hold one line for each change. A label that is not valid is
+  shown in ASCII, cut short, and counted in the log instead of named. No
+  test covers a `~user` path for a user that does not exist. An entry
+  whose own path cannot be
   encoded must be left out, not have its tracker polled, be named by
   `--diagnose` with and without the lock held, be logged by a watcher once
   for each change, and leave the other rows written. A resolving call

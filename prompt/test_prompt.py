@@ -62,7 +62,10 @@ class PromptTests(unittest.TestCase):
 
     def configure(self, text):
         self.config.write_text(text)
-        return [refresh.Tracker(w) for w in refresh.load(self.config)]
+        quires, invalid = refresh.load(self.config)
+        if invalid:
+            raise ValueError(invalid)
+        return [refresh.Tracker(w) for w in quires]
 
     def test_journal_configs_and_custom_position(self):
         install = HERE / "install"
@@ -109,7 +112,7 @@ class PromptTests(unittest.TestCase):
 
     def test_badges_survive_hooks_that_assign_ps1(self):
         self.configure('[inf]\npath="infra"\nvisibility="always"')
-        refresh.refresh([refresh.Tracker(w) for w in refresh.load(self.config)], self.cache)
+        refresh.refresh([refresh.Tracker(w) for w in refresh.load(self.config)[0]], self.cache)
         script = r"""
             set -eu
             source "$1/prompt.sh"
@@ -388,24 +391,27 @@ class PromptTests(unittest.TestCase):
 
     def test_configured_path_with_a_nul_is_refused(self):
         # Bash's read drops a NUL, so a row for "a\0b" would show its badge
-        # inside "ab". The entry is refused like one with a tab or a newline.
+        # inside "ab". The entry is refused like one with a tab or a newline,
+        # and the other section keeps its badge.
         root = self.base / "infra"
         (root / "quire.toml").write_text(
             '[good]\nvisibility="always"\n[bad]\npath="a\\u0000b"\nvisibility="local"\n')
         for mode in ((), ("--diagnose",)):
             result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
                                     capture_output=True, text=True)
-            self.assertNotEqual(result.returncode, 0, mode)
-            self.assertIn("cannot load", result.stderr)
+            self.assertEqual(result.returncode, 1, mode)
+            self.assertNotIn("cannot load", result.stderr)
             self.assertIn("bad: unsupported path", result.stderr)
             self.assertNotIn("Configuration valid", result.stdout)
-            self.assertFalse((root / ".cache/quire/counts").exists())
-        # A running worker keeps the rows it wrote before the edit.
+            rows = [line.split("\t") for line in (root / ".cache/quire/counts").read_text().splitlines()]
+            self.assertEqual([row[2:5] for row in rows], [["good", "1", "0"]])
+        # A running worker keeps refreshing the other row after the edit.
         self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
         snapshots = []
 
         def edit(interval):
-            snapshots.append(self.counts.read_bytes())
+            snapshots.append(self.counts.read_text())
+            (self.base / "infra/inbox.md").write_text("- changed\n")
             self.config.write_text('[inf]\npath="infra"\nvisibility="always"\n'
                                    '[bad]\npath="a\\u0000b"\nvisibility="always"\n')
             if len(snapshots) == 2:
@@ -414,9 +420,123 @@ class PromptTests(unittest.TestCase):
         with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
                 worker_clock(sleep=edit):
             refresh.main()
-        self.assertEqual(snapshots[0], snapshots[1])
+        self.assertIn("\tinf\t1\t0\t", snapshots[0])
+        self.assertIn("\tinf\t1\t1\t", snapshots[1])
+        self.assertEqual(len(snapshots[1].splitlines()), 1)
         self.assertNotIn(b"\0", self.counts.read_bytes())
-        self.assertIn("config: ValueError", (self.cache / "log").read_text())
+        lines = [line.split(" ", 3)[3] for line in (self.cache / "log").read_text().splitlines()]
+        self.assertEqual(lines, ["config: left out bad: invalid settings, which --diagnose names"])
+
+    def test_invalid_sections_are_all_named_and_the_rest_refresh(self):
+        root = self.base / "infra"
+        bad = {
+            "vis": ('visibility="sometimes"', "vis: invalid visibility"),
+            "typo": ('visiblity="always"', "typo: unknown setting 'visiblity'"),
+            "none": ('git=false', "none: missing visibility"),
+            "two": ('visibility="always"\ntodoist="home"\nissues="o/r"', "two: choose one tracker"),
+            "repo": ('visibility="always"\nissues=5', "repo: use owner/repo for issues"),
+            "place": ('visibility="always"\npath=5', "place: expected path string"),
+            "nested": ('visibility="always"\n[nested.more]\nx=1', "nested: unknown setting 'more'"),
+            '"Not A Label"': ('visibility="always"',
+                              "'Not A Label': use lowercase letters and digits for prompt labels"),
+            # A section that is switched off is still checked.
+            "hidden": ('visibility="off"\ngit="no"', "hidden: expected git boolean"),
+        }
+        text = '[good]\nvisibility="always"\n' + "".join(
+            f"[{label}]\n{settings}\n" for label, (settings, _) in bad.items())
+        (root / "quire.toml").write_text(text)
+        counts = root / ".cache/quire/counts"
+
+        def run(*mode):
+            return subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
+                                  capture_output=True, text=True, timeout=10)
+
+        def named(result):
+            self.assertIn("show no badge", result.stderr)
+            for _, line in bad.values():
+                self.assertIn(f"  {line}\n", result.stderr)
+            self.assertNotIn("good:", result.stderr)
+            self.assertNotIn("cannot load", result.stderr)
+
+        # A one-time refresh writes the valid row and returns 1.
+        result = run()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        named(result)
+        rows = [line.split("\t") for line in counts.read_text().splitlines()]
+        self.assertEqual([row[2:5] for row in rows], [["good", "1", "0"]])
+        # The diagnostic check names them, goes on to check the cache and
+        # returns 1 without refreshing.
+        counts.unlink()
+        result = run("--diagnose")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        named(result)
+        self.assertNotIn("Configuration valid", result.stdout)
+        self.assertIn("Cache writable. No refresh is running.", result.stdout)
+        self.assertFalse(counts.exists())
+        # A held lock hides neither the sections nor the status.
+        with open(root / ".cache/quire/registration", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            for mode in ((), ("--diagnose",)):
+                result = run(*mode)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                named(result)
+                self.assertIn("already running", result.stderr)
+        self.assertFalse(counts.exists())
+        # With every section invalid the file is written empty.
+        counts.write_text("planted\n")
+        (root / "quire.toml").write_text('[a]\nvisibility="never"\n[b]\nasana="yes"\nvisibility="always"\n')
+        result = run()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("  a: invalid visibility\n", result.stderr)
+        self.assertIn("  b: expected asana boolean or todoist filter name\n", result.stderr)
+        self.assertEqual(counts.read_text(), "")
+        # A valid file still returns 0 and says so.
+        (root / "quire.toml").write_text('[good]\nvisibility="always"\n')
+        result = run("--diagnose")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertIn("Configuration valid and cache writable.", result.stdout)
+        self.assertEqual((run().returncode, counts.read_text().split("\t")[2]), (0, "good"))
+
+    def test_errors_outside_one_section_fail_the_whole_file(self):
+        root = self.base / "infra"
+        counts = root / ".cache/quire/counts"
+        good = '[good]\nvisibility="always"\n'
+        files = {
+            # Not TOML, as a half-typed line is.
+            good + '[bad]\nvisibility="alw': "cannot load",
+            # TOML refuses a label defined twice, so no rule is needed here.
+            good + '[good]\nvisibility="local"\n': "cannot load",
+            # A setting above the first header belongs to no section.
+            'visibility="always"\n' + good: "'visibility': expected a section",
+            'good2 = [1]\n' + good: "'good2': expected a section",
+            good + '[[more]]\nvisibility="always"\n': "'more': expected a section",
+        }
+        for text, message in files.items():
+            (root / "quire.toml").write_text(text)
+            for mode in ((), ("--diagnose",)):
+                result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2, text)
+                self.assertIn("cannot load", result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("show no badge", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(counts.exists())
+
+    def test_invalid_label_is_reported_in_ascii_and_kept_out_of_the_log(self):
+        self.config.write_text('[inf]\npath="infra"\nvisibility="always"\n'
+                               '["caf\u00e9 \\u001b[31m' + "x" * 80 + '"]\nvisibility="always"\n'
+                               '[bad]\nvisibility="x"\n')
+        quires, invalid = refresh.load(self.config)
+        self.assertEqual([quire.label for quire in quires], ["inf"])
+        lines = refresh.invalid_lines(invalid)
+        self.assertTrue(all(line.isascii() and line.isprintable() and len(line) < 120 for line in lines), lines)
+        self.assertTrue(lines[0].startswith(r"'caf\xe9 \x1b[31mxxx"), lines)
+        self.assertEqual(lines[1], "bad: invalid visibility")
+        self.watch_cycles(self.base, lambda: None)
+        lines = [line.split(" ", 3)[3] for line in (self.cache / "log").read_text().splitlines()]
+        self.assertEqual(lines, ["config: left out bad and 1 section with an invalid label: "
+                                 "invalid settings, which --diagnose names"])
 
     def test_journal_path_that_cannot_be_encoded_keeps_the_other_badges(self):
         # A directory whose name is not valid UTF-8 reaches the worker as a
@@ -433,7 +553,7 @@ class PromptTests(unittest.TestCase):
         # The diagnostic check names the entry in ASCII, whatever the terminal.
         output = io.StringIO()
         with patch.object(sys, "argv", ["refresh.py", str(self.base), "--diagnose"]), \
-                patch.object(refresh, "load_trackers", return_value=trackers), \
+                patch.object(refresh, "load_trackers", return_value=(trackers, [])), \
                 redirect_stdout(output):
             refresh.main()
         self.assertIn("bad: ", output.getvalue())
@@ -443,7 +563,7 @@ class PromptTests(unittest.TestCase):
         # A running worker notes the entry once and again when the set changes.
         self.config.write_text("")
         loaded = [trackers, trackers, trackers, trackers[1:], trackers]
-        with patch.object(refresh, "load_trackers", side_effect=lambda *args: loaded.pop(0)):
+        with patch.object(refresh, "load_trackers", side_effect=lambda *args: (loaded.pop(0), [])):
             self.watch_cycles(self.base, *[lambda: None] * 4)
         self.assertFalse(loaded)
         log = (self.cache / "log").read_text()
@@ -1032,6 +1152,50 @@ PY
         self.assertEqual(snapshots[0], snapshots[1])
         self.assertIn(b"\tfixed\t1\t1\t", snapshots[2])
 
+    def test_half_typed_section_is_not_polled_while_the_rest_refresh(self):
+        inf = '[inf]\npath="infra"\nvisibility="always"\ntodoist="home"\n'
+        gdn = '[gdn]\npath="garden"\nvisibility="always"\n'
+        self.query.side_effect = lambda *args: [
+            {"id": str(number)} for number in range({"home": 1, "work": 2, "next": 3}[args[3]])]
+        seen = []
+
+        def cycle(expected, polled, text, inbox=None):
+            def step():
+                rows = [line.split("\t") for line in self.counts.read_text().splitlines()]
+                seen.append([(row[2], row[4], row[5]) for row in rows])
+                self.assertEqual(seen[-1], expected)
+                self.assertEqual([call.args[3] for call in self.query.call_args_list], polled)
+                if inbox:
+                    (self.base / "infra/inbox.md").write_text(inbox)
+                self.config.write_text(text)
+            return step
+
+        whole = inf + gdn + 'todoist="work"\n'
+        self.config.write_text(whole)
+        self.watch_cycles(
+            self.base,
+            # The user starts to swap the tracker of one section for another.
+            cycle([("inf", "0", "t1"), ("gdn", "0", "t2")], ["home", "work"],
+                  whole + 'issues="o/r"\n', "- one\n"),
+            # Its row has gone, nothing was asked for it and the other row is
+            # fresh. A line that is not TOML then pauses the whole file.
+            cycle([("inf", "1", "t1")], ["home", "work"], whole + 'issues="o/\n', "- one\n- two\n"),
+            cycle([("inf", "1", "t1")], ["home", "work"], inf + gdn + 'todoist="-work"\n'),
+            cycle([("inf", "2", "t1")], ["home", "work"], whole),
+            # Back as it was: the row returns without a second call. A new
+            # tracker beside the old one is not asked either.
+            cycle([("inf", "2", "t1"), ("gdn", "0", "t2")], ["home", "work"],
+                  inf + gdn + 'todoist="next"\nasana=true\n'),
+            cycle([("inf", "2", "t1")], ["home", "work"], inf + gdn + 'todoist="next"\n'),
+            # A changed setting that is valid is asked once.
+            cycle([("inf", "2", "t1"), ("gdn", "0", "t3")], ["home", "work", "next"], inf),
+        )
+        self.assertEqual(len(seen), 7)
+        lines = [line.split(" ", 3)[3] for line in (self.cache / "log").read_text().splitlines()]
+        left_out = "config: left out gdn: invalid settings, which --diagnose names"
+        self.assertEqual([line.split(" at ")[0] for line in lines],
+                         [left_out, "config: TOMLDecodeError", left_out])
+
     def test_upgrade_retries_incomplete_edits_and_failed_exec(self):
         script = self.base / "refresh.py"
         original = b"print('original')"
@@ -1458,6 +1622,31 @@ Path('.cache/quire/stop').touch()
         self.wait_for(lambda: (cache / "counts").exists() and "\tgdn\t1\t0\t" in (cache / "counts").read_text(),
                       "the worker to refresh after the repair")
 
+    def test_launcher_names_invalid_sections_and_the_worker_refreshes_the_rest(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n[one]\nvisibility="x"\n'
+                                         '[two]\nvisibility="always"\ncolour="red"\n')
+        cache = root / ".cache/quire"
+        self.install_test_python()
+        self.addCleanup(self.stop_test_worker, root)
+        script = r"""
+            source "$1/prompt/prompt.sh"
+            quire_prompt_enable "$2" --watch
+            echo "status=$?"
+            until [[ -s $2/first.running ]]; do sleep 0.03; done
+        """
+        result = self.launch(script, root)
+        self.assertEqual(result.stdout, "status=0\n")
+        self.assertIn("show no badge", result.stderr)
+        self.assertIn("  one: invalid visibility\n", result.stderr)
+        self.assertIn("  two: unknown setting 'colour'\n", result.stderr)
+        self.assertNotIn("cannot load", result.stderr)
+        self.wait_for(lambda: (cache / "counts").exists(), "the worker to refresh the valid section")
+        rows = [line.split("\t") for line in (cache / "counts").read_text().splitlines()]
+        self.assertEqual([row[2:5] for row in rows], [["gdn", "1", "0"]])
+        self.wait_for(lambda: (cache / "log").exists(), "the worker to log the sections")
+        self.assertIn("config: left out one two: invalid settings", (cache / "log").read_text())
+
     def test_launch_returns_while_another_process_holds_the_locks(self):
         root = self.base / "garden"
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
@@ -1515,7 +1704,7 @@ Path('.cache/quire/stop').touch()
     def restart(self, expected, **clock):
         """Poll once with fresh trackers, as a new worker would."""
         with worker_clock(**clock):
-            trackers = refresh.load_trackers(self.config)
+            trackers, _ = refresh.load_trackers(self.config)
             refresh.refresh(trackers, self.cache)
         rows = [line.split("\t") for line in self.counts.read_text().splitlines()]
         self.assertEqual([row[5] for row in rows], expected)
@@ -1597,7 +1786,7 @@ Path('.cache/quire/stop').touch()
         self.query.side_effect = [[{"id": "1"}], down]
         trackers = self.restart(["t1"])
         self.config.write_text(todoist.replace("home", "work"))
-        refresh.refresh(refresh.load_trackers(self.config, trackers), self.cache)
+        refresh.refresh(refresh.load_trackers(self.config, trackers)[0], self.cache)
         self.assertIn("\tt?\t", self.counts.read_text())
 
     def test_tracker_state_is_written_sparingly_and_read_late(self):
@@ -1619,7 +1808,7 @@ Path('.cache/quire/stop').touch()
         # The state is read on the first poll and never again, so nothing in
         # the cache is opened before the worker has checked the directory.
         with patch.object(refresh, "load_state", wraps=refresh.load_state) as load_state:
-            trackers = refresh.load_trackers(self.config)
+            trackers, _ = refresh.load_trackers(self.config)
             load_state.assert_not_called()
             # A count from a file that is already stale is not stored.
             asana.write_text(f"overdue=4\nchecked={start - 3600}\n")
@@ -1855,7 +2044,7 @@ Path('.cache/quire/stop').touch()
             if time.localtime(moment)[:5] != (2026, 11, 1, 1, 30):
                 self.skipTest("no zone data for America/New_York")
         self.config.write_text('[ctx]\npath="context"\nvisibility="always"\nasana=true')
-        (quire,) = refresh.load(self.config)
+        ((quire,), _) = refresh.load(self.config)
         (self.base / "context/.cache").mkdir()
 
         def badge(checked, now):
