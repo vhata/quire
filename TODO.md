@@ -88,20 +88,21 @@ recipe and the skill together.
 
 ## Bugs and security
 
-### Q43 — A journal whose directory name ends in a newline is refused
+### Q48 — A toolkit checkout whose directory name ends in a newline does not load
 
-Low. [bin/journal-git.sh](bin/journal-git.sh) compares
-`$(git rev-parse --show-toplevel)` with the working directory, and command
-substitution drops every newline at the end of the answer. In a journal at
-`notes<newline>`, `protect` and `dump` then stop with `Initialize Git in
-the journal root first.` The worker's `git_state` in
-[prompt/refresh.py](prompt/refresh.py) strips the answer the same way, so
-a badge that reaches the journal through a symlink shows no Git marks.
-`journal_protection` reads its two paths whole and is not affected.
+Low. Found while fixing Q43. [shell.sh](shell.sh) finds the toolkit with
+`$(dirname -- "${BASH_SOURCE[0]}")` inside `$(… pwd -P)`, and command
+substitution drops every newline at the end of each. In a checkout at
+`quire<newline>`, `source shell.sh` then fails with `cd: No such file or
+directory` and defines no command. [check](check) and [setup](setup)
+change to `$(dirname -- "$0")` the same way and stop there. The helpers in
+`bin/` and the journal hooks are not affected, because the directory they
+ask for is `bin` or `journal-hooks`.
 
-Read each path whole and drop only the one newline Git adds. Test a
-journal whose directory name ends in a newline: `protect` enables the
-checks, `dump` captures, and the badge shows its Git marks.
+Keep the newlines with the `printf x` form that `quire_add` uses, or
+refuse such a checkout with a message that names the cause. Test sourcing
+`shell.sh` from a copy of the toolkit in a directory whose name ends in a
+newline.
 
 ### Q44 — A badge left out for its path does not change the exit status
 
