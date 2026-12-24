@@ -1918,10 +1918,23 @@ Path('.cache/quire/stop').touch()
         # semicolons may reach the escape sequence.
         self.counts.write_text(f"/\talways\t{rows[2][0]}\n")
         for value in ("", "0", "yes", "2", "1:2", "1:2:3:4", "x:1:2", ":1:2", ";1:2:3", "1:2:3 ", "1:2:3\n",
-                      "1:2:3m\033[2J", "1:2:$(touch injected)", "1:2:a[$(touch injected)]", "9" * 17 + ":1:2"):
+                      "1:2:3m", "1:2a:3", "1a:2:3", "1:2:3\\", "1\\;2:3:4", "1:2:3m\033[2J",
+                      "1:2:$(touch injected)", "1:2:a[$(touch injected)]", "9" * 17 + ":1:2"):
             with self.subTest(value=value):
                 self.assertEqual(self.render(colour=value), "[inf 3 inbox:2] > ")
         self.assertFalse(list(self.base.rglob("injected")))
+
+        # The reader takes its codes as arguments. Variables in the shell
+        # that calls it, or a call without them, add no colour.
+        script = """
+            source "$1/prompt.sh"
+            _quire_sgr_quiet=9 _quire_sgr_attention=9 _quire_sgr_problem=9 quiet=9 attention=9 problem=9 sgr=9
+            QUIRE_PROMPT=
+            _quire_prompt_read "$2/.cache/quire/counts" ""
+            printf '%s' "$QUIRE_PROMPT"
+        """
+        output = subprocess.check_output(["bash", "--norc", "-c", script, "test", HERE, self.base], text=True)
+        self.assertEqual(output, "[inf 3 inbox:2] ")
 
     def test_invalid_cache_data(self):
         self.config.write_text('[inf]\nvisibility="always"\n')

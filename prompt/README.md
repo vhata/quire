@@ -64,13 +64,13 @@ Each badge then takes one of three colours, from what it shows.
 | Something to act on: inbox items, a tracker count or a Git mark | yellow | `[gdn 3 ! inbox:2]` |
 | Counts you cannot rely on: a `~` or a `?` anywhere in the badge | red | `[gdn 3 ~]`, `[gdn 3 t2~]`, `[gdn ?]` |
 
-A badge with both kinds of mark is red. To choose your own colours, give three [SGR codes](https://en.wikipedia.org/wiki/ANSI_escape_code#Select_Graphic_Rendition_parameters) separated by colons, in the same order. Each is digits and semicolons, at most 16 characters.
+A badge with both kinds of mark is red. To choose your own colours, give three [SGR codes](https://en.wikipedia.org/wiki/ANSI_escape_code#Select_Graphic_Rendition_parameters) separated by colons, in the same order. Each starts with a digit and holds only digits and semicolons, at most 16 characters. If any of the three does not fit, all badges stay plain.
 
 ```bash
 QUIRE_PROMPT_COLOR='90:1;33:1;31'    # grey, bold yellow, bold red
 ```
 
-Any other value, including `0` and an empty one, leaves the badges plain. Every badge ends by resetting colour and weight, so text that follows `${QUIRE_PROMPT}` in `PS1` needs its own colour codes. The codes are wrapped so that Readline does not count them towards the width of the line.
+Any other value, including `0` and an empty one, leaves the badges plain. Every badge ends by resetting colour and weight, so text that follows `${QUIRE_PROMPT}` in `PS1` needs its own colour codes. The codes are wrapped in two marker bytes so that Readline does not count them towards the width of the line. A shell started without line editing (`bash --noediting`) prints those bytes as they are.
 
 ## Refresh and stop
 

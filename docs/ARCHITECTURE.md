@@ -329,8 +329,10 @@ an earlier hook assigns `PS1`. A hook that runs later must place the
 variable itself.
 
 `QUIRE_PROMPT_COLOR` is read by the hook on every run and belongs to the
-shell, not the cache. The reader wraps each badge in one SGR sequence and a
-reset, chosen from the fields it has already validated: counts that cannot
+shell, not the cache. The hook passes three codes to the reader as arguments, so a
+variable of any name in the calling shell cannot supply one. The reader
+wraps each badge in one SGR sequence and a reset, chosen from the fields it
+has already validated: counts that cannot
 be trusted first, then anything to act on, then neither. The codes come
 only from the variable, after it has matched a pattern of digits, semicolons
 and two colons, so no cache field and no other character reaches an escape
