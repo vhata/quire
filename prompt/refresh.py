@@ -380,6 +380,8 @@ class Log:
     def __init__(self, cache):
         self.path = cache / "log"
         self.last = None
+        # Digest of the last replacement script that upgrade() declined.
+        self.refused = None
 
     def write(self, message):
         # A failure that repeats every cycle is recorded once.
@@ -449,12 +451,19 @@ def worker_lock(path, resume):
     return os.fdopen(fd, "a")
 
 
-def upgrade(script, original, root, lock, idle_since):
+def upgrade(script, original, root, lock, idle_since, log=None):
     try:
         source = script.read_bytes()
         digest = sha256(source).hexdigest()
+        if digest == original:
+            return
         # An empty file or a prefix of the file does not end with the marker.
-        if digest == original or source.rstrip().rsplit(b"\n", 1)[-1] != END_MARKER:
+        if source.rstrip().rsplit(b"\n", 1)[-1] != END_MARKER:
+            # Say so once for each such file, not on every cycle.
+            if log and log.refused != digest:
+                log.refused = digest
+                log.write(f"upgrade: ignored a {script.name} that does not end with its closing line "
+                          f"(sha256 {digest[:12]})")
             return
         compile(source, str(script), "exec")
         # Keep the same open file description across exec. A new terminal
@@ -544,7 +553,7 @@ def watch(root, registration, lock, resume, original):
             return
         fcntl.flock(registration, fcntl.LOCK_UN)
         try:
-            upgrade(SCRIPT, original, root, lock, idle_since)
+            upgrade(SCRIPT, original, root, lock, idle_since, log)
             if usable:
                 try:
                     trackers = load_trackers(config, trackers)

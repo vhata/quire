@@ -190,7 +190,9 @@ replacement ends with the marker comment that closes the file and compiles,
 the worker uses `exec` to run it with the same PID, interpreter and journal
 lock. A copy cut short by an interrupted write can compile and still never
 call `main()`, so the marker must be the last line and must not appear as a
-whole line anywhere else. The worker keeps its current code and checks again
+whole line anywhere else. The marker detects a truncated prefix only. A file
+that ends with it and never calls `main()` is still run. The worker keeps
+its current code, records the refused file in the log once and checks again
 on the next cycle. Pass along the idle timer and the digest of
 the checked file so another edit during startup triggers a fresh upgrade.
 Only a fresh launch clears the stop file.
@@ -273,10 +275,11 @@ tracker request is waiting on the network.
   reader's line limit, and no builtin reports a file's size. A `counts` file
   of several hundred megabytes of NUL bytes therefore delays each prompt
   until it is replaced. This is accepted. The worker never writes NUL bytes
-  and replaces `counts` on every cycle, so the file has to be planted by
-  something that can write to the journal while no worker runs or while an
-  invalid `quire.toml` has paused refreshes. A one-time refresh, or deleting
-  the file, clears it.
+  and replaces `counts` on every successful cycle, so the file has to be
+  planted by something that can write to the journal. It then stays while
+  no worker runs, while an invalid `quire.toml` has paused refreshes and
+  while every cycle fails, for example with an unusable cache or a failed
+  write. A successful one-time refresh, or deleting the file, clears it.
 - A watcher that finds the worker lock busy after the cache was removed
   exits, even when the holder is a one-time refresh. Register with `--watch`
   again to start a worker. A worker that takes over after a removal knows

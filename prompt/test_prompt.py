@@ -729,6 +729,10 @@ PY
         cuts = boundaries + [b"".join(lines[:number]) for number in range(len(lines))]
         # A cut inside the last line, and inside the line that defines the marker.
         cuts += [source[:-2], source[:-40], source[:source.index(refresh.END_MARKER) + len(refresh.END_MARKER)]]
+        # The marker must be the whole last line, not only the end of it.
+        cuts += [b"pass  " + refresh.END_MARKER + b"\n", b"pass\n " + refresh.END_MARKER + b"\n"]
+        for copy in cuts[-2:]:
+            compile(copy, str(script), "exec")
         with (self.cache / "lock").open("a") as lock:
             for copy in cuts:
                 script.write_bytes(copy)
@@ -740,6 +744,41 @@ PY
                 script.write_bytes(complete)
                 refresh.upgrade(script, "other", self.base, lock, None)
                 self.execv.assert_called_once()
+
+    def test_refused_replacement_is_logged_once_per_file(self):
+        self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
+        script = self.base / "refresh.py"
+        source = (HERE / "refresh.py").read_bytes()
+        script.write_bytes(source)
+        self.enterContext(patch.object(refresh, "SCRIPT", script))
+        log = self.cache / "log"
+
+        def refusals():
+            lines = log.read_text().splitlines() if log.exists() else []
+            self.assertFalse([line for line in lines if "upgrade: ignored" not in line])
+            return [line.split("sha256 ")[1] for line in lines]
+
+        def install(copy):
+            def step():
+                script.write_bytes(copy)
+            return step
+
+        def unchanged():
+            self.assertEqual(refusals(), [])
+
+        def first_seen():
+            self.assertEqual(len(refusals()), 1)
+
+        def second_seen():
+            self.assertEqual(len(set(refusals())), 2)
+
+        cut = source[:source.index(b'if __name__ == "__main__":')]
+        # The copy stays for several cycles and then a different one arrives.
+        self.watch_cycles(self.base, unchanged, install(cut), first_seen, first_seen,
+                          install(cut + b"pass\n"), second_seen, install(source))
+        self.assertEqual(len(refusals()), 2)
+        self.assertIn("ignored a refresh.py that does not end with its closing line", log.read_text())
+        self.execv.assert_not_called()
 
     def test_truncated_script_leaves_the_worker_running(self):
         self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
@@ -913,7 +952,8 @@ Path('.cache/quire/stop').touch()
         down = FileNotFoundError()
         for first, changed, unknown in [
             (todoist, todoist.replace("home", "work"), "t?"),
-            (todoist, todoist.replace('todoist="home"', 'issues="owner/home"'), "i?"),
+            # The same value under another tracker type.
+            (todoist.replace("home", "owner/home"), todoist.replace('todoist="home"', 'issues="owner/home"'), "i?"),
             (todoist.replace('todoist="home"', "asana=true"), todoist.replace("infra", "garden")
              .replace('todoist="home"', "asana=true"), "a?"),
         ]:
@@ -937,6 +977,66 @@ Path('.cache/quire/stop').touch()
         self.config.write_text(todoist.replace("home", "work"))
         refresh.refresh(refresh.load_trackers(self.config, trackers), self.cache)
         self.assertIn("\tt?\t", self.counts.read_text())
+
+    def test_tracker_state_is_written_sparingly_and_read_late(self):
+        self.config.write_text('[ctx]\npath="context"\nvisibility="always"\nasana=true\n')
+        (self.base / "context/.cache").mkdir()
+        asana = self.base / "context/.cache/asana"
+        state = self.cache / "tracker-ctx"
+        start = 1_800_000_000
+        now = start
+
+        def poll(trackers, expected):
+            with worker_clock(time=lambda: now):
+                refresh.refresh(trackers, self.cache)
+            self.assertEqual(self.counts.read_text().split("\t")[5], expected)
+
+        def stored():
+            return state.read_text().rstrip("\n").split("\t")[2:]
+
+        # The state is read on the first poll and never again, so nothing in
+        # the cache is opened before the worker has checked the directory.
+        with patch.object(refresh, "load_state", wraps=refresh.load_state) as load_state:
+            trackers = refresh.load_trackers(self.config)
+            load_state.assert_not_called()
+            # A count from a file that is already stale is not stored.
+            asana.write_text(f"overdue=4\nchecked={start - 3600}\n")
+            poll(trackers, "a4~")
+            load_state.assert_called_once()
+            self.assertFalse(state.exists())
+            asana.write_text(f"overdue=4\nchecked={start}\n")
+            poll(trackers, "a4")
+            load_state.assert_called_once()
+        self.assertEqual(stored(), ["4", str(start)])
+
+        # An unchanged count is written again once per tracker interval, so
+        # a count that stays the same does not age past the limit.
+        for elapsed, written in [(30, start), (refresh.TRACKER_SECONDS - 1, start),
+                                 (refresh.TRACKER_SECONDS, start + refresh.TRACKER_SECONDS),
+                                 (refresh.TRACKER_SECONDS + 30, start + refresh.TRACKER_SECONDS)]:
+            with self.subTest(elapsed=elapsed):
+                now = start + elapsed
+                asana.write_text(f"overdue=4\nchecked={now}\n")
+                poll(trackers, "a4")
+                self.assertEqual(stored(), ["4", str(written)])
+        # A changed count is written at once.
+        now += 30
+        asana.write_text(f"overdue=5\nchecked={now}\n")
+        poll(trackers, "a5")
+        self.assertEqual(stored(), ["5", str(now)])
+        # A stale file does not refresh the stored time either.
+        now += 2 * refresh.TRACKER_SECONDS + 1
+        poll(trackers, "a5~")
+        self.assertEqual(stored(), ["5", str(now - 2 * refresh.TRACKER_SECONDS - 1)])
+
+        # A count the loader would refuse is shown and not written.
+        before = state.read_bytes()
+        asana.write_text(f"overdue={10**9}\nchecked={now}\n")
+        poll(trackers, f"a{10**9}")
+        self.assertEqual(state.read_bytes(), before)
+        asana.write_text(f"overdue={10**9 - 1}\nchecked={now}\n")
+        poll(trackers, f"a{10**9 - 1}")
+        self.assertEqual(stored(), [str(10**9 - 1), str(now)])
 
     def test_malformed_tracker_state_is_ignored(self):
         self.config.write_text('[inf]\npath="infra"\nvisibility="always"\ntodoist="home"\n')
