@@ -304,16 +304,25 @@ in a newline or is not valid text reads back as it was, and the SHA-256
 of the file is the directory's name, which tells a whole record from a
 damaged or foreign one. `prepare_cache` writes it in every mode when it
 is missing or different, by the same temporary file and rename as
-`counts`, mode 0600. It never follows a symlink at that name, and a
-failed write is ignored because no badge depends on the record.
+`counts`, mode 0600. A record with the right content that its group or
+others can read or write is replaced as well. It never follows a symlink
+at that name, and a failed write is ignored because no badge depends on
+the record.
 
 `refresh.py --stale-caches` lists the cache directories whose journal is
 gone. It takes no journal and goes with no other mode. It holds the
-cache home and `quire` to the rules below without creating either, opens
+cache home and `quire` to the rules below without creating either. The
+checks of the cache home and of what lies above a missing one are
+`existing_above`, which `prepare_cache` calls too, so the mode refuses
+every value the worker refuses. It opens
 `quire` and each entry without following a symlink, and reads `journal`
 relative to the open entry, so nothing leads it out of the cache home.
 An entry is `stale` when its recorded path is missing, holds no
-`quire.toml` or now resolves to another path. It is `unknown` when it
+`quire.toml` or now resolves to another path. A missing path under
+`/Volumes`, `/media`, `/mnt` or `/run/media` is `stale` only when some
+directory between that parent and the journal is a mount point. With
+none, the volume may be detached and the entry is `unknown`. A volume
+mounted elsewhere gets no such care. It is `unknown` when it
 has no record, when the record does not hash to its name, when it is a
 symlink, not a directory, not named by a digest, writable by others or
 owned by someone else, and when the journal path cannot be reached for
@@ -828,7 +837,8 @@ tracker request is waiting on the network.
   the ones under the current cache home and leaves the deleting to the
   user. It cannot judge a directory without a `journal` record: one
   written by an earlier version, or one that only holds an Asana file. A
-  journal on a volume that is not mounted is listed as gone. An earlier
+  journal on a detached volume is listed as gone when the volume was
+  mounted outside `/Volumes`, `/media`, `/mnt` and `/run/media`. An earlier
   version's `.cache/quire` and `.cache/asana` stay in the journal in the
   same way.
 - A watcher compares the cache name each cycle. If the journal's

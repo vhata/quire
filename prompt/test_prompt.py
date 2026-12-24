@@ -1508,6 +1508,7 @@ PY
             printf() { echo wrapped; }
             sha256sum() { echo wrapped; }
             shasum() { echo wrapped; }
+            function /bin/pwd { echo /wrapped; }
         """ + script
         self.assertEqual(self.bash(wrapped, base / "plain", env=env), (0, named[0] + "\n\0", ""))
         # The name is taken from the bytes of the path, valid text or not.
@@ -1595,6 +1596,9 @@ PY
         self.assertEqual(sorted(path.name for path in (self.cache_home / "quire").iterdir()),
                          sorted([self.cache.name, cache.name]))
         self.assertEqual((cache / "journal").read_bytes(), os.fsencode(real))
+        # A function named like the command that reads the name on disk changes nothing.
+        self.assertEqual(self.bash("function /bin/pwd { echo /wrapped; }\n" + named, base / "JOURNAL", env=env),
+                         (0, f"{cache}\n", ""))
         # One cache has one lock, so the spellings cannot have a worker each.
         with (cache / "registration").open("a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
@@ -1635,6 +1639,12 @@ PY
                 refresh.prepare_cache(root)
                 self.assertEqual((record.lstat().st_ino, record.lstat().st_mtime_ns),
                                  (before.st_ino, before.st_mtime_ns))
+        # A record that others could read is made private again.
+        record = self.cache_of(roots[0]) / "journal"
+        record.chmod(0o644)
+        refresh.prepare_cache(roots[0])
+        self.assertEqual((stat.S_IMODE(record.lstat().st_mode), record.read_bytes()),
+                         (0o600, os.fsencode(roots[0])))
         # Every mode of the worker writes it, whatever the locale.
         # The last name is the one that is not UTF-8, where there is one.
         for root, mode in ((roots[4], []), (roots[-1], ["--diagnose"])):
@@ -1783,6 +1793,49 @@ PY
         self.assertEqual((status, errors), (0, ""))
         self.assertEqual(output, "".join(lines).replace(str(quire), str(linked / "quire")))
 
+    def test_journal_on_a_volume_that_may_be_unmounted_is_not_called_gone(self):
+        base = Path(os.path.realpath(self.base))
+        volumes, disk = base / "Volumes", base / "Volumes/Disk"
+        roots = [disk / "journal", disk / "deep/er/journal", base / "elsewhere/journal"]
+        names = []
+        for root in roots:
+            root.mkdir(parents=True)
+            (root / "quire.toml").write_text('[inf]\nvisibility="always"\n')
+            names.append(refresh.prepare_cache(root).name)
+        self.cache.rmdir()
+
+        def listed(mounted=()):
+            output = io.StringIO()
+            with patch.object(refresh, "MOUNT_PARENTS", (str(volumes), "/absent")), \
+                    patch.object(refresh.os.path, "ismount", side_effect=lambda path: Path(path) in mounted), \
+                    redirect_stdout(output):
+                refresh.stale_caches()
+            lines = output.getvalue().splitlines()
+            verdicts = {line.split("/")[-1]: line.split(":")[0] for line in lines[:-1:2]}
+            return [verdicts.get(name, "used") for name in names], lines[1:-1:2]
+
+        self.assertEqual(listed()[0], ["used"] * 3)
+        # The volume is detached: its directory under the mount parent is gone.
+        shutil.rmtree(disk)
+        shutil.rmtree(base / "elsewhere")
+        verdicts, reasons = listed()
+        self.assertEqual(verdicts, ["unknown", "unknown", "stale"])
+        self.assertEqual(sorted(reasons), sorted(
+            [f"    journal {root} is not there, and may be on a volume that is not mounted" for root in roots[:2]]
+            + [f"    journal {roots[2]} is gone"]))
+        # An empty directory left where the volume was mounted says no more.
+        disk.mkdir()
+        self.assertEqual(listed()[0], ["unknown", "unknown", "stale"])
+        # With a volume mounted above where the journal was, it is gone.
+        self.assertEqual(listed(mounted=[disk])[0], ["stale"] * 3)
+        (disk / "deep").mkdir()
+        self.assertEqual(listed(mounted=[disk / "deep"])[0], ["unknown", "stale", "stale"])
+        # A mount point at or above the parent itself does not count.
+        self.assertEqual(listed(mounted=[volumes, base])[0], ["unknown", "unknown", "stale"])
+        # A journal that is there without its configuration is judged as anywhere.
+        roots[0].mkdir()
+        self.assertEqual(listed()[0], ["stale", "unknown", "stale"])
+
     def test_stale_caches_needs_a_cache_home_it_can_trust(self):
         root = self.base / "garden"
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
@@ -1846,10 +1899,19 @@ PY
                     self.assertNotIn("Errno", errors)
             finally:
                 restore()
+        # So is everything above it, as for the worker, which would have to
+        # create the cache home there.
         (self.base / "a file").write_text("")
         (self.base / "dangles").symlink_to(self.base / "nowhere")
         for home, reason in ((self.base / "a file", "it must be a directory you own"),
-                             (self.base / "dangles", "is a symlink whose target does not exist")):
+                             (self.base / "a file/sub/caches", "it must be a directory you own"),
+                             (self.base / "dangles", "is a symlink whose target does not exist"),
+                             (self.base / "dangles/sub/caches", "is a symlink whose target does not exist")):
+            worker = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root], capture_output=True,
+                                    text=True, timeout=5, env=dict(os.environ, XDG_CACHE_HOME=str(home)))
+            self.assertEqual(worker.returncode, 2)
+            self.assertIn(f"cannot use the cache: refusing to use {home}:", worker.stderr)
+            self.assertIn(reason, worker.stderr)
             status, output, errors = self.stale_caches(XDG_CACHE_HOME=str(home))
             self.assertEqual((status, output), (2, ""))
             self.assertIn(f"cannot use the cache: refusing to use {home}:", errors)
@@ -1858,6 +1920,11 @@ PY
                 self.assertRaises(refresh.CacheError) as refused:
             refresh.stale_caches()
         self.assertIn(f"refusing to use {self.cache_home}:", str(refused.exception))
+        with patch.dict(os.environ, XDG_CACHE_HOME=str(self.base / "absent/deeper")), \
+                patch.object(refresh.os, "geteuid", return_value=os.geteuid() + 1), \
+                self.assertRaises(refresh.CacheError) as refused:
+            refresh.stale_caches()
+        self.assertIn(f"{self.base} is not a directory you own", str(refused.exception))
         bare = {key: value for key, value in os.environ.items() if key not in ("XDG_CACHE_HOME", "HOME")}
         result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", "--stale-caches"], env=bare,
                                 capture_output=True, text=True, timeout=5)

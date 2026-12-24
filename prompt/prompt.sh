@@ -61,10 +61,11 @@ _quire_prompt_cache() {
 # usually ignores case, so `Garden` and `garden` are one directory, and the
 # builtin would keep whichever was typed. /bin/pwd asks the kernel, as
 # `resolved` in refresh.py does with F_GETPATH. Change the two together.
+# `command` skips a function of that name, which Bash lets a shell define.
 # This runs one command, so call it at registration and never from the hook.
 _quire_prompt_path() {
     if [[ $1 == -P && $OSTYPE == darwin* ]]; then
-        REPLY=$(CDPATH='' builtin cd -P -- "$2" >/dev/null && { /bin/pwd -P 2>/dev/null || builtin pwd -P; } &&
+        REPLY=$(CDPATH='' builtin cd -P -- "$2" >/dev/null && { command /bin/pwd -P 2>/dev/null || builtin pwd -P; } &&
                 builtin printf x) || return 1
     else
         REPLY=$(CDPATH='' builtin cd "$1" -- "$2" >/dev/null && builtin pwd "$1" && builtin printf x) || return 1

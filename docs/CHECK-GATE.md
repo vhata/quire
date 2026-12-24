@@ -463,8 +463,8 @@ superseded run. Local pushes never wait for these checks.
   with a newline inside and at the end, spaces, a tab, an accent and,
   where the file system allows, bytes that are not UTF-8, hash to the
   directory's name, have mode 0600, stay untouched when unchanged and be
-  replaced when damaged, empty, a FIFO or a symlink, without writing
-  through the link. `--stale-caches` is run in two locales over a cache
+  replaced when damaged, empty, a FIFO, a symlink or readable by others,
+  without writing through the link. `--stale-caches` is run in two locales over a cache
   home that holds one journal in use, five stale ones and each kind of
   entry it cannot judge, among them a symlink to a directory that would
   be stale if followed. Its output must match line for line, and the
@@ -472,8 +472,14 @@ superseded run. Local pushes never wait for these checks.
   unchanged afterwards, modification times and inode numbers included.
   It must create nothing under a missing cache home, exit with 2 for a
   `quire` that is a symlink, a file or writable by others, for a cache
-  home that is a file or a dangling symlink, for a missing `HOME` and
-  when given a directory or another mode.
+  home that is or lies under a file or a dangling symlink, where the
+  worker must refuse the same value, for a missing `HOME` and when given
+  a directory or another mode. With a temporary directory standing in
+  for `/Volumes` and mount points simulated, a missing journal must be
+  `unknown` unless a volume is mounted between that directory and the
+  journal. No test detaches a real volume. A function named `/bin/pwd`
+  must not change the cache Bash names, which only the macOS run
+  exercises.
 
 ## What the gate cannot see
 

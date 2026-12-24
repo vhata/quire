@@ -56,6 +56,10 @@ INVALID_STATUS = 3
 RECORD = "journal"
 # No path is longer than this, so a larger file is not a record.
 RECORD_BYTES = 1 << 16
+# Where removable and network volumes are usually mounted. --stale-caches
+# does not call a journal under one of these gone unless a volume is
+# mounted above where it was.
+MOUNT_PARENTS = ("/Volumes", "/media", "/mnt", "/run/media")
 
 
 @dataclass
@@ -665,9 +669,15 @@ def record_journal(cache, journal):
     reads back as it was. The digest of the file is the directory's name,
     which tells a whole record from a damaged or foreign one. It is
     written when missing or different and replaced whole, like `counts`.
+    A record that others could read or write is replaced too, so the file
+    is always this user's alone.
     """
     path = cache / RECORD
-    if read_record(path) == journal:
+    try:
+        private = stat.S_IMODE(os.lstat(path).st_mode) & 0o077 == 0
+    except OSError:
+        private = False
+    if private and read_record(path) == journal:
         return
     try:
         replace_file(path, journal)
@@ -677,6 +687,30 @@ def record_journal(cache, journal):
         pass
 
 
+def existing_above(base):
+    """Return the cache home, or the nearest path above it that exists.
+
+    Raise CacheError when a cache home could not be made there. Every mode
+    calls this first, also the one that creates nothing, so they all
+    refuse the same values.
+    """
+    parent = base
+    while not os.path.exists(parent):
+        # makedirs would report a symlink to nothing as a file that exists.
+        if os.path.islink(parent):
+            raise CacheError(f"refusing to use {base}: {parent} is a symlink whose target does not exist")
+        parent = parent.parent
+    # Create nothing in a directory that belongs to someone else. A root
+    # shell that keeps the user's HOME would leave them a cache home that
+    # their own worker then refuses.
+    if os.stat(parent).st_uid != os.geteuid():
+        raise CacheError(f"refusing to use {base}: {parent} is not a directory you own")
+    if parent != base and not os.path.isdir(parent):
+        # A file stands where a directory above the cache home should be.
+        raise CacheError(f"refusing to use {base}: it must be a directory you own")
+    return parent
+
+
 def prepare_cache(root):
     journal = os.fsencode(resolved(root))
     cache = cache_home() / "quire" / sha256(journal).hexdigest()
@@ -684,17 +718,7 @@ def prepare_cache(root):
     # symlink to another disk. It only has to be theirs, so a shared
     # directory such as /tmp is refused.
     base = cache.parent.parent
-    # Create nothing in a directory that belongs to someone else. A root
-    # shell that keeps the user's HOME would leave them a cache home that
-    # their own worker then refuses.
-    parent = base
-    while not os.path.exists(parent):
-        # makedirs would report a symlink to nothing as a file that exists.
-        if os.path.islink(parent):
-            raise CacheError(f"refusing to use {base}: {parent} is a symlink whose target does not exist")
-        parent = parent.parent
-    if os.stat(parent).st_uid != os.geteuid():
-        raise CacheError(f"refusing to use {base}: {parent} is not a directory you own")
+    existing_above(base)
     try:
         os.makedirs(base, 0o700, exist_ok=True)
     except (FileExistsError, NotADirectoryError):
@@ -723,6 +747,24 @@ def printable(text):
     # ASCII without control characters as it is, anything else escaped,
     # because a recorded path is data and goes to a terminal.
     return text if text.isascii() and text.isprintable() else ascii(text)
+
+
+def perhaps_unmounted(journal):
+    """Say whether a missing journal may be on a volume that is not mounted.
+
+    That is so when its path is under one of MOUNT_PARENTS and no
+    directory between the two is a mount point. With a volume mounted
+    above where the journal was, its absence is a fact about that volume.
+    """
+    for parent in MOUNT_PARENTS:
+        if journal.startswith(parent + "/"):
+            above = os.path.dirname(journal)
+            while above != parent:
+                if os.path.ismount(above):
+                    return False
+                above = os.path.dirname(above)
+            return True
+    return False
 
 
 def judge_cache(name, quire_fd):
@@ -767,6 +809,8 @@ def judge_cache(name, quire_fd):
         try:
             os.stat(path)
         except (FileNotFoundError, NotADirectoryError):
+            if path == journal and perhaps_unmounted(journal):
+                return "unknown", f"{shown} is not there, and may be on a volume that is not mounted"
             return "stale", f"{shown} {missing}"
         except (OSError, ValueError) as exc:
             code = errno.errorcode.get(exc.errno, exc.errno) if isinstance(exc, OSError) else type(exc).__name__
@@ -789,9 +833,9 @@ def stale_caches():
     """
     quire = cache_home() / "quire"
     base = quire.parent
-    for path in (base, quire):
-        if os.path.islink(path) and not os.path.exists(path):
-            raise CacheError(f"refusing to use {base}: {path} is a symlink whose target does not exist")
+    if existing_above(base) != base:
+        print(f"No cache directories: {printable(str(quire))} does not exist.")
+        return
     try:
         status = os.stat(base)
         if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.geteuid():
