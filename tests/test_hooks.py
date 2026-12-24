@@ -187,17 +187,36 @@ class GateTests(unittest.TestCase):
         result = self.gate(self.outer)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def git(self, *args, check=True):
+        result = subprocess.run(["git", *args], cwd=self.outer, env=self.env, check=check,
+                                capture_output=True, text=True, timeout=120)
+        self.assertNotIn(self.token, result.stdout + result.stderr)
+        return result
+
     def test_a_tracked_file_in_the_skipped_directory_fails(self):
-        tracked = self.outer / ".claude/worktrees/tracked.md"
-        tracked.write_text("tracked\n")
-        self.addCleanup(tracked.unlink)
-        for args in (("add", "-f"), ("rm", "-q", "--cached")):
-            subprocess.run(["git", *args, "--", tracked], cwd=self.outer, env=self.env,
-                           check=True, capture_output=True, timeout=30)
-            if args[0] == "add":
-                result = self.gate(self.outer)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Git tracks files under .claude/worktrees", result.stdout + result.stderr)
+        # Gitleaks and the whitespace walk skip these files, so only the
+        # repository checks can refuse them: by the index in a checkout and
+        # by presence in a snapshot. Ruff reads .gitignore only inside a
+        # repository, so in a snapshot it gets to the unused import first.
+        files = self.plant(self.outer / ".claude/worktrees")
+        head = self.git("rev-parse", "HEAD").stdout
+        for message, path in files.items():
+            with self.subTest(path=path.name):
+                self.addCleanup(self.git, "rm", "-q", "--cached", "--ignore-unmatch", "--", path)
+                self.git("add", "-f", "--", path)
+                try:
+                    result = self.gate(self.outer)
+                    commit = self.git("-c", "core.hooksPath=.githooks", "commit", "-qm", "Reject",
+                                      check=False)
+                finally:
+                    self.git("rm", "-q", "--cached", "--ignore-unmatch", "--", path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Git tracks files under .claude/worktrees",
+                              result.stdout + result.stderr)
+                self.assertNotEqual(commit.returncode, 0)
+                self.assertIn("F401" if message == "F401" else ".claude/worktrees is in the snapshot",
+                              commit.stdout + commit.stderr)
+                self.assertEqual(self.git("rev-parse", "HEAD").stdout, head)
 
     def test_a_worktree_is_checked_in_full_from_inside(self):
         clean = self.gate(self.inner)

@@ -44,11 +44,19 @@ class InteractiveShellTests(unittest.TestCase):
         (root / "NOW.md").write_text(f"focus of {label}\n")
         (root / "inbox.md").write_text("# Inbox\n")
         (root / "quire.toml").write_text(f'[{label}]\nvisibility="always"\n')
-        for args in (["git", "init", "-q"], ["git", "add", "."], ["git", "commit", "-qm", "Seed"],
-                     [sys.executable, "-B", TOOLKIT / "prompt/refresh.py", root]):
-            subprocess.run(args, cwd=root, env=self.env, check=True, capture_output=True, timeout=SECONDS)
+        self.run_in(root, "git", "init", "-q")
+        self.run_in(root, "git", "add", ".")
+        self.refresh(root)
         self.assertTrue((root / ".cache/quire/counts").is_file())
         return root
+
+    def run_in(self, root, *args):
+        subprocess.run(args, cwd=root, env=self.env, check=True, capture_output=True, timeout=SECONDS)
+
+    def refresh(self, root):
+        """Commit the tracked notes, so no dirty mark appears, and write the cache."""
+        self.run_in(root, "git", "commit", "-qam", "Notes")
+        self.run_in(root, sys.executable, "-B", TOOLKIT / "prompt/refresh.py", root)
 
     def start(self, rcfile):
         pid, fd = pty.fork()
@@ -64,16 +72,24 @@ class InteractiveShellTests(unittest.TestCase):
 
     def stop(self):
         """End the shell on every path. A reaped process id may belong to another process."""
-        os.close(self.fd)
-        if self.reaped:
-            return
-        # The shell leads its own session and process group.
-        for kill in (os.killpg, os.kill):
+        if not self.reaped:
+            # The shell leads its own session and process group. A command
+            # it is waiting for has the terminal's foreground group instead.
+            groups = {self.pid}
             try:
-                kill(self.pid, signal.SIGKILL)
+                groups.add(os.tcgetpgrp(self.fd))
             except OSError:
                 pass
-        os.waitpid(self.pid, 0)
+            for group in groups - {0, os.getpgrp()}:
+                try:
+                    os.killpg(group, signal.SIGKILL)
+                except OSError:
+                    pass
+        # Close the terminal before waiting. On macOS a session leader does
+        # not finish exiting while its terminal still holds unread output.
+        os.close(self.fd)
+        if not self.reaped:
+            os.waitpid(self.pid, 0)
 
     def text(self):
         return self.transcript.decode(errors="replace").replace("\r", "")
@@ -126,6 +142,11 @@ quire_add '{garden}' --prompt
         for number, command in enumerate(commands, 2):
             os.write(self.fd, command.encode() + b"\n")
             self.wait_for_prompts(number)
+            if number == 2:
+                # Only Quire's hook rereads the caches. Without it the next
+                # prompts would repeat the badges drawn at registration.
+                (garden / "projects/one/TODO.md").write_text("- [ ] Visit\n- [ ] Return\n")
+                self.refresh(garden)
         os.write(self.fd, b"exit\n")
         status = self.exit_status()
         text = self.text()
@@ -133,10 +154,12 @@ quire_add '{garden}' --prompt
 
         # Each prompt follows a run of the earlier hook and shows the badges
         # in registration order, which here differs from alphabetical order.
+        # The second task appears in the prompts drawn after the refresh.
+        badges = ["[trv 1] [gdn 1] "] * 2 + ["[trv 1] [gdn 2] "] * 2
         drawn = re.findall(r"^(.*)" + re.escape(PROMPT), text, re.MULTILINE)
-        self.assertEqual(drawn, ["[trv 1] [gdn 1] "] * 4, text)
-        for run in range(1, 5):
-            self.assertIn(f"hook {run}\n[trv 1] [gdn 1] {PROMPT}", text)
+        self.assertEqual(drawn, badges, text)
+        for run, shown in enumerate(badges, 1):
+            self.assertIn(f"hook {run}\n{shown}{PROMPT}", text)
         self.assertNotIn("hook 5", text)
         # The terminal can echo typed text twice when it arrives before
         # Readline is ready, so only what each command printed is compared.

@@ -41,6 +41,16 @@ def whitespace_problems(root):
     return problems
 
 
+def tracked_worktree_files(root):
+    env = {name: value for name, value in os.environ.items()
+           if not name.startswith("GIT_") or name.startswith("GIT_CONFIG_")}
+    # Where the file system ignores case, the index can hold another
+    # spelling of the directory for files that are on disk inside it.
+    listed = subprocess.run(["git", "ls-files", "-z", "--", f":(icase){WORKTREES}"], cwd=root,
+                            env=env, check=True, capture_output=True, text=True, timeout=30)
+    return [name for name in listed.stdout.split("\0") if name]
+
+
 class RepositoryTests(unittest.TestCase):
     def test_checks_run_on_pull_requests_only(self):
         workflow = ROOT / ".github/workflows/check.yml"
@@ -75,10 +85,27 @@ class RepositoryTests(unittest.TestCase):
         if not (ROOT / ".git").exists():
             self.assertFalse((ROOT / WORKTREES).exists(), f"{WORKTREES} is in the snapshot")
             return
-        env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
-        tracked = subprocess.run(["git", "ls-files", "-z", "--", WORKTREES], cwd=ROOT, env=env,
-                                 check=True, capture_output=True, text=True, timeout=30).stdout
-        self.assertEqual(tracked, "", f"Git tracks files under {WORKTREES}")
+        self.assertEqual(tracked_worktree_files(ROOT), [], f"Git tracks files under {WORKTREES}")
+
+    def test_tracked_worktree_files_are_found_whatever_their_case(self):
+        temp = tempfile.TemporaryDirectory(prefix="quire repository ")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=root, env=env, check=True,
+                                  capture_output=True, text=True, timeout=30).stdout.strip()
+
+        git("init", "-q")
+        (root / "note.md").write_text("note\n")
+        blob = git("hash-object", "-w", "note.md")
+        # Index entries only, as a case-insensitive file system would show
+        # each of these names for a file on disk under .claude/worktrees/.
+        names = [".claude/worktrees/t/note.md", ".Claude/Worktrees/t/note.md"]
+        for name in [*names, "notes/.claude/worktrees/note.md", ".claude/note.md", "note.md"]:
+            git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+        self.assertCountEqual(tracked_worktree_files(root), names)
 
     def test_skill(self):
         text = (SKILL / "SKILL.md").read_text()
