@@ -32,6 +32,15 @@ On macOS, run the gate with `TMPDIR=/private/tmp`. Git resolves the
 `/var` symlink in temporary worktree paths, so the hook tests need a
 physical path to compare the tools directory with Git's working directory.
 
+`./tools/install-checks` only supports Linux x86-64, and `~/.venv/default`
+may have no `pip`. On macOS, install ShellCheck and Gitleaks with Homebrew,
+then put the pinned Python tools where `./check` looks for them:
+
+    uv pip install --python ~/.venv/default/bin/python \
+        --target .cache/check-tools PyYAML==6.0.3 ruff==0.17.8
+
+An older `ruff` elsewhere on `PATH` fails with an invalid `py314` target.
+
 ## Keeping this current
 
 When you learn something that cost you more than a few minutes to work out — a
