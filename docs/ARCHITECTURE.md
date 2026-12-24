@@ -288,14 +288,17 @@ outlive a killed Bash, so the check runs in a session of its own and the
 worker kills that process group when the time runs out.
 
 A signal sent to the worker's process group does not reach that session.
-While a check runs, the worker therefore handles `SIGTERM`: it kills the
-check's process group, restores the earlier handler and sends itself the
-signal again, so it still dies of `SIGTERM`. The handler is set only for
-the length of the check and only on the main thread. `SIGINT` ends the
+While a check runs, the worker therefore handles `SIGTERM` and `SIGHUP`:
+it kills the check's process group, restores the earlier handler and sends
+itself the signal again, so it still dies of the signal. The earlier
+handlers are read before the worker's is set, and a signal that was
+ignored, such as `SIGHUP` under `nohup`, stays ignored and ends nothing.
+The handler is set only for the length of the check and only on the main
+thread, and the earlier ones return afterwards. `SIGINT` ends the
 check through the same cleanup as a timeout. `SIGKILL` cannot be handled,
 so a worker killed that way during a check that hangs leaves that one
-Bash and its Git running, as does a `SIGTERM` in the moment between
-starting Bash and recording it.
+Bash and its Git running, as does a `SIGTERM` or `SIGHUP` in the moment
+between starting Bash and recording it.
 
 A skipped check, one that cannot start, one that times out and one that
 ends with a status other than 0 to 3 all leave the field out. After each

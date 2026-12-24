@@ -212,8 +212,12 @@ superseded run. Local pushes never wait for these checks.
   cycles, and a one-time refresh must print it. A stand-in Git that
   answers nothing must cost one time limit, start no check and be gone
   afterwards. One that hangs only on the check's question must be gone
-  after the check times out, and after `SIGTERM` to a one-time refresh,
-  which must still die of the signal. Git reads slower than one limit
+  after the check times out, and after `SIGTERM` and `SIGHUP` to a
+  one-time refresh, which must still die of the signal. In the test
+  process, a handler set before the check must be back after it, an
+  ignored `SIGHUP` must stay ignored during it, a `SIGTERM` delivered as
+  the handler is set must reach the earlier handler once, and the check
+  must run from a second thread. Git reads slower than one limit
   must leave the mark in place. A failing `protect`, as without Gitleaks,
   fails these tests with its own message. These tests wait on real time
   limits of one to two seconds, and none covers `SIGKILL`.

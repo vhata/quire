@@ -354,8 +354,9 @@ def checks_off(root, label):
         # outlives a Bash that is killed. A session of its own lets a
         # check that runs out of time be ended whole. A signal sent to the
         # worker's process group no longer reaches that session, so SIGTERM
-        # ends the check before it ends the worker. Python only lets its
-        # main thread set a handler.
+        # and SIGHUP end the check before they end the worker. Python only
+        # lets its main thread set a handler. A signal that is ignored, or
+        # handled outside Python, is left as it is.
         running = []
 
         def end_check():
@@ -367,14 +368,25 @@ def checks_off(root, label):
                         pass
 
         def terminated(signum, _frame):
+            # Hand the signal back to whatever handled it before. Nothing
+            # here may raise, or the worker would outlive the signal.
             end_check()
-            signal.signal(signum, previous or signal.SIG_DFL)
-            os.kill(os.getpid(), signum)
+            try:
+                signal.signal(signum, previous.get(signum, signal.SIG_DFL))
+                os.kill(os.getpid(), signum)
+            except (OSError, ValueError, TypeError):
+                pass
 
-        handled = threading.current_thread() is threading.main_thread()
-        if handled:
-            previous = signal.signal(signal.SIGTERM, terminated)
+        # Read the earlier handlers before any of ours can run.
+        previous = {}
+        if threading.current_thread() is threading.main_thread():
+            for signum in (signal.SIGTERM, signal.SIGHUP):
+                earlier = signal.getsignal(signum)
+                if earlier is signal.SIG_DFL or callable(earlier):
+                    previous[signum] = earlier
         try:
+            for signum in previous:
+                signal.signal(signum, terminated)
             running.append(subprocess.Popen(
                 ["bash", "-c", script, "bash", str(PROTECTION.parent), label], cwd=root, env=env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -385,8 +397,8 @@ def checks_off(root, label):
             end_check()
             for process in running:
                 process.wait()
-            if handled:
-                signal.signal(signal.SIGTERM, previous or signal.SIG_DFL)
+            for signum, earlier in previous.items():
+                signal.signal(signum, earlier)
     except subprocess.TimeoutExpired:
         return False, "timed out"
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

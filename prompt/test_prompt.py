@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -2147,9 +2148,10 @@ Path('.cache/quire/stop').touch()
         # The first read times out and the check is not started after it.
         path, pids = self.hanging_git()
         started = time.monotonic()
-        with patch.object(refresh, "GIT_SECONDS", 2), patch.object(refresh, "checks_off", side_effect=AssertionError):
+        with patch.object(refresh, "GIT_SECONDS", 3), patch.object(refresh, "checks_off", side_effect=AssertionError):
             self.assertEqual(self.checks(root, PATH=path), ([], "[inf 1] > "))
-        self.assertLess(time.monotonic() - started, 3.5)
+        # Two limits would be six seconds.
+        self.assertLess(time.monotonic() - started, 5.5)
         self.assertEqual(self.trackers[0].check_failure, "a Git read timed out")
         self.assert_gone(pids, 1)
 
@@ -2159,13 +2161,13 @@ Path('.cache/quire/stop').touch()
         real = refresh.git_state
 
         def slow(path):
-            time.sleep(1.5)
+            time.sleep(3.2)
             return real(path)
 
         # Reads that take longer than one limit between them, and a check
-        # that then needs most of a limit itself.
-        delayed = self.stand_in("bash", f'sleep 0.7\nexec "{shutil.which("bash")}" "$@"')
-        with patch.object(refresh, "GIT_SECONDS", 1.4), patch.object(refresh, "git_state", side_effect=slow):
+        # that then needs some of a limit itself.
+        delayed = self.stand_in("bash", f'sleep 0.5\nexec "{shutil.which("bash")}" "$@"')
+        with patch.object(refresh, "GIT_SECONDS", 3), patch.object(refresh, "git_state", side_effect=slow):
             self.assertEqual(self.checks(root, PATH=delayed), ([str(root), "1"], "[inf 1 unchecked] > "))
         self.assertIsNone(self.trackers[0].check_failure)
 
@@ -2173,20 +2175,73 @@ Path('.cache/quire/stop').touch()
         root = self.protected("infra", "always")
         (root / "quire.toml").write_text('[inf]\nvisibility="always"\n')
         path, pids = self.hanging_git("*--git-path*")
+        for number, signum in enumerate((signal.SIGTERM, signal.SIGHUP), 1):
+            with self.subTest(signum=signum), self.own_git_settings():
+                worker = subprocess.Popen([sys.executable, "-B", HERE / "refresh.py", root],
+                                          env={**os.environ, "PATH": path}, stderr=subprocess.PIPE)
+                self.addCleanup(worker.stderr.close)
+                self.addCleanup(worker.kill)
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline and not (pids.exists() and len(pids.read_text().split()) == number):
+                    time.sleep(0.05)
+                worker.send_signal(signum)
+                # The worker still dies of the signal, as it did without a handler.
+                self.assertEqual(worker.wait(20), -signum)
+                self.assertEqual(worker.stderr.read(), b"")
+                self.assert_gone(pids, number)
+
+    def test_commit_check_gives_signals_back_to_their_handlers(self):
+        root = self.protected("infra", "always")
+        (root / ".git/hooks/pre-commit").unlink()
+        received = []
+
+        def mine(signum, _frame):
+            received.append(signum)
+
+        for signum, handler in ((signal.SIGTERM, mine), (signal.SIGHUP, signal.SIG_IGN)):
+            self.addCleanup(signal.signal, signum, signal.signal(signum, handler))
+        real_popen, real_signal = subprocess.Popen, signal.signal
+        during = []
+
+        def started(*args, **options):
+            during.append((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)))
+            return real_popen(*args, **options)
+
+        # While the check runs its handler is in place for a signal that
+        # was handled, and an ignored signal stays ignored. Afterwards
+        # both are as they were.
+        with self.own_git_settings(), patch.object(refresh.subprocess, "Popen", side_effect=started):
+            self.assertEqual(refresh.checks_off(root, "inf"), (True, None))
+        self.assertEqual(len(during), 1)
+        self.assertNotIn(during[0][0], (mine, signal.SIG_DFL, signal.SIG_IGN))
+        self.assertIs(during[0][1], signal.SIG_IGN)
+        self.assertEqual((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)), (mine, signal.SIG_IGN))
+        self.assertEqual(received, [])
+
+        # A signal that arrives the moment the handler is set goes on to
+        # the earlier handler, once, and leaves that handler in place.
+        def deliver(signum, handler):
+            earlier = real_signal(signum, handler)
+            if signum == signal.SIGTERM and handler is not mine and not received:
+                received.append("sent")
+                os.kill(os.getpid(), signum)
+            return earlier
+
+        with self.own_git_settings(), patch.object(refresh.signal, "signal", side_effect=deliver):
+            answer = refresh.checks_off(root, "inf")
+        self.assertEqual(received, ["sent", signal.SIGTERM])
+        self.assertIs(signal.getsignal(signal.SIGTERM), mine)
+        # The check was not yet running, so nothing was killed.
+        self.assertEqual(answer, (True, None))
+
+        # A thread other than the main one cannot set handlers and runs
+        # the check without them.
+        answers = []
         with self.own_git_settings():
-            worker = subprocess.Popen([sys.executable, "-B", HERE / "refresh.py", root],
-                                      env={**os.environ, "PATH": path}, stderr=subprocess.PIPE)
-        self.addCleanup(worker.stderr.close)
-        self.addCleanup(worker.kill)
-        deadline = time.monotonic() + 10
-        while not pids.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertTrue(pids.exists())
-        worker.terminate()
-        # The worker still dies of the signal, as it did without a handler.
-        self.assertEqual(worker.wait(10), -signal.SIGTERM)
-        self.assertEqual(worker.stderr.read(), b"")
-        self.assert_gone(pids, 1)
+            thread = threading.Thread(target=lambda: answers.append(refresh.checks_off(root, "inf")))
+            thread.start()
+            thread.join(30)
+        self.assertEqual(answers, [(True, None)])
 
     def test_unchecked_field_follows_the_resolved_path_and_must_fit(self):
         root = self.protected("infra", "local")
