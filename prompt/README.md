@@ -74,14 +74,14 @@ Any other value, including `0` and an empty one, leaves the badges plain. Every 
 
 ## Refresh and stop
 
-- `--watch` starts a worker with `~/.venv/default/bin/python` and needs no other command. The worker checks that it can write to its cache directory. If it cannot, it says so in your terminal and `--watch` returns 1. It also names a `quire.toml` that does not load, then starts anyway and waits for you to repair the file. Your shell waits for these checks, which costs one Python start for each watched journal in each new terminal, about 40 ms each on the laptop where this was measured. The worker then moves to a session of its own with no terminal and carries on in the background. All terminals watching the same journal share one worker.
+- `--watch` starts a worker with `~/.venv/default/bin/python` and needs no other command. The worker checks that it can write to its cache directory. If it cannot, it says so in your terminal and `--watch` returns 1. It also names a `quire.toml` that does not load, then starts anyway and waits for you to repair the file. If only some sections are invalid it lists each one and refreshes the rest. Your shell waits for these checks, which costs one Python start for each watched journal in each new terminal, about 40 ms each on the laptop where this was measured. The worker then moves to a session of its own with no terminal and carries on in the background. All terminals watching the same journal share one worker.
 - Each cycle the worker checks that the shells registered with it are still running. It knows a shell by its process ID and start time, which it reads from `/proc` on Linux and from the kernel through `libproc` on macOS, so a later process that reuses the ID does not count. On other systems the worker cannot see its shells and exits after five minutes. A quiet terminal still counts, even during a long command. Five minutes after the worker notices the last watching shell has closed, it exits. Registering with `--watch` again during that time keeps it alive. Cache-only prompts never keep a worker running.
-- The watcher reads `quire.toml` each cycle. Changes, including new tracker settings, take effect automatically. Only watch journals whose edits you trust. An invalid file pauses polling and leaves the last cache to go stale. Correct the file to resume. Removing it stops the watcher.
+- The watcher reads `quire.toml` each cycle. Changes, including new tracker settings, take effect automatically. Only watch journals whose edits you trust. A file that is not valid TOML, which a half-typed line usually is not, pauses polling and leaves the last cache to go stale. Correct the file to resume. A file that parses but has [an invalid section](#invalid-sections) loses that section's badge only. Removing the file stops the watcher.
 - Changes to the installed `prompt/refresh.py` take effect on the next cycle. The worker restarts in place and polls its trackers afresh. It retries unreadable files, syntax errors and incomplete copies on later cycles. A copy counts as complete when it ends with the comment line that closes `refresh.py`, so a worker ignores an older version of the file that lacks that line and notes it once in `~/garden/.cache/quire/log`. Stop the worker and register again to run such a version. If an incompatible update crashes at runtime, fix it and run `--watch` registration again. Updates to Bash functions still need a new shell or a fresh `source ~/src/quire/shell.sh`.
 - The watcher keeps running after a failed cycle and records the failure in `~/garden/.cache/quire/log`. If the cache directory is removed, for example by `git clean -fdx`, the watcher recreates it on its next cycle. If a new watcher has already started there, the old one exits.
 - The worker refuses to run when `.cache` or `.cache/quire` is a symlink or is not a directory you own.
 - To stop early, remove the journal from the loop and run `touch ~/garden/.cache/quire/stop`. The watcher exits after the current refresh and sleep. Other journals continue refreshing.
-- For a one-time refresh, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden`.
+- For a one-time refresh, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden`. It exits with 0 after writing every badge, 3 after writing the valid sections and listing the [invalid ones](#invalid-sections), and 2 when it wrote nothing because `quire.toml` does not load or the cache is unusable. Status 1 is an unexpected failure, which prints a Python traceback.
 
 When upgrading from a version without automatic reload, stop the old worker once, wait for it to exit, then reload `shell.sh` and register each journal again with `--watch`.
 
@@ -96,10 +96,11 @@ quire_prompt_enable ~/garden --diagnose
 
 The check runs the worker's interpreter in the foreground, validates `quire.toml` and checks the cache locks. It prints errors in this terminal without starting a watcher, polling trackers or changing your prompt.
 
-- If it reports `cannot load`, correct the indicated configuration error. An existing watcher resumes polling after the fix.
+- If it reports `cannot load`, correct the indicated configuration error. An existing watcher resumes polling after the fix. The check exits with 2.
+- If it lists [invalid sections](#invalid-sections), correct each one. The other badges keep refreshing meanwhile. The check goes on to the cache and the locks, then exits with 3. This list appears even while a watcher is running.
 - If it says that no badge is written for a label because its path cannot be encoded, a directory in that path has a name that is not valid text in your locale. Rename the directory. The other badges are unaffected. This line appears even while a watcher is running, and the watcher notes the label in its log.
 - If it reports `cannot use the cache`, replace the symlink or file at the named path with a directory you own, or remove it and let the worker create one.
-- Read `~/garden/.cache/quire/log` for failures the watcher met while detached. Each line gives the time, the worker PID and the stage. A failure adds the exception type and, for file errors, the path. A badge left out adds its label.
+- Read `~/garden/.cache/quire/log` for failures the watcher met while detached. Each line gives the time, the worker PID and the stage. A failure adds the exception type and, for file errors, the path. A badge left out adds its label. A line starting `config: left out` names the invalid sections without the reasons, which `--diagnose` gives.
 - `Prompt refresh is already running` means another process holds a refresh lock. A watcher or a one-time refresh may be using it.
 - If no refresh is running, start one with `quire_prompt_enable ~/garden --watch`.
 - If it adds that this system does not show when a process started, a watcher there stops after five minutes. Use one-time refreshes instead.
@@ -114,6 +115,12 @@ Each section of [`quire.toml`](quire.toml.example) defines one badge and require
 | `local` | In this quire or its descendants, under a [name Quire knows](#journals-behind-symlinks) |
 | `attention` | Inbox items, a positive tracker count, Git marks, unchecked commits, missing data or stale counts |
 | `off` | Hidden and skipped by the worker |
+
+### Invalid sections
+
+A section with a label, `visibility`, `path` or tracker setting that Quire does not accept, with no `visibility`, or with a setting it does not know, is invalid. Its badge disappears at the next refresh and nothing is read or polled for it, including its tracker. The other sections keep refreshing. `--diagnose`, a one-time refresh and `--watch` registration each list the invalid sections with the reason, and the watcher notes their labels in its log when the list changes. A list names the first 20 and counts the rest, and shows the first 40 characters of a longer label. A false or empty value for `issues` means no tracker, as `asana = false` does. A section restored exactly as it was reuses its last tracker count until the next poll is due.
+
+The whole file fails, and every badge goes stale until it is repaired, when it is not valid TOML or holds a plain setting or an array that is in no section, such as `visibility = "always"` above the first header. A dotted key or inline table there, such as `gdn.visibility = "always"`, is TOML's other spelling of a section and counts as one. TOML does not allow two sections with the same label, so that fails the whole file as well.
 
 ### Journals behind symlinks
 

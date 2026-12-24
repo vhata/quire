@@ -47,20 +47,6 @@ under `${XDG_CACHE_HOME:-~/.cache}/quire/`. Change the writer, the reader,
 the stop file path in the guides and the Asana file location together. Test
 that a committed `counts` file is ignored.
 
-### Q41 — One invalid section of quire.toml stops every badge refreshing
-
-Low. Found while fixing Q38. `load` in [refresh.py](prompt/refresh.py)
-raises on the first invalid entry, so a bad `path`, label or tracker
-setting in one section leaves every row in `counts` to go stale until the
-file is repaired. The launcher and `--diagnose` name only that first entry.
-
-Decide whether the valid sections should keep refreshing. If so, collect
-the errors for each section, write rows for the rest, and report every
-invalid entry from the launcher, the log and `--diagnose`. A file that is
-not valid TOML still fails whole. Test that a half-typed edit to one
-section does not start polling a tracker the user is removing, which is
-why the worker pauses today.
-
 ### Q43 — A journal whose directory name ends in a newline is refused
 
 Low. [bin/journal-git.sh](bin/journal-git.sh) compares
@@ -75,3 +61,17 @@ a badge that reaches the journal through a symlink shows no Git marks.
 Read each path whole and drop only the one newline Git adds. Test a
 journal whose directory name ends in a newline: `protect` enables the
 checks, `dump` captures, and the badge shows its Git marks.
+
+### Q44 — A badge left out for its path does not change the exit status
+
+Low. Found while fixing Q41. A one-time refresh and `--diagnose` in
+[refresh.py](prompt/refresh.py) exit with 3 when a section of `quire.toml`
+is invalid, but with 0 when an entry is left out because the cache file
+cannot encode its path. In both cases a configured badge is missing, and
+a script that checks the status hears of only one. `--diagnose` also
+prints the invalid sections on standard error and the unencodable entries
+on standard output.
+
+Decide whether an unencodable path should return 3 as well and go to
+standard error. If so, change both commands, the tests that expect 0 in
+[test_prompt.py](prompt/test_prompt.py) and the two guides.
