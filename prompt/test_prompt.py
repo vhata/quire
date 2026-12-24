@@ -1,6 +1,8 @@
 """Offline tests. Each test gets a private set of quires and a fresh cache."""
 
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 import fcntl
 import os
 import subprocess
@@ -8,11 +10,26 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import refresh
 
 HERE = Path(__file__).resolve().parent
+
+
+@contextmanager
+def worker_clock(**effects):
+    """Replace the worker's clock functions and leave the time module alone.
+
+    subprocess polls a child with time.sleep() and time.monotonic() when it
+    has a timeout, so patching the module would also run these effects for
+    Git calls and the tests' own helper commands.
+    """
+    clock = SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=time.sleep)
+    for name, effect in effects.items():
+        setattr(clock, name, Mock(side_effect=effect))
+    with patch.object(refresh, "time", clock):
+        yield clock
 
 
 class PromptTests(unittest.TestCase):
@@ -252,9 +269,9 @@ PY
             (cache / "stop").touch()
 
         with patch.object(sys, "argv", ["refresh.py", str(root), "--watch"]), \
-                patch.object(refresh.time, "sleep", side_effect=signal_stop) as sleep:
+                worker_clock(sleep=signal_stop) as clock:
             refresh.main()
-        sleep.assert_called_once()
+        clock.sleep.assert_called_once()
         self.assertFalse(self.counts.exists())
 
     def test_watch_expires_after_last_shell_leaves(self):
@@ -282,8 +299,7 @@ PY
             self.assertLessEqual(now, 3 * refresh.IDLE_SECONDS)
 
         with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
-                patch.object(refresh.time, "monotonic", side_effect=lambda: now), \
-                patch.object(refresh.time, "sleep", side_effect=tick):
+                worker_clock(monotonic=lambda: now, sleep=tick):
             refresh.main()
         self.assertEqual(now, 3 * refresh.IDLE_SECONDS)
         with (self.cache / "lock").open() as lock:
@@ -336,9 +352,9 @@ PY
             (self.cache / "stop").touch()
 
         with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
-                patch.object(refresh.time, "sleep", side_effect=while_running) as sleep:
+                worker_clock(sleep=while_running) as clock:
             refresh.main()
-        sleep.assert_called_once()
+        clock.sleep.assert_called_once()
         self.counts.unlink()
         ready = diagnose()
         self.assertEqual(ready.returncode, 0, ready.stderr)
@@ -376,7 +392,7 @@ PY
                 self.config.write_text(text)
 
         with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
-                patch.object(refresh.time, "sleep", side_effect=edit):
+                worker_clock(sleep=edit):
             refresh.main()
         self.assertFalse(edits)
         self.assertEqual([call.args[3] for call in self.query.call_args_list], ["home", "work"])
@@ -396,7 +412,7 @@ PY
                 (self.cache / "stop").touch()
 
         with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
-                patch.object(refresh.time, "sleep", side_effect=edit):
+                worker_clock(sleep=edit):
             refresh.main()
         self.assertEqual(snapshots[0], snapshots[1])
         self.assertIn(b"\tfixed\t1\t1\t", snapshots[2])
@@ -533,7 +549,7 @@ Path('.cache/quire/stop').touch()
         (self.base / "infra/inbox.md").write_text("# Inbox\n- one\n")
         refresh.refresh(trackers, self.cache)
         self.assertEqual(self.render(), "[inf 1 inbox:1] > ")
-        with patch.object(refresh.time, "time", return_value=1):
+        with worker_clock(time=lambda: 1):
             refresh.refresh(trackers, self.cache)
         self.assertEqual(self.render(), "[inf 1 inbox:1 ~] > ")
 
@@ -635,7 +651,7 @@ Path('.cache/quire/stop').touch()
         for now, display in [(1, "[ctx 1 a?] [inf 1 t?] [gdn 1 i?] > "),
                              (601, "[ctx 1 a?] [inf 1 t1] > "),
                              (1201, "[ctx 1 a?] [inf 1 t1~] [gdn 1 i0~] > ")]:
-            with patch.object(refresh.time, "monotonic", return_value=now):
+            with worker_clock(monotonic=lambda now=now: now):
                 refresh.refresh(trackers, self.cache)
             self.assertEqual(self.render(), display)
 
