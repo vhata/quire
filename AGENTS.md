@@ -55,10 +55,10 @@ An older `ruff` elsewhere on `PATH` fails with an invalid `py314` target.
 - Mark the pull request ready once the review is recorded and its findings
   are fixed or answered. Merging stays with the maintainer.
 - Documentation and notes about how the project is run need no pull request
-  and no review. A commit that changes only this file, the README files or
-  the guides under `docs/`, or that adds or re-sorts `TODO.md` entries, may
-  go straight to `main` after `./check` passes. Removing a `TODO.md` entry
-  happens in the change that does the work. `JOURNAL.md` and `new-quire/`
+  and no review. A commit that changes only this file, `README.md`,
+  `prompt/README.md`, anything under `docs/` or `TODO.md` may go straight to
+  `main` after `./check` passes. An entry whose work is being done leaves
+  `TODO.md` in the change that does the work. `JOURNAL.md` and `new-quire/`
   are instructions that agents carry out, so they count as code.
 - Prefer independent branches to stacked pull requests, and expect open
   branches to conflict in `TODO.md` and the guides as each one merges.

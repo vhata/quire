@@ -9,19 +9,22 @@ recorded on the pull request so it can be read later.
 
 - **Code:** anything under `bin/`, `prompt/`, `journal-hooks/`, `.githooks/`,
   `tools/` and `.github/`, plus `shell.sh`, `setup`, `check` and the tests.
+  `prompt/README.md` is the one exception; it is documentation.
   [JOURNAL.md](../JOURNAL.md) and `new-quire/` count as code too, because
   agents carry out their instructions. These get the full review below.
 - **A coordinator's own work:** code the coordinator wrote, and any commit it
   added or amended on another author's branch.
 - **Documentation and notes about how the project is run:** none, and no pull
-  request. A commit that changes only [AGENTS.md](../AGENTS.md), the README
-  files or the guides under `docs/`, or that adds or re-sorts
-  [TODO.md](../TODO.md) entries, may go straight to `main`. Run `./check`
-  first, because GitHub runs it on pull requests only. Check that each claim
-  matches the code and that links and commands work.
+  request. A commit that changes only these files may go straight to `main`:
+  [AGENTS.md](../AGENTS.md), `README.md`, `prompt/README.md`, anything under
+  `docs/` and [TODO.md](../TODO.md). Run `./check` first, because GitHub runs
+  it on pull requests only. It does not check links or commands in the
+  guides, so check those by hand, and check each claim against the code.
+  When authors work in parallel the coordinator pushes it.
 - **Documentation changed with code:** reviewed with that code, in its pull
-  request. Removing a `TODO.md` entry happens in the change that does the
-  work.
+  request. An entry whose work is being done leaves `TODO.md` in the change
+  that does the work, not in a commit of its own.
+- **Anything not named above** counts as code.
 
 ## The order of work
 
@@ -119,15 +122,16 @@ old one.
   placeholder id `Q?`, and the coordinator numbers it before the branch is
   pushed. Otherwise two branches choose the same next id.
 - Branches that are open at the same time conflict once the first one is
-  squash-merged, whenever both touch neighbouring lines. Every change that
-  removes a `TODO.md` entry or adds a line to the same guide does. Each
-  branch still open then needs `main` merged in, the conflicts resolved, a
+  squash-merged, whenever both touch neighbouring lines. Changes that
+  remove adjacent `TODO.md` entries or add to the same paragraph of a guide
+  do. Each branch that conflicts then needs `main` merged in, the conflicts resolved, a
   fresh `./check` and a new CI run, one branch at a time. Plan for that
   when splitting work, and keep each change's edits to shared files small.
 - Stacked pull requests cost more again: squash-merging the parent makes
-  the child conflict in the same way. Before the parent's branch is deleted,
-  retarget the child to `main` (`gh pr edit <n> --base main`); otherwise
-  GitHub closes the child and it cannot be reopened. Prefer independent
+  the child conflict in the same way. Retarget the child to `main`
+  (`gh pr edit <n> --base main`) before the parent's branch is deleted.
+  Deleting a branch that an open pull request is based on can close that
+  pull request, and it cannot be reopened while its base is gone. Prefer independent
   branches unless the changes truly depend on each other.
 - Remove a branch's worktree once its pull request has merged. Until Q35 in
   `TODO.md` lands, the main checkout's `./check` also scans any worktree
