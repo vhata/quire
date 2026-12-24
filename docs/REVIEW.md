@@ -58,7 +58,8 @@ Verify the description's claims yourself:
 - Reproduce the behaviour the change says it fixes, on the base commit, in a
   disposable journal.
 - Run `./check` on the head commit and read the output. "Before committing"
-  in AGENTS.md has the macOS and worktree settings.
+  in AGENTS.md has the macOS setting, and docs/CHECK-GATE.md says how a
+  worktree finds the check tools.
 - For each new test, break the code it covers and confirm the test fails.
   Do that in a scratch copy or a throwaway worktree.
 - Where the change says behaviour is unchanged, check that on an input the
