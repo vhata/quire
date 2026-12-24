@@ -29,6 +29,10 @@ same checkbox format and counts `- ` lines in `inbox.md`. All three skip
 project directories whose names start with a dot. Archived projects live
 outside `projects/`.
 
+`todo` and `pick` pass each project file to `sed` and `awk` as `./NAME/TODO.md`,
+so a directory name is never read as an option or an awk assignment. Both
+print the name without the prefix.
+
 ### Journal secret checks
 
 [dump](../bin/dump) and [protect](../bin/protect) clear inherited

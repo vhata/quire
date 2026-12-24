@@ -122,18 +122,6 @@ attributes cannot change what is checked. Decide whether to keep the default
 path allowlist and record the choice in the architecture guide. Test each case
 above in [test_quire.py](test_quire.py).
 
-### Q15 — Project directory names reach `sed` as options
-
-Security, medium. [todo](bin/todo) globs `[!.]*/TODO.md` and passes each path
-to `sed` without `--` or a `./` prefix. With GNU sed, which the README asks
-for, a project named `-old` stops the listing with a usage error, and a
-crafted directory name is read as `-e SCRIPT` and runs a command when someone
-lists a hostile journal's tasks.
-
-Glob as `./[!.]*/TODO.md` and strip the prefix for display, or pass `--`. Do
-the same for the awk call in [pick](bin/pick). Test a project whose name
-starts with `-` under GNU sed.
-
 ### Q16 — Old Bash sends every command to the last journal
 
 Bug, medium. Under Bash older than 4.2, such as `/bin/bash` 3.2 on macOS,
