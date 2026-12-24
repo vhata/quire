@@ -232,9 +232,9 @@ temporary file. An entry whose `path` holds a tab, newline, carriage
 return or NUL is invalid, and the file then does not load, like one with
 any other invalid entry. The reader ends a field at a tab and a row at a
 newline, and Bash's `read` drops a NUL, so a row with one of those would
-name another directory. A carriage return would pass the reader. The
-worker refuses it because tools that read text by lines, Python's
-`splitlines` among them, end a line there.
+name another directory. A carriage return would pass the reader and
+is refused as well. Tools that read text by lines, Python's `splitlines`
+among them, end a line there.
 
 Each enabled entry produces one tab-separated row with these fields in
 order, except an entry whose path cannot be encoded for the cache file.

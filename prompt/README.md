@@ -99,7 +99,7 @@ The check runs the worker's interpreter in the foreground, validates `quire.toml
 - If it reports `cannot load`, correct the indicated configuration error. An existing watcher resumes polling after the fix.
 - If it says that no badge is written for a label because its path cannot be encoded, a directory in that path has a name that is not valid text in your locale. Rename the directory. The other badges are unaffected. This line appears even while a watcher is running, and the watcher notes the label in its log.
 - If it reports `cannot use the cache`, replace the symlink or file at the named path with a directory you own, or remove it and let the worker create one.
-- Read `~/garden/.cache/quire/log` for failures the watcher met while detached. Each line gives the time, the worker PID, the stage, the exception type and, for file errors, the path.
+- Read `~/garden/.cache/quire/log` for failures the watcher met while detached. Each line gives the time, the worker PID and the stage. A failure adds the exception type and, for file errors, the path. A badge left out adds its label.
 - `Prompt refresh is already running` means another process holds a refresh lock. A watcher or a one-time refresh may be using it.
 - If no refresh is running, start one with `quire_prompt_enable ~/garden --watch`.
 - If it adds that this system does not show when a process started, a watcher there stops after five minutes. Use one-time refreshes instead.
