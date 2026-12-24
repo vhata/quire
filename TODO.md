@@ -32,30 +32,6 @@ installed agent to run it and confirm the results.
 
 ## Ready
 
-### Q36 — Show a mark on the prompt badge when a journal's commit checks are off
-
-Left over from Q19. [protect](bin/protect) installs hooks in the journal
-that block commits when the Quire checkout is gone, and sets the journal's
-`core.hooksPath` to their absolute path. Some changes still keep Git from
-reaching those hooks, and a plain `git commit` then runs no checks and
-prints nothing:
-
-- the journal is moved or renamed, so the hooks path names the old place;
-- the installed copies are deleted, edited or made non-executable;
-- a working tree's own configuration sets `core.hooksPath`;
-- a file included from `.git/config` after the local value sets it;
-- a journal set up through `core.hooksPath` by an earlier version has lost
-  the directory it names.
-
-[bin/quire](bin/quire) warns about each on the next Quire command in that
-journal and [dump](bin/dump) refuses to commit, but a journal nobody opens
-with a Quire command shows nothing.
-
-Have the refresh worker call or mirror `journal_protection` in
-[bin/journal-protection.sh](bin/journal-protection.sh) and write a flag the
-badge can render, without adding external commands to the renderer. Test
-each case above and document the mark in the prompt guide.
-
 ## Bugs and security
 
 ### Q34 — A committed cache renders invented badges
@@ -84,3 +60,20 @@ invalid entry from the launcher, the log and `--diagnose`. A file that is
 not valid TOML still fails whole. Test that a half-typed edit to one
 section does not start polling a tracker the user is removing, which is
 why the worker pauses today.
+
+### Q42 — A journal whose path holds a newline is reported as unchecked
+
+Low. `journal_protection` in [bin/journal-protection.sh](bin/journal-protection.sh)
+reads the two answers of `git rev-parse --git-path hooks --git-common-dir`
+one line each. With a newline in the journal's real path, the second read
+takes the tail of the first answer, so the two directories never match. In
+a protected journal at `a<newline>b`, every Quire command then warns that
+`core.hooksPath` names a missing directory, [dump](bin/dump) refuses to
+capture, although commits there are checked. The prompt badge shows
+`unchecked` too, but only when `quire.toml` reaches the journal through a
+symlink, because the configuration refuses a path that holds a newline.
+
+Read the two answers apart, for example with two calls or with NUL
+separators where Git offers them, and test a protected journal whose
+directory name holds a newline: no warning, a working `dump` and, with the
+badge configured through a symlink to it, no mark.

@@ -8,9 +8,11 @@ import io
 import itertools
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -2003,6 +2005,428 @@ Path('.cache/quire/stop').touch()
                 self.assertEqual(self.render(), "[inf 1 a1 inbox:1] > ")
         self.assertFalse(list(self.base.rglob("injected")))
 
+    def protected(self, name, visibility="attention"):
+        """Make a committed journal, run protect in it and return its real path."""
+        root = Path(os.path.realpath(self.base)) / name
+        self.journal_command(root, "git", "init", "-q")
+        self.journal_command(root, "git", "add", ".")
+        self.journal_command(root, "git", "commit", "-qm", "Journal")
+        try:
+            self.journal_command(root, HERE.parent / "bin/quire", root, "protect")
+        except subprocess.CalledProcessError as failed:
+            # protect needs Gitleaks. Show its own words instead of a bare status.
+            self.fail(f"protect failed with status {failed.returncode}: {failed.stderr.decode(errors='replace')}")
+        self.trackers = self.configure(f'[inf]\npath="{root}"\nvisibility="{visibility}"')
+        self.assertEqual(self.checks(root)[0], [])
+        return root
+
+    def own_git_settings(self):
+        # The worker drops GIT_ variables, so keep the Git settings of whoever
+        # runs the tests away with an empty home directory instead.
+        home = self.base / "home"
+        home.mkdir(exist_ok=True)
+        return patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home))
+
+    def checks(self, root, **worker):
+        """Refresh, then return the row's fields after the ninth and the prompt.
+
+        Keyword arguments are environment variables for the refresh alone.
+        """
+        with self.own_git_settings(), patch.dict(os.environ, worker):
+            refresh.refresh(self.trackers, self.cache)
+        fields = self.counts.read_text().rstrip("\n").split("\t")
+        self.assertEqual(fields[0], str(root))
+        return fields[9:], self.render()
+
+    def assert_unchecked(self, root):
+        # A journal path with no symlink stands in for the resolved path.
+        self.assertEqual(self.checks(root), ([str(root), "1"], "[inf 1 unchecked] > "))
+
+    def test_moved_journal_is_marked_unchecked(self):
+        old = self.protected("infra")
+        root = old.with_name("renamed")
+        old.rename(root)
+        self.trackers = self.configure(f'[inf]\npath="{root}"\nvisibility="attention"')
+        self.assert_unchecked(root)
+        # protect repairs the path and the next refresh drops the mark.
+        self.journal_command(root, HERE.parent / "bin/quire", root, "protect")
+        self.assertEqual(self.checks(root), ([], "> "))
+
+    def test_deleted_edited_or_unrunnable_hook_is_marked_unchecked(self):
+        root = self.protected("infra")
+        for hook in ("pre-commit", "commit-msg"):
+            installed = root / ".git/hooks" / hook
+            original = installed.read_bytes()
+            for change in ("deleted", "edited", "not executable"):
+                with self.subTest(hook=hook, change=change):
+                    if change == "deleted":
+                        installed.unlink()
+                    elif change == "edited":
+                        installed.write_bytes(original + b"exit 0\n")
+                    else:
+                        installed.chmod(0o644)
+                    self.assert_unchecked(root)
+                    installed.write_bytes(original)
+                    installed.chmod(0o755)
+                    self.assertEqual(self.checks(root), ([], "> "))
+
+    def test_hooks_path_in_worktree_configuration_is_marked_unchecked(self):
+        root = self.protected("infra")
+        (self.base / "other hooks").mkdir()
+        self.journal_command(root, "git", "config", "extensions.worktreeConfig", "true")
+        self.journal_command(root, "git", "config", "--worktree", "core.hooksPath", self.base / "other hooks")
+        self.assert_unchecked(root)
+        self.journal_command(root, "git", "config", "--worktree", "--unset", "core.hooksPath")
+        self.assertEqual(self.checks(root), ([], "> "))
+
+    def test_hooks_path_in_an_included_file_is_marked_unchecked(self):
+        root = self.protected("infra")
+        (self.base / "other hooks").mkdir()
+        (root / ".git/extra").write_text(f"[core]\n\thooksPath = {self.base}/other hooks\n")
+        self.journal_command(root, "git", "config", "include.path", "extra")
+        self.assert_unchecked(root)
+        self.journal_command(root, "git", "config", "--unset", "include.path")
+        self.assertEqual(self.checks(root), ([], "> "))
+
+    def test_lost_hooks_directory_of_an_earlier_version_is_marked_unchecked(self):
+        # Earlier versions pointed core.hooksPath at the toolkit and recorded
+        # nothing else, so protect has not been run here in today's sense.
+        root = Path(os.path.realpath(self.base)) / "infra"
+        self.trackers = self.configure(f'[inf]\npath="{root}"\nvisibility="attention"')
+        self.journal_command(root, "git", "init", "-q")
+        self.journal_command(root, "git", "add", ".")
+        self.journal_command(root, "git", "commit", "-qm", "Journal")
+        self.assertEqual(self.checks(root), ([], "> "))
+        (self.base / "toolkit/journal-hooks").mkdir(parents=True)
+        self.journal_command(root, "git", "config", "core.hooksPath", self.base / "toolkit/journal-hooks")
+        self.assertEqual(self.checks(root), ([], "> "))
+        (self.base / "toolkit").rename(self.base / "moved toolkit")
+        self.assert_unchecked(root)
+
+    def test_unchecked_mark_is_left_off_where_it_does_not_apply(self):
+        root = self.protected("infra", "always")
+        # Commits that the journal's hook blocks are checked in effect, and
+        # Git says so itself.
+        self.journal_command(root, "git", "config", "quire.journalHooks", self.base / "gone/journal-hooks")
+        self.assertEqual(self.checks(root), ([], "[inf 1] > "))
+        # That answer is one the worker knows, so it has nothing to report.
+        self.assertIsNone(self.trackers[0].check_failure)
+        self.assertEqual(list(refresh.check_reports(self.trackers)), [])
+        self.journal_command(root, HERE.parent / "bin/quire", root, "protect")
+        (root / ".git/hooks/pre-commit").unlink()
+        self.assert_unchecked(root)
+        # The mark needs the journal's root, not a directory inside it.
+        self.trackers = self.configure(f'[inf]\npath="{root}/projects"\nvisibility="always"')
+        self.assertEqual(self.checks(root / "projects"), ([], "[inf ? inbox:?] > "))
+        # git = false turns the check off with the other Git reads.
+        self.trackers = self.configure(f'[inf]\npath="{root}"\nvisibility="always"\ngit=false')
+        with patch.object(refresh, "checks_off", side_effect=AssertionError):
+            self.assertEqual(self.checks(root), ([], "[inf 1] > "))
+
+    def test_commit_check_ignores_the_callers_git_and_bash_settings(self):
+        root = self.protected("infra")
+        (root / ".git/hooks/pre-commit").unlink()
+        other = self.base / "garden"
+        self.journal_command(other, "git", "init", "-q")
+        startup = self.base / "startup.sh"
+        startup.write_text("git() { return 1; }\n")
+        # Each of these would answer for another repository or for no Git at
+        # all, and the journal would lose its mark.
+        for name, value in (("GIT_DIR", str(other / ".git")), ("BASH_ENV", str(startup)),
+                            ("BASH_FUNC_git%%", "() { return 1; }"),
+                            ("BASH_FUNC_source%%", "() { return 1; }")):
+            with self.subTest(name=name):
+                self.assertEqual(self.checks(root, **{name: value}), ([str(root), "1"], "[inf 1 unchecked] > "))
+                self.assertIsNone(self.trackers[0].check_failure)
+
+    def test_commit_check_that_cannot_run_is_reported_once(self):
+        root = self.protected("infra", "always")
+        (root / ".git/hooks/pre-commit").unlink()
+        tracker, = self.trackers
+        self.assert_unchecked(root)
+        self.assertEqual(list(refresh.check_reports(self.trackers)), [])
+
+        def reports(**worker):
+            self.assertEqual(self.checks(root, **worker), ([], "[inf 1] > "))
+            return list(refresh.check_reports(self.trackers))
+
+        def working():
+            self.assert_unchecked(root)
+            return list(refresh.check_reports(self.trackers))
+
+        unseen = "so the badge cannot show unchecked commits"
+        self.enterContext(patch.object(refresh, "CHECK_STEADY", 3))
+        for broken, reason in (
+            (patch.object(refresh, "PROTECTION", self.base / "absent.sh"), "cannot find absent.sh"),
+            ({"PATH": str(self.base / "absent")}, "cannot run Bash: FileNotFoundError"),
+            (patch.object(refresh, "git_state", return_value=("-", 0, True)), "a Git read timed out"),
+            ({"PATH": self.stand_in("bash", "exit 7")}, "unexpected status 7"),
+        ):
+            with self.subTest(reason=reason):
+                worker, broken = (broken, ExitStack()) if isinstance(broken, dict) else ({}, broken)
+                with broken:
+                    self.assertEqual(reports(**worker), [f"commit check for inf: {reason}, {unseen}"])
+                    # The same failure on later cycles adds nothing.
+                    self.assertEqual(reports(**worker), [])
+                    # Nor does a check that works on every other cycle.
+                    for _ in range(4):
+                        with ExitStack() as fixed:
+                            fixed.enter_context(patch.object(refresh, "PROTECTION", HERE.parent / "bin/journal-protection.sh"))
+                            fixed.enter_context(patch.object(refresh, "git_state", return_value=("-", 0, False)))
+                            self.assertEqual(working(), [])
+                            self.assertEqual(working(), [])
+                        self.assertEqual(reports(**worker), [])
+                # It is said to run again once it has for three cycles in a row.
+                self.assertEqual([working(), working(), working(), working()],
+                                 [[], [], ["commit check for inf: running again"], []])
+        self.assertIsNone(tracker.check_failure)
+        # Two reasons taking turns are reported once each.
+        with patch.object(refresh, "PROTECTION", self.base / "absent.sh"):
+            first = reports()
+        self.assertEqual(len(first), 1)
+        seen = []
+        for _ in range(3):
+            seen += reports(PATH=str(self.base / "absent"))
+            with patch.object(refresh, "PROTECTION", self.base / "absent.sh"):
+                seen += reports()
+        self.assertEqual(seen, [f"commit check for inf: cannot run Bash: FileNotFoundError, {unseen}"])
+
+        # A one-time refresh has no log and says so in the terminal.
+        (root / "quire.toml").write_text('[inf]\nvisibility="always"\n')
+        with self.own_git_settings():
+            result = subprocess.run(
+                [sys.executable, "-B", HERE / "refresh.py", root], capture_output=True, text=True, timeout=30,
+                env={**os.environ, "PATH": self.stand_in("bash", "exit 7")})
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        self.assertEqual(result.stderr, f"refresh.py: commit check for inf: unexpected status 7, {unseen}\n")
+
+    def test_watcher_logs_a_commit_check_that_cannot_run_once(self):
+        root = self.protected("infra", "always")
+        (root / ".git/hooks/pre-commit").unlink()
+        path = os.environ["PATH"]
+
+        def no_bash():
+            self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[9:], [str(root), "1"])
+            os.environ["PATH"] = str(self.base / "absent")
+
+        def failed():
+            self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[9:], [])
+
+        try:
+            with self.own_git_settings():
+                self.watch_cycles(self.base, no_bash, failed, failed)
+        finally:
+            os.environ["PATH"] = path
+        lines = [line.split(" ", 3)[3] for line in (self.cache / "log").read_text().splitlines()]
+        self.assertEqual(lines, ["commit check for inf: cannot run Bash: FileNotFoundError, "
+                                 "so the badge cannot show unchecked commits"])
+
+    def stand_in(self, name, body):
+        """Put a script in place of a command and return the PATH that finds it first."""
+        directory = self.base / f"stand-in {name}"
+        directory.mkdir(exist_ok=True)
+        (directory / name).write_text(f"#!/bin/sh\n{body}\n")
+        (directory / name).chmod(0o755)
+        return f"{directory}{os.pathsep}{os.environ['PATH']}"
+
+    def hanging_git(self, when='*'):
+        """Stand in a Git that never answers commands matching a pattern.
+
+        Return the PATH that finds it and the file that lists its process IDs.
+        """
+        pids = self.base / "pids"
+        real = shutil.which("git")
+        path = self.stand_in("git", f'case "$*" in {when}) echo $$ >> "{pids}"; exec sleep 30 ;; esac\n'
+                                    f'exec "{real}" "$@"')
+        return path, pids
+
+    def assert_gone(self, pids, count):
+        hung = [int(pid) for pid in pids.read_text().split()]
+        self.assertEqual(len(hung), count)
+        deadline = time.monotonic() + 10
+        while hung and time.monotonic() < deadline:
+            try:
+                os.kill(hung[0], 0)
+            except ProcessLookupError:
+                hung.pop(0)
+            else:
+                time.sleep(0.05)
+        self.assertFalse(hung, "a Git process was left running")
+
+    def test_commit_check_that_runs_out_of_time_leaves_no_process(self):
+        root = self.protected("infra", "always")
+        (root / ".git/hooks/pre-commit").unlink()
+        # Only the check's own question hangs, started by Bash the way the
+        # check starts it. The Git marks are read as usual.
+        path, pids = self.hanging_git("*--git-path*")
+        started = time.monotonic()
+        with patch.object(refresh, "GIT_SECONDS", 1):
+            fields, prompt = self.checks(root, PATH=path)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual((fields, prompt), ([], "[inf 1] > "))
+        self.assertNotEqual(self.counts.read_text().split("\t")[7], "-")
+        self.assertEqual(self.trackers[0].check_failure, "timed out")
+        self.assert_gone(pids, 1)
+
+    def test_hung_git_costs_a_journal_one_time_limit(self):
+        root = self.protected("infra", "always")
+        (root / ".git/hooks/pre-commit").unlink()
+        # Every Git command hangs, as with a FIFO included from .git/config.
+        # The first read times out and the check is not started after it.
+        path, pids = self.hanging_git()
+        started = time.monotonic()
+        with patch.object(refresh, "GIT_SECONDS", 3), patch.object(refresh, "checks_off", side_effect=AssertionError):
+            self.assertEqual(self.checks(root, PATH=path), ([], "[inf 1] > "))
+        # Two limits would be six seconds.
+        self.assertLess(time.monotonic() - started, 5.5)
+        self.assertEqual(self.trackers[0].check_failure, "a Git read timed out")
+        self.assert_gone(pids, 1)
+
+    def test_slow_git_reads_leave_the_commit_check_its_own_time(self):
+        root = self.protected("infra", "always")
+        (root / ".git/hooks/pre-commit").unlink()
+        real = refresh.git_state
+
+        def slow(path):
+            time.sleep(3.2)
+            return real(path)
+
+        # Reads that take longer than one limit between them, and a check
+        # that then needs some of a limit itself.
+        delayed = self.stand_in("bash", f'sleep 0.5\nexec "{shutil.which("bash")}" "$@"')
+        with patch.object(refresh, "GIT_SECONDS", 3), patch.object(refresh, "git_state", side_effect=slow):
+            self.assertEqual(self.checks(root, PATH=delayed), ([str(root), "1"], "[inf 1 unchecked] > "))
+        self.assertIsNone(self.trackers[0].check_failure)
+
+    def test_terminated_worker_ends_its_commit_check(self):
+        root = self.protected("infra", "always")
+        (root / "quire.toml").write_text('[inf]\nvisibility="always"\n')
+        path, pids = self.hanging_git("*--git-path*")
+        for number, signum in enumerate((signal.SIGTERM, signal.SIGHUP), 1):
+            with self.subTest(signum=signum), self.own_git_settings():
+                worker = subprocess.Popen([sys.executable, "-B", HERE / "refresh.py", root],
+                                          env={**os.environ, "PATH": path}, stderr=subprocess.PIPE)
+                self.addCleanup(worker.stderr.close)
+                self.addCleanup(worker.kill)
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline and not (pids.exists() and len(pids.read_text().split()) == number):
+                    time.sleep(0.05)
+                worker.send_signal(signum)
+                # The worker still dies of the signal, as it did without a handler.
+                self.assertEqual(worker.wait(20), -signum)
+                self.assertEqual(worker.stderr.read(), b"")
+                self.assert_gone(pids, number)
+
+    def test_commit_check_gives_signals_back_to_their_handlers(self):
+        root = self.protected("infra", "always")
+        (root / ".git/hooks/pre-commit").unlink()
+        received = []
+
+        def mine(signum, _frame):
+            received.append(signum)
+
+        for signum, handler in ((signal.SIGTERM, mine), (signal.SIGHUP, signal.SIG_IGN)):
+            self.addCleanup(signal.signal, signum, signal.signal(signum, handler))
+        real_popen, real_signal = subprocess.Popen, signal.signal
+        during = []
+
+        def started(*args, **options):
+            during.append((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)))
+            return real_popen(*args, **options)
+
+        # While the check runs its handler is in place for a signal that
+        # was handled, and an ignored signal stays ignored. Afterwards
+        # both are as they were.
+        with self.own_git_settings(), patch.object(refresh.subprocess, "Popen", side_effect=started):
+            self.assertEqual(refresh.checks_off(root, "inf"), (True, None))
+        self.assertEqual(len(during), 1)
+        self.assertNotIn(during[0][0], (mine, signal.SIG_DFL, signal.SIG_IGN))
+        self.assertIs(during[0][1], signal.SIG_IGN)
+        self.assertEqual((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)), (mine, signal.SIG_IGN))
+        self.assertEqual(received, [])
+
+        # A signal that arrives the moment the handler is set goes on to
+        # the earlier handler, once, and leaves that handler in place.
+        def deliver(signum, handler):
+            earlier = real_signal(signum, handler)
+            if signum == signal.SIGTERM and handler is not mine and not received:
+                received.append("sent")
+                os.kill(os.getpid(), signum)
+            return earlier
+
+        with self.own_git_settings(), patch.object(refresh.signal, "signal", side_effect=deliver):
+            answer = refresh.checks_off(root, "inf")
+        self.assertEqual(received, ["sent", signal.SIGTERM])
+        self.assertIs(signal.getsignal(signal.SIGTERM), mine)
+        # The check was not yet running, so nothing was killed.
+        self.assertEqual(answer, (True, None))
+
+        # A thread other than the main one cannot set handlers and runs
+        # the check without them.
+        answers = []
+        with self.own_git_settings():
+            thread = threading.Thread(target=lambda: answers.append(refresh.checks_off(root, "inf")))
+            thread.start()
+            thread.join(30)
+        self.assertEqual(answers, [(True, None)])
+
+    def test_unchecked_field_follows_the_resolved_path_and_must_fit(self):
+        root = self.protected("infra", "local")
+        (root / ".git/hooks/commit-msg").unlink()
+        link = self.base / "link"
+        link.symlink_to(root)
+        self.trackers = self.configure('[inf]\npath="link"\nvisibility="local"')
+        with self.own_git_settings():
+            refresh.refresh(self.trackers, self.cache)
+            line = self.counts.read_text()
+            self.assertEqual(line.rstrip("\n").split("\t")[9:], [str(root), "1"])
+            for directory, shown in (("link", "[inf 1 unchecked] > "), ("infra/projects", "[inf 1 unchecked] > "),
+                                     ("garden", "> ")):
+                self.assertEqual(self.render(directory), shown)
+            # The reader stops at a line of READER_LINE characters, so a mark
+            # that would take the line there is left out. The resolved path
+            # goes first when both are too much.
+            for limit, kept in ((len(line), [str(root), "1"]), (len(line) - 1, [str(root)]),
+                                (len(line) - 2, [str(root)]), (len(line) - 3, [])):
+                with self.subTest(limit=limit), patch.object(refresh, "READER_LINE", limit):
+                    refresh.refresh(self.trackers, self.cache)
+                    self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[9:], kept)
+
+    def test_unchecked_cache_field(self):
+        self.config.write_text('[inf]\nvisibility="always"\n')
+        now = int(time.time())
+        nine = f"/\tattention\tinf\t1\t0\t-\t9999999999\t{now}\t0"
+        for fields, shown in (
+            # Rows from before the field, with and without a resolved path.
+            ("", "> "),
+            ("\t/", "> "),
+            ("\t/\t1", "[inf 1 unchecked] > "),
+            # Fields after the eleventh are ignored.
+            ("\t/\t1\tlater\t$(touch injected)", "[inf 1 unchecked] > "),
+            # Only `1` is a mark. Anything else keeps the row and shows none.
+            ("\t/\t0", "> "),
+            ("\t/\t11", "> "),
+            ("\t/\tunchecked", "> "),
+            ("\t/\t$(touch injected)", "> "),
+            ("\t/\ta[$(touch injected)]", "> "),
+            # Without a tenth field the value is read as one, and is no path.
+            ("\t1", "> "),
+        ):
+            with self.subTest(fields=fields):
+                self.counts.write_text(nine + fields + "\n")
+                self.assertEqual(self.render(), shown)
+                always = nine.replace("attention", "always")
+                self.counts.write_text(always + fields + "\n")
+                marked = shown != "> "
+                self.assertEqual(self.render(), "> " if fields == "\t1" else shown if marked else "[inf 1] > ")
+        self.assertFalse(list(self.base.rglob("injected")))
+        # The mark sits between the Git marks and the inbox, before a stale `~`.
+        self.counts.write_text(f"/\talways\tinf\t1\t2\tt3\t1\t{now - 86400}\t1\t/\t1\n")
+        self.assertEqual(self.render(), "[inf 1 t3 1d! unchecked inbox:2 ~] > ")
+        # Rows without Git fields cannot carry it.
+        self.counts.write_text("/\talways\tinf\t1\t0\t-\t9999999999\t/\t1\n")
+        self.assertEqual(self.render(), "[inf 1] > ")
+
     def test_badge_colours(self):
         self.config.write_text('[inf]\nvisibility="always"\n')
         now = int(time.time())
@@ -2026,6 +2450,10 @@ Path('.cache/quire/stop').touch()
             (f"inf\t3\t0\t-\t{old}\t{now}\t0", "[inf 3 ~]", "problem"),
             # Counts that cannot be trusted outrank something to act on.
             (f"inf\t3\t2\t-\t{old}\t{now}\t1", "[inf 3 ! inbox:2 ~]", "problem"),
+            # So do commits that are not checked, alone or with other marks.
+            (f"inf\t3\t0\t-\t{fresh}\t{now}\t0\t/\t1", "[inf 3 unchecked]", "problem"),
+            (f"inf\t3\t2\t-\t{fresh}\t{now}\t1\t/\t1", "[inf 3 ! unchecked inbox:2]", "problem"),
+            (f"inf\t3\t0\t-\t{fresh}\t{now}\t0\t/\t0", "[inf 3]", "quiet"),
         ]
         defaults = {"quiet": "2", "attention": "33", "problem": "31"}
         chosen = {"quiet": "90", "attention": "1;33", "problem": "38;5;196"}

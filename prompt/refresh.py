@@ -12,11 +12,13 @@ import locale
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import traceback
@@ -36,6 +38,13 @@ LOG_BYTES = 1 << 16
 READER_LINE = 8192
 CONFIG_ERRORS = (OSError, ValueError, TypeError, AttributeError, RuntimeError)
 SCRIPT = Path(__file__).absolute()
+# Defines journal_protection, which the journal commands also call.
+PROTECTION = SCRIPT.parent.parent / "bin/journal-protection.sh"
+# Each Git read may take this long, and so may the commit check.
+GIT_SECONDS = 5
+# The log says a commit check runs again after this many cycles without a
+# failure, so a check that fails every other cycle is not reported each time.
+CHECK_STEADY = 10
 
 
 @dataclass
@@ -223,6 +232,11 @@ class Tracker:
         self.state = cache / f"tracker-{quire.label}" if cache else None
         self.stored = None
         self.loaded = False
+        # Why the last commit check could not run, the reasons reported
+        # since it last ran steadily, and the cycles it has run since.
+        self.check_failure = None
+        self.check_logged = set()
+        self.check_steady = 0
 
     def restore(self):
         # Read here, on the first poll, so the cache has been checked first.
@@ -293,7 +307,7 @@ def git_state(root):
 
     def git(*args):
         return subprocess.check_output(
-            ["git", "--no-optional-locks", *args], cwd=root, env=env, timeout=5,
+            ["git", "--no-optional-locks", *args], cwd=root, env=env, timeout=GIT_SECONDS,
             stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
 
@@ -304,11 +318,95 @@ def git_state(root):
             # The reader takes at most 12 digits. A time more than a day ahead
             # of this clock is a wrong date or a wrong unit, not clock skew.
             if 0 <= committed < min(time.time() + 86400, 10**12):
-                return committed, int(bool(changes))
+                return committed, int(bool(changes)), False
+    except subprocess.TimeoutExpired:
+        # The third value tells row() that Git hangs in this journal.
+        return "-", 0, True
     except (OSError, ValueError, subprocess.SubprocessError):
         # Missing Git, unborn HEAD or a failed status must not hide local counts.
         pass
-    return "-", 0
+    return "-", 0, False
+
+
+def checks_off(root, label):
+    """Say whether a plain `git commit` in this journal would run no checks.
+
+    Return that answer and, when the question could not be put, a short
+    reason for the log, otherwise None. The answer comes from the function
+    that bin/quire and dump call, so the badge and those commands cannot
+    disagree. It returns 1 when protect has been run but Git no longer
+    reaches its hooks, and 3 when protect has not been run and the hooks
+    path Git is configured with, in the journal or for the user, names a
+    missing directory. Status 2 means commits are blocked, which Git
+    reports itself. The reason names no path and quotes no output.
+    """
+    # Bash would run a file named by BASH_ENV and define the functions the
+    # caller exported, either of which could stand in for git or source.
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("GIT_", "BASH_FUNC_")) and k != "BASH_ENV"}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1")
+    script = 'source "$1/journal-protection.sh" || exit 0; journal_protection "$1" "$2"'
+    try:
+        if not (root / ".git").exists():
+            return False, None
+        if not PROTECTION.is_file():
+            return False, f"cannot find {PROTECTION.name}"
+        # The function starts Git from a process substitution, where it
+        # outlives a Bash that is killed. A session of its own lets a
+        # check that runs out of time be ended whole. A signal sent to the
+        # worker's process group no longer reaches that session, so SIGTERM
+        # and SIGHUP end the check before they end the worker. Python only
+        # lets its main thread set a handler. A signal that is ignored, or
+        # handled outside Python, is left as it is.
+        running = []
+
+        def end_check():
+            for process in running:
+                if process.returncode is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+
+        def terminated(signum, _frame):
+            # Hand the signal back to whatever handled it before. Nothing
+            # here may raise, or the worker would outlive the signal.
+            end_check()
+            try:
+                signal.signal(signum, previous.get(signum, signal.SIG_DFL))
+                os.kill(os.getpid(), signum)
+            except (OSError, ValueError, TypeError):
+                pass
+
+        # Read the earlier handlers before any of ours can run.
+        previous = {}
+        if threading.current_thread() is threading.main_thread():
+            for signum in (signal.SIGTERM, signal.SIGHUP):
+                earlier = signal.getsignal(signum)
+                if earlier is signal.SIG_DFL or callable(earlier):
+                    previous[signum] = earlier
+        try:
+            for signum in previous:
+                signal.signal(signum, terminated)
+            running.append(subprocess.Popen(
+                ["bash", "-c", script, "bash", str(PROTECTION.parent), label], cwd=root, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            ))
+            status = running[0].wait(GIT_SECONDS)
+        finally:
+            end_check()
+            for process in running:
+                process.wait()
+            for signum, earlier in previous.items():
+                signal.signal(signum, earlier)
+    except subprocess.TimeoutExpired:
+        return False, "timed out"
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return False, f"cannot run Bash: {type(exc).__name__}"
+    if status in (1, 3):
+        return True, None
+    return False, None if status in (0, 2) else f"unexpected status {status}"
 
 
 def row(tracker):
@@ -322,7 +420,13 @@ def row(tracker):
     except (OSError, ValueError):
         tasks = inbox = "?"
     badge = tracker.read()
-    committed, dirty = git_state(w.root) if w.git else ("-", 0)
+    committed, dirty, hung = git_state(w.root) if w.git else ("-", 0, False)
+    unchecked, tracker.check_failure = False, None
+    if hung:
+        # The check would wait on the same Git for as long again.
+        tracker.check_failure = "a Git read timed out"
+    elif w.git:
+        unchecked, tracker.check_failure = checks_off(w.root, w.label)
     expires = int(time.time()) + 3 * LOCAL_SECONDS
     line = f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\t{committed}\t{dirty}"
     # Bash cannot resolve its working directory while drawing a prompt, so
@@ -342,6 +446,15 @@ def row(tracker):
     if (physical != str(w.root) and not any(c in physical for c in "\t\n\r")
             and len(os.fsencode(f"{line}\t{physical}")) < READER_LINE):
         line += f"\t{physical}"
+    if unchecked:
+        # The eleventh field marks a journal whose commits are not checked.
+        # The reader takes whatever follows the ninth field as the tenth, so
+        # a row without a resolved path repeats its own path there. No other
+        # field holds a tab. The mark is left out when it would make the
+        # line too long to read.
+        marked = line + (f"\t{w.root}" if line.count("\t") == 8 else "") + "\t1"
+        if len(os.fsencode(marked)) < READER_LINE:
+            line = marked
     return line + "\n"
 
 
@@ -458,6 +571,26 @@ def unwritable(trackers):
 def refresh(trackers, cache):
     skipped = unwritable(trackers)
     replace_file(cache / "counts", "".join(row(tracker) for tracker in trackers if tracker not in skipped))
+
+
+def check_reports(trackers):
+    """Yield a line for each badge whose commit check stopped or resumed.
+
+    Call once after each refresh. A reason is reported once until the check
+    has run for CHECK_STEADY refreshes in a row, which is reported too.
+    """
+    for tracker in trackers:
+        label, failure = tracker.quire.label, tracker.check_failure
+        if failure:
+            tracker.check_steady = 0
+            if failure not in tracker.check_logged:
+                tracker.check_logged.add(failure)
+                yield f"commit check for {label}: {failure}, so the badge cannot show unchecked commits"
+        elif tracker.check_logged:
+            tracker.check_steady += 1
+            if tracker.check_steady >= CHECK_STEADY:
+                tracker.check_logged.clear()
+                yield f"commit check for {label}: running again"
 
 
 def darwin_start(pid):
@@ -670,6 +803,8 @@ def watch(root, registration, lock, resume, original):
                             log.write(f"refresh: left out {' '.join(skipped)}: "
                                       "the cache file cannot encode the path")
                     refresh(trackers, cache)
+                    for report in check_reports(trackers):
+                        log.write(report)
                     log.last = None
         except Exception as exc:
             log.error("refresh", exc)
@@ -770,6 +905,8 @@ def main():
             watch(root, registration, lock, args.resume, original)
         else:
             refresh(trackers, cache)
+            for report in check_reports(trackers):
+                print(f"{parser.prog}: {report}", file=sys.stderr)
 
 
 if __name__ == "__main__":

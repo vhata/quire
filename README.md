@@ -136,7 +136,7 @@ Write “Rotate the API key” or the name of a password manager entry. Never pa
 
 Keep the Quire checkout in place. If it moves, or an older commit without the journal hooks is checked out in it, every commit in a protected journal is blocked with a message until you run `protect` again from the checkout's current location, for example `~/src/quire/bin/quire ~/garden protect`. Running `protect` again is safe at any time.
 
-A few changes can still turn the checks off without a message from `git commit`. A `garden` command prints a warning when it finds one, `garden dump` refuses to commit until it is repaired, and `garden protect` repairs it or names the setting to remove.
+A few changes can still turn the checks off without a message from `git commit`. A `garden` command prints a warning when it finds one, `garden dump` refuses to commit until it is repaired, and `garden protect` repairs it or names the setting to remove. A journal with a prompt badge also shows [`unchecked`](prompt/README.md#unchecked-commits) in it after the next refresh, whether or not you run a `garden` command, as long as the refresh worker can run the check.
 
 - You moved or renamed the journal. The stored hooks path still names the old location, where Git finds no hooks. Run `garden protect` again after every move.
 - The installed hooks were deleted, edited or made non-executable.

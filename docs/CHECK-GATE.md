@@ -268,6 +268,35 @@ superseded run. Local pushes never wait for these checks.
   codes and for values that must leave the badges plain. No test draws a
   coloured prompt on a terminal, so that Readline measures the line
   correctly is not checked.
+  The `unchecked` mark is tested in journals set up by the real `protect`,
+  which needs Gitleaks: a renamed journal, each installed hook deleted,
+  edited and made non-executable, a hooks path in a working tree's own
+  configuration and in an included file, and a journal from an earlier
+  version whose hooks directory has gone. Each repair must clear the mark
+  on the next refresh. Blocked commits, a path inside the journal and
+  `git = false` must leave the badge unmarked. A `GIT_DIR`, a `BASH_ENV`
+  file and exported `git` and `source` functions in the worker's
+  environment must not remove the mark. A missing helper, a missing Bash,
+  an unknown status and a Git read that timed out must each be reported
+  once, also when the check works on alternate cycles or two reasons take
+  turns, with recovery reported after three working cycles in a row. An
+  in-process watcher must write the reason to its log once in three
+  cycles, and a one-time refresh must print it. A stand-in Git that
+  answers nothing must cost one time limit, start no check and be gone
+  afterwards. One that hangs only on the check's question must be gone
+  after the check times out, and after `SIGTERM` and `SIGHUP` to a
+  one-time refresh, which must still die of the signal. In the test
+  process, a handler set before the check must be back after it, an
+  ignored `SIGHUP` must stay ignored during it, a `SIGTERM` delivered as
+  the handler is set must reach the earlier handler once, and the check
+  must run from a second thread. Git reads slower than one limit
+  must leave the mark in place. A failing `protect`, as without Gitleaks,
+  fails these tests with its own message. These tests wait on real time
+  limits of one to two seconds, and none covers `SIGKILL`.
+  The cache field is checked behind a resolved path, behind the
+  placeholder and at the length limit, and the reader against other
+  values and rows from before the field. The mark is not tested through a
+  detached worker or from a linked working tree.
   Two Bash shells register the same journals with `--watch`. Detached
   workers refresh local counts every second during the test. It checks
   badge order, duplicate launches, shell exit and independent stop and

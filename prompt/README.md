@@ -62,7 +62,7 @@ Each badge then takes one of three colours, from what it shows.
 | --- | --- | --- |
 | Nothing to act on | faint | `[gdn 3]` |
 | Something to act on: inbox items, a tracker count or a Git mark | yellow | `[gdn 3 ! inbox:2]` |
-| Counts you cannot rely on: a `~` or a `?` anywhere in the badge | red | `[gdn 3 ~]`, `[gdn 3 t2~]`, `[gdn ?]` |
+| Something wrong: a `~` or a `?` anywhere in the badge, for counts you cannot rely on, or [`unchecked`](#unchecked-commits) | red | `[gdn 3 ~]`, `[gdn 3 t2~]`, `[gdn ?]`, `[gdn 3 unchecked]` |
 
 A badge with both kinds of mark is red. To choose your own colours, give three [SGR codes](https://en.wikipedia.org/wiki/ANSI_escape_code#Select_Graphic_Rendition_parameters) separated by colons, in the same order. Each starts with a digit and holds only digits and semicolons, at most 16 characters. If any of the three does not fit, all badges stay plain.
 
@@ -112,7 +112,7 @@ Each section of [`quire.toml`](quire.toml.example) defines one badge and require
 | --- | --- |
 | `always` | Every prompt, including zero open actions |
 | `local` | In this quire or its descendants, under a [name Quire knows](#journals-behind-symlinks) |
-| `attention` | Inbox items, a positive tracker count, Git marks, missing data or stale counts |
+| `attention` | Inbox items, a positive tracker count, Git marks, unchecked commits, missing data or stale counts |
 | `off` | Hidden and skipped by the worker |
 
 ### Journals behind symlinks
@@ -134,6 +134,16 @@ In `[ctx 38 a1 2d! inbox:1]`, `2d` means the last commit was two whole days ago.
 These marks appear only when the configured path is a Git worktree root with a commit. Set `git = false` in a badge's section to disable both marks and skip Git checks for that journal. A commit dated before 1970 or more than a day ahead of the clock shows no marks. The rest of the badge still appears.
 
 After upgrading, run `source ~/src/quire/shell.sh` in open terminals. Older shells skip rows with Git fields until you reload them, and show a journal configured through a symlink without its Git marks. Sourcing alone keeps the journals a shell already registered and does not resolve their names, so a `local` badge matches the [registered name](#journals-behind-symlinks) only after `quire_prompt_enable` or `quire_add` runs again in that shell. New shells can display earlier caches while waiting for a refresh.
+
+### Unchecked commits
+
+`[gdn 3 unchecked]` means a plain `git commit` in that journal would run no secret checks and print nothing about it. The mark appears in a journal where [`protect`](../README.md#keep-credentials-out-of-notes) has been run and Git no longer reaches the hooks it installed. It also appears where `protect` has not been run and Git's hooks path names a directory that does not exist, whether the journal's own configuration sets that path or yours does: a journal protected by an earlier version of Quire after the checkout moved, or any journal while a `core.hooksPath` in `~/.gitconfig` points at a missing directory. The usual causes are a moved or renamed journal, installed hooks that were deleted, edited or made non-executable, and a hooks path set for one working tree or in a file the journal's Git configuration includes. Run `garden protect` in the journal. It repairs the setting or names the one to remove, and the mark goes with the next refresh.
+
+The worker asks the same question as the `garden` commands, which print the reason, so the badge and the warning agree. That includes a copied journal still running the hooks of the directory it was copied from, which is marked although its commits are checked while the original exists. A journal where `protect` has never been run and no hooks path is set, or where the path names a directory that exists, shows no mark. Nor does one whose commits are blocked because the Quire checkout moved, since `git commit` reports that itself. The mark needs the configured path to be the journal's root and is switched off with the other Git reads by `git = false`. Each refresh starts one Bash process and runs Git twice for it.
+
+A badge without the mark is not proof that commits are checked. The worker needs `bash` on its `PATH` and the Quire checkout's `bin/journal-protection.sh`, and gives the check five seconds. It skips the check for a cycle in which one of the journal's other Git reads timed out. When the check cannot run, or ends with a status it does not know, the badge stays unmarked and the worker writes the reason to `~/garden/.cache/quire/log` once. It notes there when the check has worked for ten refreshes in a row, about five minutes, and reports a later failure again. A reason in the log with no `running again` line after it means the check may still be failing, since a failure that returns sooner than that adds no new line. A watcher stopped with `kill -9` while a check hangs leaves that check's Bash and Git running; a plain `kill` ends them. A one-time refresh prints the reason instead. Settings given to a single command, such as `git -c core.hooksPath=…` or `--no-verify`, are never seen.
+
+With [colour](#colour-the-badges) the badge is red, and an `attention` badge appears for this mark alone. The mark sits after the Git marks, as in `[gdn 3 2d! unchecked inbox:1]`. Shells that sourced `shell.sh` before this mark existed show the badge without it until you source the file again.
 
 ### Optional trackers
 

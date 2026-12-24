@@ -282,6 +282,9 @@ and the watcher writes their labels to its log when the set changes.
 8. HEAD committer timestamp in Unix seconds, or `-` when unavailable or disabled
 9. Dirty flag (`1` for staged, unstaged or untracked changes, otherwise `0`)
 10. Resolved physical path of the first field, written only when it differs
+    or when an eleventh field follows
+11. `1` when a plain commit in the journal would run no checks, otherwise
+    absent
 
 The worker reads Git only for configured worktree roots with `git` enabled.
 It writes `-` and `0` when it cannot read both the latest commit and status,
@@ -297,14 +300,62 @@ resolved or encoded for the cache file, or when the line would reach the
 reader's length limit, and the row then matches by its
 first field alone. The reader accepts a row with no tenth field and skips a
 row whose tenth field is not an absolute path. It ignores any fields after
-the tenth. Tab is whitespace to Bash's `read`, so neighbouring tabs count as
+the eleventh. Tab is whitespace to Bash's `read`, so neighbouring tabs count as
 one separator and a field cannot be empty. A value written after an omitted
 tenth field would be read as the tenth field, and the row would be skipped
-unless that value were an absolute path. A change that adds an eleventh
-field must therefore write the tenth in every row, with a placeholder such
-as the first field's own path when the two are equal. A reader from before
-the tenth field takes it as part of the dirty flag, so it shows the badge
-without Git marks.
+unless that value were an absolute path. A row with an eleventh field
+therefore always has a tenth, which repeats the first field's own path when
+there is no resolved path to write. Rows without the eleventh field are
+written as before. A later field needs both of them in every row that
+carries it. A reader from before the tenth field takes it as part of the
+dirty flag, so it shows the badge without Git marks.
+
+For each entry with `git` enabled whose path holds `.git`, the worker runs
+`journal_protection` from [bin/journal-protection.sh](../bin/journal-protection.sh)
+in one Bash process, with the `GIT_` variables, `BASH_ENV` and exported
+functions (`BASH_FUNC_`) removed, so nothing in the worker's environment
+can stand in for `git` or `source`. Status 1 or 3 writes the eleventh
+field: protect has been run and a commit would not reach its checks, or
+protect has not been run and the hooks path Git is configured with, at any
+level, names a missing directory. Status 2, where the installed hook
+blocks every commit, writes nothing.
+
+The check has five seconds of its own, the limit each Git read before it
+has. When one of those reads times out, Git hangs in that journal and the
+check would wait on it for as long again, so the worker skips the check
+for that cycle. Reads that are slow but finish leave the check its full
+time. The function starts Git from a process substitution, where it would
+outlive a killed Bash, so the check runs in a session of its own and the
+worker kills that process group when the time runs out.
+
+A signal sent to the worker's process group does not reach that session.
+While a check runs, the worker therefore handles `SIGTERM` and `SIGHUP`:
+it kills the check's process group, restores the earlier handler and sends
+itself the signal again, so it still dies of the signal. The earlier
+handlers are read before the worker's is set, and a signal that was
+ignored, such as `SIGHUP` under `nohup`, stays ignored and ends nothing.
+The handler is set only for the length of the check and only on the main
+thread, and the earlier ones return afterwards. `SIGINT` ends the
+check through the same cleanup as a timeout. `SIGKILL` cannot be handled,
+so a worker killed that way during a check that hangs leaves that one
+Bash and its Git running, as does a `SIGTERM` or `SIGHUP` in the moment
+between starting Bash and recording it.
+
+A skipped check, one that cannot start, one that times out and one that
+ends with a status other than 0 to 3 all leave the field out. After each
+refresh the watcher writes the reason to its log unless it has already
+reported that reason since the check last ran steadily. Once the check
+has run for ten refreshes in a row, the log says so and the next failure
+is reported afresh. A check that fails on alternate cycles, or for
+alternating reasons, therefore adds one line for each reason and no more.
+A one-time refresh prints the reason on standard error. The reason names
+the label and an exception type or status, never a path or output. The
+worker also leaves the field out, and the placeholder with it, when the
+line would reach the reader's length limit.
+The reader shows `unchecked` after the Git marks for a value of `1` and
+treats any other value as no mark, so a value added later still renders
+the badge. A reader from before the field ignores it. The mark counts
+towards `attention` visibility.
 
 Bash has no builtin that resolves `$PWD` without a subshell or a change of
 directory, so the reader compares `$PWD` as text. A `local` row matches when
@@ -339,7 +390,7 @@ another source can, and the reader already renders any valid cache it
 finds.
 
 The reader ignores a final line with no newline. Apart from dropping a
-tenth field that would not fit, the worker does not enforce these limits
+tenth or eleventh field that would not fit, the worker does not enforce these limits
 when writing, so rows past them show no badge.
 
 After each successful tracker read the worker stores the count in
@@ -374,8 +425,8 @@ shell, not the cache. The hook keeps the three codes in its own arguments and
 passes them to the reader as arguments, so a variable of any name in the
 calling shell cannot supply one, readonly or not. The reader wraps each badge
 in one SGR sequence and a reset, chosen from the fields it has already
-validated: counts that cannot be trusted first, then anything to act on, then
-neither. The codes come only from the variable, after it has been split at two
+validated: counts that cannot be trusted or commits that are not checked
+first, then anything to act on, then neither. The codes come only from the variable, after it has been split at two
 colons and each part checked to start with a digit and hold only digits and
 semicolons, so no cache field and no other character reaches an escape
 sequence. Each sequence sits between the bytes 001 and 002, which Readline
@@ -517,12 +568,13 @@ tracker request is waiting on the network.
   and in a journal still set up through `core.hooksPath` by an earlier
   version once that path is missing. The dispatcher reports each of these
   on the next Quire command in that journal, `dump` refuses to commit, and
-  protect repairs it or names the setting to remove. A hooks path set for
+  protect repairs it or names the setting to remove. A journal with a
+  prompt badge also shows `unchecked` there after the next refresh, without
+  a Quire command being run in it. A hooks path set for
   one linked working tree is reported only by a command run in that tree.
   A copied journal runs the original's hooks while they exist and is
   reported too. `git -c core.hooksPath=…`, the `GIT_CONFIG_*` variables and
   `--no-verify` skip the hooks for one command and are not detected.
-  [TODO.md](../TODO.md) tracks a prompt mark for these as Q36.
 - A capture killed with `SIGKILL` or cut off by a power loss between the
   inbox replacement and the commit leaves the edit and a `.inbox.*.previous`
   file behind. Commit the inbox or run `git checkout -- inbox.md`, then
