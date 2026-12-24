@@ -4,7 +4,7 @@
 
 ## Show your first badge
 
-Start with an [existing journal](../README.md) at `~/garden`, interactive Bash 5.1 or later and Python 3.14 in `~/.venv/default`. Include `.cache/` in the journal's `.gitignore`.
+Start with an [existing journal](../README.md) at `~/garden`, interactive Bash 5.1 or later and Python 3.14 in `~/.venv/default`. Quire's cache under `.cache/quire/` ignores itself in Git. Add `.cache/` to the journal's `.gitignore` if other tools write there.
 
 The installer creates `~/garden/quire.toml` with local counts only. Skip this step if the file exists. The installer refuses to replace it.
 
@@ -20,7 +20,7 @@ source ~/src/quire/shell.sh
 quire_prompt_enable ~/garden
 ```
 
-A clean, freshly committed journal with no tasks shows `[gdn 0]`. Quire counts lines starting with `- [ ] ` in `projects/*/TODO.md` and `- ` in `inbox.md`. The prompt, `todo` and `pick` skip project directories whose names start with a dot. The prompt reads only cached counts, so no badge appears before the first refresh. A trailing `~` appears after 90 seconds.
+A clean, freshly committed journal with no tasks shows `[gdn 0]`. Quire counts lines starting with `- [ ] ` in `projects/*/TODO.md` and `- ` in `inbox.md`. The prompt, `todo` and `pick` skip project directories whose names start with a dot. A `?` in place of a count means a file could not be read as a regular file of at most 1 MiB. The prompt reads only cached counts, so no badge appears before the first refresh. A trailing `~` appears after 90 seconds.
 
 Repeat the refresh command after edits, or use `quire_prompt_enable ~/garden --watch` for automatic updates on Linux with `setsid`. To keep the badge in new terminals, put the `source` and `quire_prompt_enable` lines after your usual prompt setup in `~/.bashrc`.
 
@@ -48,6 +48,8 @@ One hook renders the badges in loop order. Repeating a directory registers it on
 - On Linux, the worker checks registered shells through `/proc` each cycle. A quiet terminal still counts, even during a long command. Five minutes after the worker notices the last watching shell has closed, it exits. Registering with `--watch` again during that time keeps it alive. Cache-only prompts never keep a worker running.
 - The watcher reads `quire.toml` each cycle. Changes, including new tracker settings, take effect automatically. Only watch journals whose edits you trust. An invalid file pauses polling and leaves the last cache to go stale. Correct the file to resume. Removing it stops the watcher.
 - Changes to the installed `prompt/refresh.py` take effect on the next cycle. The worker restarts in place and polls its trackers afresh. It retries unreadable files and syntax errors on later cycles. If an incompatible update crashes at runtime, fix it and run `--watch` registration again. Updates to Bash functions still need a new shell or a fresh `source ~/src/quire/shell.sh`.
+- The watcher keeps running after a failed cycle and records the failure in `~/garden/.cache/quire/log`. If the cache directory is removed, for example by `git clean -fdx`, the watcher recreates it on its next cycle. If a new watcher has already started there, the old one exits.
+- The worker refuses to run when `.cache` or `.cache/quire` is a symlink or is not a directory you own.
 - To stop early, remove the journal from the loop and run `touch ~/garden/.cache/quire/stop`. The watcher exits after the current refresh and sleep. Other journals continue refreshing.
 - For a one-time refresh, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden`.
 
@@ -65,6 +67,8 @@ quire_prompt_enable ~/garden --diagnose
 The check waits for the launcher and interpreter, validates `quire.toml` and checks the cache locks. It prints errors in this terminal without starting a watcher, polling trackers or changing your prompt.
 
 - If it reports `cannot load`, correct the indicated configuration error. An existing watcher resumes polling after the fix.
+- If it reports `cannot use the cache`, replace the symlink or file at the named path with a directory you own, or remove it and let the worker create one.
+- Read `~/garden/.cache/quire/log` for failures the watcher met while detached. Each line gives the time, the worker PID, the stage, the exception type and, for file errors, the path.
 - `Prompt refresh is already running` means another process holds a refresh lock. A watcher or a one-time refresh may be using it.
 - If no refresh is running, start one with `quire_prompt_enable ~/garden --watch`.
 

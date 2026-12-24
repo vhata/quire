@@ -1,23 +1,30 @@
 """Refresh a journal's prompt once, or keep its cache fresh with --watch."""
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
+import errno
 import fcntl
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import tomllib
+import traceback
 
 LOCAL_SECONDS = 30
 TRACKER_SECONDS = 600
 IDLE_SECONDS = 300
+# A journal file larger than this shows "?" instead of a count.
+MAX_FILE_BYTES = 1 << 20
+LOG_BYTES = 1 << 16
 CONFIG_ERRORS = (OSError, ValueError, TypeError, AttributeError, RuntimeError)
 SCRIPT = Path(__file__).absolute()
 
@@ -51,9 +58,51 @@ class Quire:
             raise ValueError(f"{self.label}: choose one tracker")
 
 
+class CacheError(Exception):
+    """The cache path is not a directory this user owns."""
+
+
+def open_regular(path):
+    # A journal can hold a FIFO, or a symlink to a device or a huge file.
+    # Opening without blocking and checking the open descriptor leaves no
+    # gap between the check and the read. Symlinks to regular files stay
+    # allowed because todo, pick and dump follow them too.
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+    try:
+        status = os.fstat(fd)
+        if not stat.S_ISREG(status.st_mode):
+            raise ValueError(f"{path} is not a regular file")
+        if status.st_size > MAX_FILE_BYTES:
+            raise ValueError(f"{path} is larger than {MAX_FILE_BYTES} bytes")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_small(path):
+    with open_regular(path) as file:
+        data = file.read(MAX_FILE_BYTES + 1)
+    if len(data) > MAX_FILE_BYTES:
+        raise ValueError(f"{path} is larger than {MAX_FILE_BYTES} bytes")
+    return data
+
+
+def count_lines(path, prefix):
+    # Split on newlines only, as sed, awk and grep do. The file may grow
+    # after the size check, so the budget also applies while reading.
+    count, budget = 0, MAX_FILE_BYTES
+    with open_regular(path) as file:
+        while line := file.readline(budget + 1):
+            budget -= len(line)
+            if budget < 0:
+                raise ValueError(f"{path} is larger than {MAX_FILE_BYTES} bytes")
+            count += line.startswith(prefix)
+    return count
+
+
 def load(path):
-    with path.open("rb") as file:
-        entries = tomllib.load(file)
+    entries = tomllib.loads(read_small(path).decode())
     for label, settings in entries.items():
         # Match Bash's logical PWD, including a configured symlink.
         root = Path(os.path.abspath(path.parent / Path(settings.pop("path", ".")).expanduser()))
@@ -91,7 +140,7 @@ def todoist_count(data):
 
 def tracker_count(quire):
     if quire.asana:
-        text = (quire.root / ".cache/asana").read_text()
+        text = read_small(quire.root / ".cache/asana").decode()
         values = dict(line.split("=", 1) for line in text.splitlines())
         checked = datetime.strptime(values["checked"], "%Y-%m-%d %H:%M")
         age = time.time() - checked.timestamp()
@@ -174,10 +223,9 @@ def row(tracker):
         projects = w.root / "projects"
         if not projects.is_dir():
             raise FileNotFoundError
-        tasks = sum(line.startswith("- [ ] ") for path in projects.glob("[!.]*/TODO.md")
-                    for line in path.read_text().splitlines())
-        inbox = sum(line.startswith("- ") for line in (w.root / "inbox.md").read_text().splitlines())
-    except (OSError, UnicodeError):
+        tasks = sum(count_lines(path, b"- [ ] ") for path in projects.glob("[!.]*/TODO.md"))
+        inbox = count_lines(w.root / "inbox.md", b"- ")
+    except (OSError, ValueError):
         tasks = inbox = "?"
     badge = tracker.read()
     committed, dirty = git_state(w.root) if w.git else ("-", 0)
@@ -185,11 +233,97 @@ def row(tracker):
     return f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\t{committed}\t{dirty}\n"
 
 
+def replace_file(path, text):
+    fd, temporary = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as file:
+            file.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        # A full disk must not leave one temporary file per cycle.
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def prepare_cache(root):
+    # A cloned journal can ship .cache or .cache/quire as a symlink, which
+    # would send the lock files and counts to its target.
+    cache = root
+    for name, mode in ((".cache", 0o777), ("quire", 0o700)):
+        cache = cache / name
+        try:
+            os.mkdir(cache, mode)
+        except FileExistsError:
+            pass
+        status = os.lstat(cache)
+        if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.geteuid():
+            raise CacheError(f"refusing to use {cache}: it must be a directory you own, not a symlink")
+    # Hide the cache from the journal's Git status without editing the
+    # journal's own .gitignore.
+    ignore = cache / ".gitignore"
+    try:
+        current = os.lstat(ignore)
+        hidden = stat.S_ISREG(current.st_mode) and current.st_size == 2 and ignore.read_bytes() == b"*\n"
+    except OSError:
+        hidden = False
+    if not hidden:
+        replace_file(ignore, "*\n")
+    return cache
+
+
+def open_lock(path):
+    # Never follow a symlink planted at a lock path.
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+    return os.fdopen(os.open(path, flags, 0o600), "a")
+
+
+class Log:
+    """Append worker failures to a small file in the cache.
+
+    Entries name a stage, an exception type, a source line and for system
+    errors a path. Exception messages are left out because they can quote
+    journal or tracker data.
+    """
+
+    def __init__(self, cache):
+        self.path = cache / "log"
+        self.last = None
+
+    def write(self, message):
+        # A failure that repeats every cycle is recorded once.
+        if message == self.last:
+            return
+        self.last = message
+        try:
+            try:
+                if os.lstat(self.path).st_size >= LOG_BYTES:
+                    os.replace(self.path, self.path.with_name("log.old"))
+            except FileNotFoundError:
+                pass
+            with open_lock(self.path) as file:
+                file.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {os.getpid()} {message}\n")
+        except OSError:
+            pass
+
+    def error(self, stage, exc):
+        message = f"{stage}: {type(exc).__name__}"
+        # Name the last line of this file on the way to the failure.
+        lines = [frame.lineno for frame in traceback.extract_tb(exc.__traceback__)
+                 if frame.filename == __file__]
+        if lines:
+            message += f" at {SCRIPT.name}:{lines[-1]}"
+        if isinstance(exc, OSError):
+            message += f" {errno.errorcode.get(exc.errno, exc.errno)}"
+            if exc.filename is not None:
+                message += f" {os.fsdecode(exc.filename)!r}"
+        self.write(message)
+
+
 def refresh(trackers, cache):
-    text = "".join(row(tracker) for tracker in trackers)
-    with tempfile.NamedTemporaryFile(mode="w", dir=cache, delete=False) as file:
-        file.write(text)
-    os.replace(file.name, cache / "counts")
+    replace_file(cache / "counts", "".join(row(tracker) for tracker in trackers))
 
 
 def shell_marker(cache, pid):
@@ -205,12 +339,12 @@ def shell_marker(cache, pid):
 
 
 def active_shells(cache):
-    active = False
+    active = []
     for marker in cache.glob("shell-*-*"):
         match = re.fullmatch(r"shell-(\d+)-\d+", marker.name)
         if match:
             if marker == shell_marker(cache, match[1]):
-                active = True
+                active.append(marker.name)
             else:
                 marker.unlink(missing_ok=True)
     return active
@@ -218,7 +352,7 @@ def active_shells(cache):
 
 def worker_lock(path, resume):
     if not resume:
-        return path.open("a")
+        return open_lock(path)
     fd = int(resume[0])
     if not os.path.samefile(fd, path):
         raise ValueError("inherited lock belongs to a different journal")
@@ -247,33 +381,93 @@ def upgrade(script, original, root, lock, idle_since):
         return
 
 
+def holds(file, path):
+    try:
+        return os.path.samestat(os.fstat(file.fileno()), os.lstat(path))
+    except FileNotFoundError:
+        return False
+
+
+def reattach(cache, registration, lock, shells):
+    """Move the held locks to the files now at the cache paths.
+
+    Removing the cache directory leaves this worker holding unlinked lock
+    files that no other process can see. Return False when another process
+    holds the visible worker lock.
+    """
+    for file, name, flags in ((registration, "registration", fcntl.LOCK_EX),
+                              (lock, "lock", fcntl.LOCK_EX | fcntl.LOCK_NB)):
+        if holds(file, cache / name):
+            continue
+        with open_lock(cache / name) as current:
+            try:
+                fcntl.flock(current, flags)
+            except BlockingIOError:
+                return False
+            # The lock belongs to the open file, so it survives closing
+            # `current`. The existing file object keeps its descriptor number.
+            os.dup2(current.fileno(), file.fileno(), inheritable=False)
+    # The shell registrations went with the old directory.
+    for name in shells:
+        (cache / name).touch()
+    return True
+
+
 def watch(root, registration, lock, resume, original):
     config = root / "quire.toml"
     cache = root / ".cache/quire"
     stop = cache / "stop"
+    log = Log(cache)
     if not resume:
         stop.unlink(missing_ok=True)
     idle_since = float(resume[1]) if resume and resume[1] != "None" else None
     trackers = []
-    while config.is_file() and not stop.exists():
-        if active_shells(cache):
+    shells = []
+    while True:
+        fcntl.flock(registration, fcntl.LOCK_EX)
+        if not config.is_file() or stop.exists():
+            return
+        # Catch Exception only, here and below. KeyboardInterrupt and
+        # SystemExit still end the worker.
+        try:
+            prepare_cache(root)
+            if not (holds(registration, cache / "registration") and holds(lock, cache / "lock")):
+                if not reattach(cache, registration, lock, shells):
+                    log.write("exit: another process holds the worker lock")
+                    return
+                log.write("cache files were replaced; took the locks again")
+            shells = active_shells(cache)
+            usable, live = True, bool(shells)
+        except CacheError as exc:
+            print(exc, file=sys.stderr)
+            return
+        except Exception as exc:
+            # Without a cache no registration is visible, so the idle
+            # timer runs and an unusable cache cannot keep a worker forever.
+            log.error("cache", exc)
+            usable = live = False
+        if live:
             idle_since = None
         elif idle_since is None:
             idle_since = time.monotonic()
         elif time.monotonic() - idle_since >= IDLE_SECONDS:
             return
         fcntl.flock(registration, fcntl.LOCK_UN)
-        upgrade(SCRIPT, original, root, lock, idle_since)
         try:
-            trackers = load_trackers(config, trackers)
-        except CONFIG_ERRORS:
-            # An edit may be incomplete. Leave the snapshot to age and
-            # avoid querying trackers the user may be removing.
-            pass
-        else:
-            refresh(trackers, cache)
+            upgrade(SCRIPT, original, root, lock, idle_since)
+            if usable:
+                try:
+                    trackers = load_trackers(config, trackers)
+                except CONFIG_ERRORS as exc:
+                    # An edit may be incomplete. Leave the snapshot to age and
+                    # avoid querying trackers the user may be removing.
+                    log.error("config", exc)
+                else:
+                    refresh(trackers, cache)
+                    log.last = None
+        except Exception as exc:
+            log.error("refresh", exc)
         time.sleep(LOCAL_SECONDS)
-        fcntl.flock(registration, fcntl.LOCK_EX)
 
 
 def main():
@@ -305,12 +499,18 @@ def main():
             trackers = load_trackers(config)
         except CONFIG_ERRORS as exc:
             parser.error(f"cannot load {config}: {exc}")
-    cache = root / ".cache/quire"
-    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        cache = prepare_cache(root)
+    except (CacheError, OSError) as exc:
+        parser.error(f"cannot use the cache: {exc}")
     # Serialize registrations with the final idle check. Release the worker
     # lock first on exit so an arriving shell can always elect a successor.
-    with (cache / "registration").open("a") as registration, \
-            worker_lock(cache / "lock", args.resume) as lock:
+    with ExitStack() as stack:
+        try:
+            registration = stack.enter_context(open_lock(cache / "registration"))
+            lock = stack.enter_context(worker_lock(cache / "lock", args.resume))
+        except OSError as exc:
+            parser.error(f"cannot open the cache locks: {exc}")
         try:
             flags = fcntl.LOCK_EX if args.watch else fcntl.LOCK_EX | fcntl.LOCK_NB
             fcntl.flock(registration, flags)

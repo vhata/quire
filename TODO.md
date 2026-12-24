@@ -169,21 +169,6 @@ never receives the capture. The temporary file from `mktemp` is mode 600, so a
 Refuse a symlinked inbox, or write beside its target. Copy the original mode
 onto the temporary file before the move. Test both.
 
-### Q20 — The watcher dies without a trace, and a second one can start
-
-Bug, medium. Any unexpected exception ends the worker, and its output goes to
-`/dev/null`. Removing the journal's `.cache` while it runs (`git clean -fdx`
-does this), a full disk or a permission error all do it. Open shells then show
-`~` until some shell registers again. Separately, the worker lock is a file in
-that cache, so after the directory is removed a new worker takes a new lock
-while the old one still holds the unlinked file, and both write counts and
-poll trackers.
-
-In [refresh.py](prompt/refresh.py), catch failures around each cycle, recreate
-the cache directory, remove the temporary file when a write fails and log to a
-file in the cache. Each cycle, exit if the held lock is no longer the file at
-the lock path. Test cache removal with one and with two workers.
-
 ### Q21 — A failed `--watch` leaves the journal without its command
 
 Bug, medium. [quire_add](shell.sh) enables the prompt before it defines the
@@ -193,19 +178,6 @@ loop in the README prints the watcher message and no `garden` command exists.
 Define the command first and report a watcher failure as a warning. Say in the
 README loop that `--watch` needs Linux until Q10 lands. Test registration with
 `setsid` missing from `PATH`.
-
-### Q22 — The worker reads journal files without limits
-
-Security, low; bug, medium. `row()` in [refresh.py](prompt/refresh.py) calls
-`read_text()` on every `projects/*/TODO.md` and on `inbox.md`, following
-symlinks, with no type or size check. A FIFO blocks the worker for good while
-it holds the lock, so the stop file and idle exit are never seen. A symlink to
-a large file fills memory: a 300 MB sparse file gave a 651 MB peak. A cloned
-journal can ship either. `splitlines()` also splits on form feed and U+2028,
-so the count can differ from what `todo` and `pick` see.
-
-Require regular files, cap the size, read line by line and split on newlines
-only. Test a FIFO, an oversized file and a line containing a form feed.
 
 ### Q19 — Journal hooks stop without warning when the checkout moves
 
@@ -217,17 +189,6 @@ commit checks in every protected journal. `dump` still scans.
 Have `bin/quire` or the refresh worker warn when the configured hooks path is
 missing, or install small stub hooks in the journal that fail closed without
 the toolkit. Say in the README that the failure is silent.
-
-### Q23 — A symlinked `.cache/quire` sends worker writes elsewhere
-
-Security, low. A cloned journal can commit `.cache/quire` as a symlink. The
-worker then creates `lock` and `registration`, replaces `counts` and unlinks
-`stop` and shell markers in the target directory. A committed
-`.cache/quire/counts` also renders badges, validated but invented, without any
-refresh.
-
-Refuse a cache path that is a symlink or is not owned by the user. Consider
-keeping the cache outside the journal, keyed by its path. Test the symlink.
 
 ### Q24 — One bad cache value hides the badge, and a large cache stalls the prompt
 
@@ -250,16 +211,6 @@ advice to register after the usual prompt setup does not help.
 Have `quire_prompt_update` add the prefix back when it is missing, or document
 manual placement for dynamic prompts in the [prompt guide](prompt/README.md).
 Test with a `PROMPT_COMMAND` that assigns `PS1`.
-
-### Q26 — The cache marks its own journal as changed
-
-Bug, low. When a journal's `.gitignore` lacks `.cache/`, the worker's cache
-shows up as untracked, the badge carries `!` permanently and an agent
-following the commit rules could commit cache files. [install](prompt/install)
-does not check.
-
-Have the worker write `.cache/quire/.gitignore` containing `*`, or have
-`install` add or verify the ignore. Test a journal with no `.gitignore`.
 
 ### Q28 — `dump` duplicates date headings
 
@@ -307,3 +258,16 @@ expanded by the agent's shell.
 
 Let `dump` read the line from stdin when it has no arguments and point the
 conventions at that form, or add explicit single-quoting guidance.
+
+### Q34 — A committed cache renders invented badges
+
+Security, low. Left over from Q23. The worker now refuses a symlinked or
+foreign `.cache/quire`, but [prompt.sh](prompt/prompt.sh) still renders any
+valid `counts` file it finds there, so a cloned journal that commits
+`.cache/quire/counts` shows badges nobody computed until the first refresh.
+The worker's check and its writes are also separate system calls.
+
+Keep the cache outside the journal, keyed by the journal path, for example
+under `${XDG_CACHE_HOME:-~/.cache}/quire/`. Change the writer, the reader,
+the stop file path in the guides and the Asana file location together. Test
+that a committed `counts` file is ignored.

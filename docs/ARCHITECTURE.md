@@ -29,6 +29,16 @@ same checkbox format and counts `- ` lines in `inbox.md`. All three skip
 project directories whose names start with a dot. Archived projects live
 outside `projects/`.
 
+The worker counts bytes and splits lines on newline only, as `sed`, `awk`
+and `grep` do, so a form feed or U+2028 inside a line does not add a count.
+It opens `quire.toml`, each `TODO.md`, `inbox.md` and `.cache/asana` without
+blocking and reads only regular files of at most 1 MiB. Anything else, such
+as a FIFO, a device or a larger file, gives `?` for both local counts, a
+failed tracker read or a configuration error. A symlink to a regular file is
+followed, wherever it points, because the commands follow it too and the
+only result is a number in the local cache. The type and size checks apply
+to the opened target.
+
 ### Journal secret checks
 
 [dump](../bin/dump) and [protect](../bin/protect) clear inherited
@@ -45,8 +55,23 @@ separate development check.
 
 ### Prompt cache
 
+Every mode of the worker first checks the cache path. `.cache` and
+`.cache/quire` must each be a real directory owned by the current user. The
+worker creates them when missing and refuses a symlink, another file type or
+another owner with a message on standard error, before it creates or opens
+anything inside. The watcher repeats the check each cycle and exits if it
+fails. Lock and log files are opened without following symlinks. The check
+and the later writes are separate system calls, so a process that can
+already write to the journal could still swap the directory between them.
+
+The worker writes `.cache/quire/.gitignore` containing `*`. Git then leaves
+Quire's cache out of the journal's status even when the journal's own
+`.gitignore` does not mention `.cache/`, and the dirty flag is right from
+the first refresh. Other files under `.cache/` are not hidden.
+
 The worker reads `quire.toml` each cycle. It holds a per-journal lock and
-atomically replaces `.cache/quire/counts`. Each enabled entry produces one
+atomically replaces `.cache/quire/counts`. A failed write removes its
+temporary file. Each enabled entry produces one
 tab-separated row with these fields in order.
 
 1. Logical absolute path used to match Bash's `$PWD`
@@ -88,6 +113,25 @@ interpreter and journal lock. Pass along the idle timer and the digest of
 the checked file so another edit during startup triggers a fresh upgrade.
 Only a fresh launch clears the stop file.
 
+A cycle that raises an unexpected exception is recorded and the worker
+carries on with the next one. The designed exits stay outside that guard:
+the stop file, a removed `quire.toml`, idle expiry, the upgrade `exec`,
+`KeyboardInterrupt` and `SystemExit`. Failures go to `.cache/quire/log`,
+one line each with the time, the worker PID, the stage, the exception type,
+the line in `refresh.py` and, for system errors, the error name and path.
+Exception messages are left out because they can quote journal or tracker
+data. A failure that repeats on consecutive cycles is written once. At
+64 KiB the file is renamed to `log.old`, replacing the previous one.
+
+Each cycle the watcher compares the lock files it holds with the files at
+the lock paths. If the cache was removed, for example by `git clean -fdx`,
+it recreates the directory, takes the registration lock and then the worker
+lock on the new files, and writes again the shell registrations it saw on
+the previous cycle. If another process already holds the new worker lock,
+the old worker exits and leaves that process as the only one. While the
+cache cannot be prepared the watcher sees no registrations, so the idle
+timer runs and it exits after five minutes.
+
 `quire_prompt_enable DIR --diagnose` waits for the launcher and interpreter
 and shows their errors in the terminal. It validates the current configuration
 before probing both cache locks without blocking. If the locks are free it
@@ -103,6 +147,9 @@ replaces counts.
 - [dump](../bin/dump) checks the Git root and refuses pending inbox edits.
   Hold the directory lock through atomic replacement and the inbox-only commit
   so concurrent captures stay separate and unrelated staged files stay staged.
+- The worker treats journal files as untrusted input. Read them through
+  the bounded readers in `refresh.py`, and keep file contents and exception
+  messages out of the cache and the log.
 - Sourcing the shell helpers leaves the prompt alone. Rendering uses only
   Bash builtins and local cache reads. Starting a watcher requires `--watch`.
 
@@ -120,5 +167,11 @@ tracker request is waiting on the network.
 - Detached startup is asynchronous. The [diagnostic check](../prompt/README.md#diagnose-a-missing-or-stale-badge)
   reports current conditions. Last successful tracker counts live only in
   worker memory.
+- A watcher that finds the worker lock busy after the cache was removed
+  exits, even when the holder is a one-time refresh. Register with `--watch`
+  again to start a worker. A worker that takes over after a removal knows
+  only the shells that register with it.
+- The prompt renders any valid `.cache/quire/counts`, including one
+  committed to a cloned journal, until a refresh replaces it.
 - For `local` visibility, use the same logical path for registration,
   refresh and navigation. A symlink and its target can match differently.
