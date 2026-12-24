@@ -230,28 +230,6 @@ refresh.
 Refuse a cache path that is a symlink or is not owned by the user. Consider
 keeping the cache outside the journal, keyed by its path. Test the symlink.
 
-### Q24 — One bad cache value hides the badge, and a large cache stalls the prompt
-
-Bug, low. The worker writes any commit time, but [prompt.sh](prompt/prompt.sh)
-accepts at most 12 digits and otherwise skips the whole row, so a far-future
-or millisecond committer date makes the badge disappear. The reader also has
-no limit: a 200,000-row `counts` file made each prompt take about nine seconds
-in one run.
-
-Have the worker write `-` and `0` for an out-of-range time and have the reader
-drop only the marks. Stop reading after a small row and byte budget. Test both
-in [test_prompt.py](prompt/test_prompt.py).
-
-### Q25 — The badge vanishes when `PROMPT_COMMAND` rebuilds `PS1`
-
-Bug, low. `quire_prompt_enable` adds `${QUIRE_PROMPT}` to `PS1` once. Prompt
-tools that assign `PS1` on every prompt remove it at the first prompt, and the
-advice to register after the usual prompt setup does not help.
-
-Have `quire_prompt_update` add the prefix back when it is missing, or document
-manual placement for dynamic prompts in the [prompt guide](prompt/README.md).
-Test with a `PROMPT_COMMAND` that assigns `PS1`.
-
 ### Q26 — The cache marks its own journal as changed
 
 Bug, low. When a journal's `.gitignore` lacks `.cache/`, the worker's cache
@@ -308,3 +286,14 @@ expanded by the agent's shell.
 
 Let `dump` read the line from stdin when it has no arguments and point the
 conventions at that form, or add explicit single-quoting guidance.
+
+### Q32 — NUL bytes in a cache file still stall the prompt
+
+Bug, low. The reader in [prompt.sh](prompt/prompt.sh) limits rows and line
+length, but Bash's `read` discards NUL bytes without counting them. A `counts`
+file holding 300 MB of NUL bytes made one prompt take about 1.4 seconds in one
+run. No builtin reports a file's size, so the reader cannot refuse the file.
+
+The worker never writes NUL bytes, so this needs a damaged or hostile cache.
+Either accept and document it, or have the worker check and replace an
+oversized `counts` file each cycle. Test with a sparse file.

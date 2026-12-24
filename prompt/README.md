@@ -42,6 +42,12 @@ Omit `--watch` for a cache-only display. To register journal commands too, use t
 
 One hook renders the badges in loop order. Repeating a directory registers it once. Existing `PROMPT_COMMAND` entries stay in place. By default badges appear before your existing prompt. To position them yourself, use `PS1+='${QUIRE_PROMPT}'` while building `PS1` before the loop. Single quotes defer expansion until each prompt.
 
+### Prompts rebuilt on every draw
+
+Some prompt tools assign `PS1` from a `PROMPT_COMMAND` hook each time. Quire's hook is added after the hooks that exist when you register, so it runs after them and puts `${QUIRE_PROMPT}` back at the front whenever `PS1` lacks it. A `PS1` that already contains `${QUIRE_PROMPT}` or `$QUIRE_PROMPT` is left as it is.
+
+A hook added to `PROMPT_COMMAND` after registration runs after Quire's and can replace `PS1` again. Register journals after that tool's setup. If that is not possible, write `${QUIRE_PROMPT}` into the template that hook assigns, in single quotes or escaped as `\${QUIRE_PROMPT}` inside double quotes. The variable is set by then because Quire's hook has already run.
+
 ## Refresh and stop
 
 - `--watch` uses `setsid` and `~/.venv/default/bin/python` to start a detached worker. All terminals watching the same journal share one worker.
@@ -83,7 +89,7 @@ Each section of [`quire.toml`](quire.toml.example) defines one badge and require
 
 In `[ctx 38 a1 2d! inbox:1]`, `2d` means the last commit was two whole days ago. The age appears after 24 hours. A `!` marks staged, unstaged or untracked changes. A new commit, including `dump`, resets the age on the next refresh. The `!` stays if other changes remain.
 
-These marks appear only when the configured path is a Git worktree root with a commit. Set `git = false` in a badge's section to disable both marks and skip Git checks for that journal.
+These marks appear only when the configured path is a Git worktree root with a commit. Set `git = false` in a badge's section to disable both marks and skip Git checks for that journal. A commit dated before 1970 or more than a day ahead of the clock shows no marks. The rest of the badge still appears.
 
 After upgrading, run `source ~/src/quire/shell.sh` in open terminals. Older shells skip rows with Git fields until you reload them. New shells can display earlier caches while waiting for a refresh.
 
@@ -96,6 +102,8 @@ Choose at most one optional tracker per quire. All active entries refresh regard
 - `issues = "owner/repo"` shows `i3` for three open issues assigned to you in that repository. Requires an authenticated `gh`.
 
 The watcher checks local files about every 30 seconds and polls remote trackers every ten minutes. The prompt reads only the atomically replaced `.cache/quire/counts` using Bash builtins. It never starts a CLI or waits for a refresh.
+
+To keep each prompt quick, the reader stops after 64 lines of each `counts` file and at any line whose fields hold more than 8183 characters. That covers 64 badges per `quire.toml` and any path Linux or macOS accepts. Later sections show no badge, so split a larger configuration across journals. A last line without a newline is ignored.
 
 `inbox:2` means two items await triage. `t?` means no usable Todoist count yet. `t2~` means the last successful count was two and the latest check failed. Asana data older than 20 minutes also gets a tilde. A separate `~` marks a quire whose prompt cache is over 90 seconds old.
 
