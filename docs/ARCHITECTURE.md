@@ -29,6 +29,10 @@ same checkbox format and counts `- ` lines in `inbox.md`. All three skip
 project directories whose names start with a dot. Archived projects live
 outside `projects/`.
 
+`todo` and `pick` pass each project file to `sed` and `awk` as `./NAME/TODO.md`,
+so a directory name is never read as an option or an awk assignment. Both
+print the name without the prefix.
+
 ### Journal secret checks
 
 [dump](../bin/dump) and [protect](../bin/protect) clear inherited
@@ -88,9 +92,23 @@ tab-separated row with these fields in order.
 9. Dirty flag (`1` for staged, unstaged or untracked changes, otherwise `0`)
 
 The worker reads Git only for configured worktree roots with `git` enabled.
-It writes `-` and `0` when it cannot read both the latest commit and status.
-Bash validates the pair and uses `EPOCHSECONDS` to compute whole days since
-the commit. It displays seven-field caches without Git marks.
+It writes `-` and `0` when it cannot read both the latest commit and status,
+or when the commit time is negative, more than a day ahead of the worker's
+clock or longer than 12 digits. Bash validates the pair and uses
+`EPOCHSECONDS` to compute whole days since the commit. A row whose Git
+fields are absent, as in seven-field caches, or fail validation renders
+without Git marks. Any other invalid field skips the row.
+
+The reader takes at most 64 lines from each cache file. It reads up to 8192
+characters at a time and stops at the first line whose fields hold 8184
+characters or more, because the rest of that line would otherwise be parsed
+as a row. It ignores a final line with no newline. The worker does not
+enforce these limits when writing, so rows past them show no badge.
+
+Each run of the hook also prepends `${QUIRE_PROMPT}` to `PS1` when `PS1`
+contains neither that text nor `$QUIRE_PROMPT`. This keeps the badges when
+an earlier hook assigns `PS1`. A hook that runs later must place the
+variable itself.
 
 Change the Python writer and Bash reader together. Keep task titles and
 credentials out of the cache. See the [prompt guide](../prompt/README.md)

@@ -1,6 +1,8 @@
 """Offline tests. Each test gets a private set of quires and a fresh cache."""
 
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 import fcntl
 import os
 import subprocess
@@ -8,11 +10,26 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import refresh
 
 HERE = Path(__file__).resolve().parent
+
+
+@contextmanager
+def worker_clock(**effects):
+    """Replace the worker's clock functions and leave the time module alone.
+
+    subprocess polls a child with time.sleep() and time.monotonic() when it
+    has a timeout, so patching the module would also run these effects for
+    Git calls and the tests' own helper commands.
+    """
+    clock = SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=time.sleep)
+    for name, effect in effects.items():
+        setattr(clock, name, Mock(side_effect=effect))
+    with patch.object(refresh, "time", clock):
+        yield clock
 
 
 class PromptTests(unittest.TestCase):
@@ -78,6 +95,43 @@ class PromptTests(unittest.TestCase):
                     ["bash", "--norc", "-c", script, "test", HERE, *names], cwd=self.base, text=True
                 )
                 self.assertEqual(output, f"git {expected} > ")
+
+    def test_badges_survive_hooks_that_assign_ps1(self):
+        self.configure('[inf]\npath="infra"\nvisibility="always"')
+        refresh.refresh([refresh.Tracker(w) for w in refresh.load(self.config)], self.cache)
+        script = r"""
+            set -eu
+            source "$1/prompt.sh"
+            draw() {
+                local hook
+                for hook in "${PROMPT_COMMAND[@]}"; do eval "$hook"; done
+                printf '%s\n' "${PS1@P}"
+            }
+            PATH=/nonexistent
+            PROMPT_COMMAND='PS1="rebuilt> "'
+            quire_prompt_enable "$2"
+            draw
+            draw
+            # The user's own placement wins, with or without braces.
+            PROMPT_COMMAND[0]="PS1='left ${3}> '"
+            draw
+            draw
+            # A hook registered later runs after the badge hook.
+            PROMPT_COMMAND=('PS1="rebuilt> "' quire_prompt_update 'PS1="late> "')
+            draw
+            PROMPT_COMMAND[2]='PS1="late \${QUIRE_PROMPT}> "'
+            draw
+        """
+        for placed in ("${QUIRE_PROMPT}", "$QUIRE_PROMPT"):
+            with self.subTest(placed=placed):
+                output = subprocess.check_output(
+                    ["bash", "--norc", "-c", script, "test", HERE, self.base, placed], cwd=self.base, text=True
+                )
+                self.assertEqual(output.splitlines(), [
+                    "[inf 1] rebuilt> ", "[inf 1] rebuilt> ",
+                    "left [inf 1] > ", "left [inf 1] > ",
+                    "late> ", "late [inf 1] > ",
+                ])
 
     def render(self, directory="."):
         # A prompt must render without access to external commands or trackers.
@@ -252,9 +306,9 @@ PY
             (cache / "stop").touch()
 
         with patch.object(sys, "argv", ["refresh.py", str(root), "--watch"]), \
-                patch.object(refresh.time, "sleep", side_effect=signal_stop) as sleep:
+                worker_clock(sleep=signal_stop) as clock:
             refresh.main()
-        sleep.assert_called_once()
+        clock.sleep.assert_called_once()
         self.assertFalse(self.counts.exists())
 
     def test_watch_expires_after_last_shell_leaves(self):
@@ -282,8 +336,7 @@ PY
             self.assertLessEqual(now, 3 * refresh.IDLE_SECONDS)
 
         with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
-                patch.object(refresh.time, "monotonic", side_effect=lambda: now), \
-                patch.object(refresh.time, "sleep", side_effect=tick):
+                worker_clock(monotonic=lambda: now, sleep=tick):
             refresh.main()
         self.assertEqual(now, 3 * refresh.IDLE_SECONDS)
         with (self.cache / "lock").open() as lock:
@@ -336,9 +389,9 @@ PY
             (self.cache / "stop").touch()
 
         with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
-                patch.object(refresh.time, "sleep", side_effect=while_running) as sleep:
+                worker_clock(sleep=while_running) as clock:
             refresh.main()
-        sleep.assert_called_once()
+        clock.sleep.assert_called_once()
         self.counts.unlink()
         ready = diagnose()
         self.assertEqual(ready.returncode, 0, ready.stderr)
@@ -376,7 +429,7 @@ PY
                 self.config.write_text(text)
 
         with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
-                patch.object(refresh.time, "sleep", side_effect=edit):
+                worker_clock(sleep=edit):
             refresh.main()
         self.assertFalse(edits)
         self.assertEqual([call.args[3] for call in self.query.call_args_list], ["home", "work"])
@@ -396,7 +449,7 @@ PY
                 (self.cache / "stop").touch()
 
         with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
-                patch.object(refresh.time, "sleep", side_effect=edit):
+                worker_clock(sleep=edit):
             refresh.main()
         self.assertEqual(snapshots[0], snapshots[1])
         self.assertIn(b"\tfixed\t1\t1\t", snapshots[2])
@@ -533,7 +586,7 @@ Path('.cache/quire/stop').touch()
         (self.base / "infra/inbox.md").write_text("# Inbox\n- one\n")
         refresh.refresh(trackers, self.cache)
         self.assertEqual(self.render(), "[inf 1 inbox:1] > ")
-        with patch.object(refresh.time, "time", return_value=1):
+        with worker_clock(time=lambda: 1):
             refresh.refresh(trackers, self.cache)
         self.assertEqual(self.render(), "[inf 1 inbox:1 ~] > ")
 
@@ -595,6 +648,23 @@ Path('.cache/quire/stop').touch()
             self.assertEqual(self.render(), "[inf 1] > ")
             self.assertEqual(self.counts.read_text().split()[-2] == "-", state != "committed")
 
+    def test_commit_time_outside_reader_range_keeps_the_badge(self):
+        root = self.base / "infra"
+        trackers = self.configure('[inf]\npath="infra"\nvisibility="always"')
+        self.journal_command(root, "git", "init", "-q")
+        (root / "notes.md").write_text("Untracked\n")
+        now = int(time.time())
+        for timestamp, written in [(9999999999999, "-"), (now + 2 * 86400, "-"),
+                                   (now + 3600, str(now + 3600)), (0, "0")]:
+            with self.subTest(timestamp=timestamp):
+                self.journal_command(root, "git", "commit", "-qm", "Journal update", "--allow-empty",
+                                     GIT_COMMITTER_DATE=f"@{timestamp} +0000")
+                refresh.refresh(trackers, self.cache)
+                dirty = "0" if written == "-" else "1"
+                self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[-2:], [written, dirty])
+                marks = "" if written == "-" else f" {now // 86400}d!" if timestamp == 0 else " !"
+                self.assertEqual(self.render(), f"[inf 1{marks}] > ")
+
     def test_git_cache_fields(self):
         self.configure('[inf]\nvisibility="always"')
         row = "/\talways\tinf\t1\t1\ta1\t9999999999"
@@ -603,14 +673,47 @@ Path('.cache/quire/stop').touch()
         now = int(time.time())
         self.counts.write_text(f"{row}\t{now - 2 * 86400}\t1\n")
         self.assertEqual(self.render(), "[inf 1 a1 2d! inbox:1] > ")
-        for fields in ("bad\t1", "1\t2", "1", "1234567890123\t1", "-\t1", "1\t1\t1"):
-            self.counts.write_text(f"{row}\t{fields}\n")
-            self.assertEqual(self.render(), "> ")
+        # A bad Git field drops the marks and keeps the rest of the badge.
+        for fields in ("bad\t1", "1\t2", "1", "1234567890123\t1", "-\t1", "1\t1\t1",
+                       "a[$(touch injected)]\t1", "1\t$(touch injected)"):
+            with self.subTest(fields=fields):
+                self.counts.write_text(f"{row}\t{fields}\n")
+                self.assertEqual(self.render(), "[inf 1 a1 inbox:1] > ")
+        self.assertFalse(list(self.base.rglob("injected")))
 
     def test_invalid_cache_data(self):
         self.config.write_text('[inf]\nvisibility="always"\n')
         self.counts.write_text("/\talways\t$(false)\t1\t0\t-\t9999999999\n")
         self.assertEqual(self.render(), "> ")
+
+    def test_reader_bounds_rows_and_line_length(self):
+        self.config.write_text('[inf]\nvisibility="always"\n')
+
+        def row(label, root="/"):
+            return f"{root}\talways\t{label}\t1\t0\t-\t9999999999\n"
+
+        def labels():
+            return self.render().removesuffix("> ").replace("[", "").replace(" 1]", "").split()
+
+        # Only the first 64 lines of a file are read, valid or not.
+        self.counts.write_text(row("a") * 64 + row("b") * 200_000)
+        self.assertEqual(labels(), ["a"] * 64)
+        self.counts.write_text("junk\n" * 63 + row("a") + row("b"))
+        self.assertEqual(labels(), ["a"])
+        # The fields of a line may hold up to 8183 characters. A longer line
+        # ends the file, so its tail is never parsed as a row of its own.
+        fixed = len(row("b", "")) - 7
+        self.counts.write_text(row("a") + row("b", "/" * (8183 - fixed)) + row("c"))
+        self.assertEqual(labels(), ["a", "b", "c"])
+        tail = "\t".join(["x" * 8192, "always", "tail", "1", "0", "-", "9999999999"])
+        for long in (row("b", "/" * (8184 - fixed)), row("b", "/" * 100_000), tail + "\n"):
+            self.counts.write_text(row("a") + long + row("c"))
+            self.assertEqual(labels(), ["a"])
+        self.counts.write_text("x" * 5_000_000)
+        self.assertEqual(labels(), [])
+        # A final line without a newline may be cut short, so it is not shown.
+        self.counts.write_text(row("a") + row("b").rstrip("\n"))
+        self.assertEqual(labels(), ["a"])
 
     def test_missing_partial_and_failed_trackers(self):
         trackers = self.configure("""
@@ -635,7 +738,7 @@ Path('.cache/quire/stop').touch()
         for now, display in [(1, "[ctx 1 a?] [inf 1 t?] [gdn 1 i?] > "),
                              (601, "[ctx 1 a?] [inf 1 t1] > "),
                              (1201, "[ctx 1 a?] [inf 1 t1~] [gdn 1 i0~] > ")]:
-            with patch.object(refresh.time, "monotonic", return_value=now):
+            with worker_clock(monotonic=lambda now=now: now):
                 refresh.refresh(trackers, self.cache)
             self.assertEqual(self.render(), display)
 
