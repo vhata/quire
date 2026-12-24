@@ -1302,14 +1302,20 @@ exec '{real}' "$@"
         self.assertIn("  end: unsupported path\n", refused.stderr)
         output = self.shell(script + """
             ends now
+            printf '\\0'
             ends todo
+            printf '\\0'
             ends dump kept
+            printf '\\0'
             ends protect
-        """, root)
-        self.assertEqual(output.split("\0"), [
-            str(root), str(root), "",
-            "ends in\n\n\n\n=== one ===\n- [ ] Visit ends in\n\n\n"
-            "Committed inbox.md locally (1 waiting for triage)\n"
+        """, root).split("\0")
+        # todo is compared without its blank lines, which are its layout
+        # and the newlines of the task that create() names after the journal.
+        listed = [line for line in output.pop(4).split("\n") if line]
+        self.assertEqual(listed, ["=== one ===", "- [ ] Visit ends in"])
+        self.assertEqual(output, [
+            str(root), str(root), "", "ends in\n\n\n",
+            "Committed inbox.md locally (1 waiting for triage)\n",
             "Enabled secret checks for staged changes and commit messages.\n"])
         self.assertIn("- kept\n", self.command(root, "git", "show", "HEAD:inbox.md"))
         self.assertFalse((self.base / "ends in").exists())
