@@ -1253,6 +1253,36 @@ exec '{real}' "$@"
         (root / ".git/hooks/pre-commit").unlink()
         self.assert_unprotected(root, "the Quire pre-commit hook in this journal is missing or changed")
 
+    def test_a_journal_whose_directory_name_ends_in_a_newline_is_protected_and_captures(self):
+        # Git ends the path of the working tree with one newline, and the
+        # two before it here are part of the name.
+        token = "ghp_" + secrets.token_hex(18)
+        root = self.create("ends in\n\n", "end")
+        enabled = self.run_quire(TOOLKIT, root, "protect")
+        self.assertEqual((enabled.returncode, enabled.stdout, enabled.stderr),
+                         (0, "Enabled secret checks for staged changes and commit messages.\n", ""))
+        self.assertEqual(self.command(root, "git", "config", "--local", "-z", "core.hooksPath"),
+                         f"{(root / '.git/hooks').resolve()}\0")
+        self.stage(root, "note.md", token + "\n")
+        self.assert_commit_blocked(root, token)
+        self.command(root, "git", "reset", "-q", "--hard")
+        captured = self.run_quire(TOOLKIT, root, "dump", "kept")
+        self.assertEqual((captured.returncode, captured.stderr), (0, ""))
+        self.assertIn("- kept\n", self.command(root, "git", "show", "HEAD:inbox.md"))
+        # The directory beside it without the newlines is another one, and
+        # a directory inside a journal is still not its root.
+        for other in self.base / "ends in", root / "projects":
+            other.mkdir(exist_ok=True)
+            (other / ".git").mkdir()
+            (other / "projects").mkdir(exist_ok=True)
+            (other / "inbox.md").write_text("# Inbox\n")
+            for action in ("protect",), ("dump", "lost"):
+                with self.subTest(other=other.name, action=action[0]):
+                    refused = self.run_quire(TOOLKIT, other, *action)
+                    self.assertEqual(refused.returncode, 1)
+                    self.assertIn("Initialize Git in the journal root first.\n", refused.stderr)
+                    self.assertEqual((other / "inbox.md").read_text(), "# Inbox\n")
+
     def test_protect_is_idempotent_and_repairs_its_own_hooks(self):
         root = self.first
         hooks = root / ".git/hooks"

@@ -229,7 +229,13 @@ superseded run. Local pushes never wait for these checks.
   the two reads need. A protected
   journal with a newline in its name must draw no warning, block a commit
   that holds a token and take a capture, and must be reported once a hook
-  is deleted. A plain folder inside a
+  is deleted. In a journal whose directory name ends in two newlines,
+  `protect` must enable the checks and store the full hooks path, a commit
+  that holds a token must be blocked and a capture must be committed. A
+  directory of the same name without the newlines, and one inside that
+  journal, must each be refused by `protect` and `dump` as not a journal
+  root. That scenario runs under the first `bash` on `PATH` only. A plain
+  folder inside a
   journal must not be checked as that journal. They try to switch the checks
   off with a journal's `.gitleaksignore`, `.gitleaks.toml` and
   `gitleaks:allow` comments, and to hide a token behind a binary file
@@ -291,7 +297,10 @@ superseded run. Local pushes never wait for these checks.
   on the next refresh. Blocked commits, a path inside the journal and
   `git = false` must leave the badge unmarked. So must a protected
   journal with a newline in its directory name, configured through a
-  symlink, until one of its hooks is deleted. A `GIT_DIR`, a `BASH_ENV`
+  symlink, until one of its hooks is deleted. A journal whose directory
+  name ends in two newlines, configured through a symlink, must show its
+  commit age and its dirty mark, and a directory of the same name without
+  the newlines must get no Git state. A `GIT_DIR`, a `BASH_ENV`
   file and exported `git` and `source` functions in the worker's
   environment must not remove the mark. A missing helper, a missing Bash,
   an unknown status and a Git read that timed out must each be reported

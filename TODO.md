@@ -88,21 +88,6 @@ recipe and the skill together.
 
 ## Bugs and security
 
-### Q43 — A journal whose directory name ends in a newline is refused
-
-Low. [bin/journal-git.sh](bin/journal-git.sh) compares
-`$(git rev-parse --show-toplevel)` with the working directory, and command
-substitution drops every newline at the end of the answer. In a journal at
-`notes<newline>`, `protect` and `dump` then stop with `Initialize Git in
-the journal root first.` The worker's `git_state` in
-[prompt/refresh.py](prompt/refresh.py) strips the answer the same way, so
-a badge that reaches the journal through a symlink shows no Git marks.
-`journal_protection` reads its two paths whole and is not affected.
-
-Read each path whole and drop only the one newline Git adds. Test a
-journal whose directory name ends in a newline: `protect` enables the
-checks, `dump` captures, and the badge shows its Git marks.
-
 ### Q44 — A badge left out for its path does not change the exit status
 
 Low. Found while fixing Q41. A one-time refresh and `--diagnose` in
