@@ -41,6 +41,23 @@ then put the pinned Python tools where `./check` looks for them:
 
 An older `ruff` elsewhere on `PATH` fails with an invalid `py314` target.
 
+## Before a pull request is ready
+
+- Work on one branch in its own worktree and open code changes as draft
+  pull requests.
+- Get a review from an agent or person who did not write the change. A
+  coordinator's own commits need one too, including changes it makes to
+  another author's branch.
+- Record the review in a pull request comment headed `## Review`. Keep it
+  out of the description, which becomes the commit message.
+- Mark the pull request ready once the review is recorded and its findings
+  are fixed or answered. Merging stays with the maintainer.
+- A commit that only adds or edits entries in `TODO.md` may go straight to
+  `main`.
+
+The [review guide](docs/REVIEW.md) has the reviewer brief, the comment
+format, and the rules for parallel work and audits.
+
 ## Keeping this current
 
 When you learn something that cost you more than a few minutes to work out — a
