@@ -150,10 +150,19 @@ for visibility, stale counts and worker lifecycle.
 ### Watcher lifetime
 
 Each Bash `--watch` registration runs `refresh.py --watch --detach` with
-its shell PID. The launcher needs only the interpreter. The worker checks
-`quire.toml`, prepares the cache and opens both lock files in the
-foreground, so those errors reach the terminal and the launcher returns 1.
-It then forks. The parent exits 0 at once, without running exit handlers,
+its shell PID. The launcher needs only the interpreter and waits for the
+foreground part of the worker. That part checks that `quire.toml` exists,
+prepares the cache, opens both lock files and creates a temporary file in
+the cache, because opening existing lock files writes nothing. Any of
+these failures reaches the terminal and the launcher returns 1. It then
+loads `quire.toml`. A file that does not load is reported in the terminal
+and the worker starts all the same: it registers the shell and waits for
+a repair, exactly as a worker that was already running does when an edit
+goes wrong. Refusing to start would leave the shell without its badge
+hook and unknown to the worker after the repair. The wait is one
+interpreter start for each journal in each new shell, on Linux as well.
+Fifteen launches on one Apple silicon laptop with Python 3.15 took 39 to
+50 ms each. It then forks. The parent exits 0 at once, without running exit handlers,
 and the shell continues. The child calls `os.setsid()`, points standard
 input, output and error at `/dev/null` and only then waits for a lock.
 Later failures go to the log. A worker that replaces itself after a source
@@ -248,6 +257,11 @@ tracker request is waiting on the network.
 - Gitleaks reads long input in pieces and prefers to end a piece at a blank
   line. In a run of more than 25 kB with no blank line it can cut through
   a secret and miss it. [TODO.md](../TODO.md) tracks this as Q33.
+- A shell running as another user, such as a root shell that keeps your
+  `HOME`, cannot register with your worker. The worker it launches refuses
+  a cache it does not own and says so. On macOS your worker could not read
+  that shell's start time either, because `proc_pidinfo()` answers only
+  for the caller's own processes.
 - A detached worker that fails after it has checked its cache reports
   nothing to the terminal. The [diagnostic check](../prompt/README.md#diagnose-a-missing-or-stale-badge)
   reports current conditions. Last successful tracker counts live only in

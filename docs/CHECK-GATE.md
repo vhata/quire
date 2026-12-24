@@ -105,8 +105,15 @@ superseded run. Local pushes never wait for these checks.
   A second test keeps two shells open on a worker with a short idle
   limit. The worker must outlast the first shell and exit after the
   second. The identity tests use real processes on Linux and macOS: a
-  marker with another start time, a PID too large to exist, a zombie and
-  a reader with another locale and time zone.
+  marker with another start time, a PID too large to exist, a zombie, a
+  reader with another locale and time zone, and three processes started
+  within a fraction of a second. Through the real launcher, a symlinked
+  cache and a read-only cache that already holds its lock files must
+  each print the reason, return 1 from `quire_prompt_enable` and 3 from
+  `quire_add`, and start nothing. The read-only case is left out when the
+  suite runs as root. A `quire.toml` that does not load must be named in
+  the terminal while the worker starts and refreshes after a repair. A
+  launch must return while another process holds both cache locks.
   Diagnostics distinguish malformed configuration from an active watcher
   and a free cache. Disposable Git journals exercise commit ages, dirty
   marks, attention mode, capture resets and the per-badge opt-out. Tests

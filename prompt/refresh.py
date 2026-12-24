@@ -336,21 +336,26 @@ def darwin_start(pid):
     proc_pidinfo() fills struct proc_bsdinfo from <sys/proc_info.h>. The
     structure is 136 bytes: pbi_status at offset 4, pbi_pid at 12 and the
     start time as 64-bit seconds and microseconds at 120 and 128. The call
-    fails for a missing process, a zombie and another user's process.
+    fails for a missing process, a zombie and another user's process, so a
+    shell running as another user never counts as live.
     """
     if not 0 < pid < 1 << 31:
         return None
     try:
         import ctypes
-        libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+        proc_pidinfo = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+        proc_pidinfo.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                                 ctypes.c_void_p, ctypes.c_int)
+        proc_pidinfo.restype = ctypes.c_int
         info = ctypes.create_string_buffer(136)
-        if libproc.proc_pidinfo(pid, 3, ctypes.c_uint64(0), info, 136) != 136:
+        if proc_pidinfo(pid, 3, 0, info, 136) != 136:  # PROC_PIDTBSDINFO
             return None
     except (ImportError, OSError, AttributeError):
         return None
-    state, found = struct.unpack_from("I", info, 4)[0], struct.unpack_from("I", info, 12)[0]
     seconds, microseconds = struct.unpack_from("QQ", info, 120)
-    if state == 5 or found != pid:  # SZOMB
+    # The kernel refuses this call for a zombie today. Check the state as
+    # well, so a zombie stays dead if a later release starts answering.
+    if struct.unpack_from("I", info, 4)[0] == 5:  # SZOMB
         return None
     return seconds * 1_000_000 + microseconds
 
@@ -569,8 +574,24 @@ def main():
         except OSError as exc:
             parser.error(f"cannot open the cache locks: {exc}")
         if args.detach and args.watch and not args.resume:
-            # Errors up to here reach the launching terminal. Detach before
-            # waiting for a lock, which another shell may hold for a while.
+            # Errors up to here reach the launching terminal. Opening the
+            # locks writes nothing when they exist, so prove that the shell
+            # registration can be written before nobody is left to tell.
+            try:
+                with tempfile.TemporaryFile(dir=cache):
+                    pass
+            except OSError as exc:
+                parser.error(f"cannot use the cache: {exc}")
+            # A file that does not load is reported and the worker starts
+            # anyway. It registers this shell and waits for a repair, as a
+            # worker that was already running does.
+            try:
+                load_trackers(config)
+            except CONFIG_ERRORS as exc:
+                print(f"{parser.prog}: cannot load {config}: {exc}\n"
+                      "The watcher shows no new counts until the file is repaired.", file=sys.stderr)
+            # Detach before waiting for a lock, which another shell may
+            # hold for a while.
             try:
                 detach()
             except OSError as exc:

@@ -1,6 +1,6 @@
 """Offline tests. Each test gets a private set of quires and a fresh cache."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 import fcntl
@@ -226,6 +226,8 @@ class PromptTests(unittest.TestCase):
         named by EXIT_MARKER when it exits cleanly, including contenders that
         find the journal locked. A worker that reaches its loop writes its
         PID to the `.running` file, which lasts until the process ends.
+        Messages go to the `.log` file and to descriptor 2, which is the
+        caller's until the worker detaches.
         """
         python = self.base / ".venv/default/bin/python"
         python.parent.mkdir(parents=True)
@@ -244,7 +246,17 @@ refresh.LOCAL_SECONDS = float(os.environ["TEST_LOCAL_SECONDS"]) if "TEST_LOCAL_S
 refresh.IDLE_SECONDS = float(os.environ.get("TEST_IDLE_SECONDS", refresh.IDLE_SECONDS))
 marker = Path(sys.argv[1]) / os.environ["EXIT_MARKER"]
 # The worker points descriptor 2 at /dev/null. Keep its messages for the test.
-sys.stderr = open(marker.with_suffix(".log"), "w", buffering=1)
+class Messages:
+    log = open(marker.with_suffix(".log"), "w", buffering=1)
+
+    def write(self, text):
+        self.log.write(text)
+        os.write(2, text.encode())
+
+    def flush(self):
+        pass
+
+sys.stderr = Messages()
 running = marker.with_suffix(".running")
 running.touch()
 atexit.register(running.unlink)
@@ -895,6 +907,148 @@ Path('.cache/quire/stop').touch()
         self.assertFalse((cache / "stop").exists())
         with (cache / "lock").open() as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def stop_test_worker(self, root):
+        """Stop the worker that the stand-in interpreter started for root."""
+        try:
+            pid = int((root / "first.running").read_text())
+        except (FileNotFoundError, ValueError):
+            pid = None
+        try:
+            if pid:
+                (root / ".cache/quire/stop").touch()
+            self.wait_for(lambda: not list(root.glob("*.running")), "the worker to stop")
+        except (OSError, AssertionError):
+            # Only a worker that is still the one recorded here is ours to kill.
+            if pid and (root / "first.running").exists() and \
+                    int((root / "first.running").read_text()) == pid:
+                os.kill(pid, 9)
+            raise
+
+    def launch(self, script, root):
+        return subprocess.run(
+            ["bash", "--norc", "-c", script, "test", HERE.parent, root], cwd=self.base,
+            capture_output=True, text=True, timeout=8,
+            env=dict(os.environ, HOME=str(self.base), TEST_PYTHON=sys.executable, EXIT_MARKER="first",
+                     TEST_LOCAL_SECONDS="0.1"))
+
+    def test_launcher_reports_a_watcher_that_cannot_start(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        cache = root / ".cache/quire"
+        self.install_test_python()
+        target = self.base / "target"
+        target.mkdir()
+
+        def symlinked():
+            (root / ".cache").symlink_to(target)
+            return lambda: (root / ".cache").unlink()
+
+        def read_only():
+            # The lock files exist, so nothing is written until the shell registers.
+            refresh.prepare_cache(root)
+            for name in ("registration", "lock"):
+                (cache / name).touch()
+            cache.chmod(0o500)
+            return lambda: cache.chmod(0o700)
+
+        enable = r"""
+            source "$1/prompt/prompt.sh"
+            PS1='> '
+            PROMPT_COMMAND=existing
+            quire_prompt_enable "$2" --watch
+            echo "status=$? hooks=${PROMPT_COMMAND[*]} badges=${_QUIRE_PROMPT_DIRS[*]-} PS1=$PS1"
+        """
+        add = r"""
+            source "$1/shell.sh"
+            quire_add "$2" --watch
+            echo "status=$? command=$(type -t garden)"
+        """
+        for arrange in (symlinked, read_only):
+            if arrange is read_only and os.geteuid() == 0:
+                continue  # root can write to any directory
+            restore = arrange()
+            try:
+                with self.subTest(arrange=arrange.__name__):
+                    result = self.launch(enable, root)
+                    self.assertEqual(result.stdout, "status=1 hooks=existing badges= PS1=> \n")
+                    self.assertIn("cannot use the cache", result.stderr)
+                    self.assertIn(".cache", result.stderr)
+                    result = self.launch(add, root)
+                    self.assertEqual(result.stdout, "status=3 command=function\n")
+                    self.assertIn("cannot use the cache", result.stderr)
+                    self.assertEqual(result.stderr.splitlines()[-1],
+                                     "Registered garden without its prompt badge.")
+                    # No worker started and no shell was registered.
+                    self.assertFalse(list(root.glob("*.running")))
+                    self.assertFalse(list(target.iterdir()))
+                    self.assertFalse(list(cache.glob("shell-*")) if cache.is_dir() else [])
+            finally:
+                restore()
+
+    def test_launcher_reports_bad_config_and_the_worker_waits_for_a_repair(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text("[bad\nvisibility=")
+        cache = root / ".cache/quire"
+        self.install_test_python()
+        self.addCleanup(self.stop_test_worker, root)
+        script = r"""
+            source "$1/prompt/prompt.sh"
+            PROMPT_COMMAND=existing
+            quire_prompt_enable "$2" --watch
+            echo "status=$? hooks=${PROMPT_COMMAND[*]}"
+            until [[ -s $2/first.running ]]; do sleep 0.03; done
+            markers=("$2/.cache/quire/shell-$BASHPID-"*)
+            [[ -f ${markers[0]} ]] && echo registered
+        """
+        result = self.launch(script, root)
+        self.assertEqual(result.stdout, "status=0 hooks=existing quire_prompt_update\nregistered\n")
+        self.assertIn("cannot load", result.stderr)
+        self.assertIn("quire.toml", result.stderr)
+        self.assertIn("until the file is repaired", result.stderr)
+        self.assertFalse((cache / "counts").exists())
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        self.wait_for(lambda: (cache / "counts").exists() and "\tgdn\t1\t0\t" in (cache / "counts").read_text(),
+                      "the worker to refresh after the repair")
+        self.assertIn("config: TOMLDecodeError", (cache / "log").read_text())
+
+    def test_launch_returns_while_another_process_holds_the_locks(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        cache = refresh.prepare_cache(root)
+        self.install_test_python()
+        self.addCleanup(self.stop_test_worker, root)
+        launch = [self.base / ".venv/default/bin/python", HERE / "refresh.py", root,
+                  "--watch", "--detach", "--shell-pid", str(os.getpid())]
+        env = dict(os.environ, TEST_PYTHON=sys.executable, EXIT_MARKER="first", TEST_LOCAL_SECONDS="0.1")
+        with (cache / "registration").open("a") as registration, (cache / "lock").open("a") as lock:
+            # A one-time refresh, or a worker in its final idle check, holds both.
+            fcntl.flock(registration, fcntl.LOCK_EX)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = subprocess.run(launch, env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            # The detached child is still waiting to register this process.
+            time.sleep(0.3)
+            self.assertTrue((root / "first.running").exists())
+            self.assertFalse(list(cache.glob("shell-*")))
+            self.assertFalse((root / "first").exists())
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            fcntl.flock(registration, fcntl.LOCK_UN)
+        self.wait_for(lambda: (root / "first.running").read_text(), "the worker to take the locks")
+        self.assertEqual([marker.name for marker in cache.glob("shell-*")],
+                         [refresh.shell_marker(cache, os.getpid()).name])
+
+    def test_start_times_tell_apart_processes_started_in_one_second(self):
+        # Three processes started within a fraction of a second cannot all
+        # have different start times in whole seconds.
+        with ExitStack() as stack:
+            starts = []
+            for _ in range(3):
+                shell = stack.enter_context(subprocess.Popen(["sleep", "30"]))
+                stack.callback(shell.kill)
+                starts.append(refresh.shell_marker(self.cache, shell.pid).name.split("-")[2])
+                time.sleep(0.05)
+            self.assertEqual(len(set(starts)), 3, starts)
 
     def test_diagnostics_say_when_shells_cannot_be_identified(self):
         self.configure('[inf]\npath="infra"\nvisibility="always"')
