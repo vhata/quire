@@ -32,18 +32,6 @@ installed agent to run it and confirm the results.
 
 ## Ready
 
-### Q8 — Keep tracker counts across worker restarts
-
-`Tracker.last_good` in [refresh.py](prompt/refresh.py) lives only in worker
-memory. After a restart, a tracker that is unreachable shows `t?` although a
-count was known minutes earlier. Store the last good count and its time under
-`.cache/quire/`, validate it on load, and show it with `~` until a fresh poll
-succeeds. Drop it when the tracker settings for that label change.
-
-Cover restart, changed settings and a malformed state file in
-[test_prompt.py](prompt/test_prompt.py), and remove the rough edge from the
-architecture guide.
-
 ### Q9 — Match `local` visibility through symlinks
 
 `local` badges compare the logical `$PWD` with the configured path as text in
@@ -118,23 +106,6 @@ Have `bin/quire` or the refresh worker warn when the configured hooks path is
 missing, or install small stub hooks in the journal that fail closed without
 the toolkit. Say in the README that the failure is silent.
 
-### Q27 — A truncated `refresh.py` makes the worker exit silently
-
-Bug, low. `upgrade()` re-executes the script when it changes, is non-empty and
-compiles. A file cut at a statement boundary by an interrupted write passes,
-the new process never reaches `main()` and exits 0.
-
-Require a marker at the end of the file, such as a version constant after the
-`main()` call, before the exec. Test with a truncated copy.
-
-### Q30 — Asana freshness is wrong for an hour when clocks go back
-
-Bug, low. `checked` in `.cache/asana` is naive local time, so during the
-repeated hour a fresh file reads as an hour old and the badge shows `~`.
-
-Accept an epoch or an offset timestamp as well, and document it in the prompt
-guide. Test with `TZ=America/New_York` at 2026-11-01 01:30.
-
 ### Q31 — Agents are told to pass captured text as a shell argument
 
 Security, low. Reasoned from the text, not reproduced. [JOURNAL.md](JOURNAL.md)
@@ -144,17 +115,6 @@ expanded by the agent's shell.
 
 Let `dump` read the line from stdin when it has no arguments and point the
 conventions at that form, or add explicit single-quoting guidance.
-
-### Q32 — NUL bytes in a cache file still stall the prompt
-
-Bug, low. The reader in [prompt.sh](prompt/prompt.sh) limits rows and line
-length, but Bash's `read` discards NUL bytes without counting them. A `counts`
-file holding 300 MB of NUL bytes made one prompt take about 1.4 seconds in one
-run. No builtin reports a file's size, so the reader cannot refuse the file.
-
-The worker never writes NUL bytes, so this needs a damaged or hostile cache.
-Either accept and document it, or have the worker check and replace an
-oversized `counts` file each cycle. Test with a sparse file.
 
 ### Q34 — A committed cache renders invented badges
 
