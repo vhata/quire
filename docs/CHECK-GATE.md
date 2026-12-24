@@ -232,6 +232,13 @@ superseded run. Local pushes never wait for these checks.
   line after the headers and expects every key whole. Twelve key blocks of
   10 to 20 kB between paragraphs, and a label with blank lines before its
   value, must block through the run that reads the input unchanged.
+  Key blocks of 60,000 bytes after 60 kB of text and 20,000 bytes after
+  90 kB, with no blank line in the file, must block as a staged file and
+  as a commit message, with the opening line reported by both runs. Each
+  form of opening line must block alone, inside a sentence, in the
+  one-line form of a JSON key file and in lower and mixed case, while
+  public keys, certificates and a closing line pass. A short key must still be reported whole by both
+  runs.
   A scanner that only records its input checks the two streams without
   Gitleaks, for random bytes, notes in paragraphs and one long line. The
   first must equal the input. In the second no stretch may go 25,000 bytes
@@ -341,7 +348,9 @@ choose where the scanner's reads end. They rely on tokens filling the run.
 The stream test checks the parts against the 25,000 byte limit measured for
 Gitleaks 8.30.1 and cannot tell whether another version cuts elsewhere. No
 test covers a match longer than 8,000 bytes inside a long run without blank
-lines, which either run can miss.
+lines, which either run can miss, for any rule but the one for the opening
+line of a private key block. The gate's own scan uses the bundled rules
+only, so a tracked file gets no such rule.
 
 In the gate, the scan of long files in parts depends on Gitleaks reading
 100,000 bytes at a time, as the pinned 8.30.1 does. The test that scans
