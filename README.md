@@ -120,7 +120,7 @@ $ garden todo plant
 | `garden dump 'Check the seed trays'` | Adds one line to `inbox.md` and commits it locally. The first 60 characters go into the commit subject. |
 | `garden protect` | Enables secret checks for local Git commits in this journal. |
 
-Registration checks for `projects/` and `inbox.md`. For `dump`, the journal must be its own Git repository with a committed inbox. Resolve pending inbox edits first. Unrelated staged files stay staged.
+Registration checks for `projects/` and `inbox.md`. For `dump`, the journal must be its own Git repository with a committed inbox, on a branch with no merge or rebase in progress. `inbox.md` must be a regular, writable file. Resolve pending inbox edits first. Unrelated staged files stay staged. If the commit fails, `dump` puts the inbox back, reports that nothing was captured and prints your line so you can retry.
 
 The folder name becomes the command. If it's already taken or isn't a valid Bash name, use `quire_add "$HOME/my trips" --as travel`. To skip shell registration entirely, run `~/src/quire/bin/quire ~/garden todo`.
 

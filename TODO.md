@@ -32,19 +32,6 @@ installed agent to run it and confirm the results.
 
 ## Ready
 
-### Q7 — Recover from a failed inbox commit
-
-When the commit in [dump](bin/dump) fails, the capture stays in `inbox.md`
-uncommitted and every later capture is refused until someone commits it by
-hand. Either restore the previous inbox when the commit fails and report
-"Nothing captured", or let the next `dump` finish a pending capture it can
-recognise as its own.
-
-Finished when a rejecting hook leaves the journal able to capture again
-without manual Git work, a test in [test_quire.py](test_quire.py) covers it,
-and the rough edge is removed from the [architecture guide](docs/ARCHITECTURE.md).
-Q17 removes two of the avoidable causes.
-
 ### Q8 — Keep tracker counts across worker restarts
 
 `Tracker.last_good` in [refresh.py](prompt/refresh.py) lives only in worker
@@ -135,28 +122,6 @@ attributes cannot change what is checked. Decide whether to keep the default
 path allowlist and record the choice in the architecture guide. Test each case
 above in [test_quire.py](test_quire.py).
 
-### Q17 — `dump` commits onto a detached HEAD and writes before a doomed commit
-
-Bug, medium. With an old commit checked out or a rebase stopped, [dump](bin/dump)
-commits the capture onto the detached HEAD and reports success. Switching back
-to the branch drops it from `inbox.md`, leaving it only in the reflog. With a
-merge in progress the partial commit cannot succeed, yet the inbox is written
-first.
-
-Before writing, require a branch (`git symbolic-ref -q HEAD`) and no merge,
-rebase or cherry-pick in progress. Refuse with "Nothing captured" and say why.
-Test each state.
-
-### Q18 — `dump` replaces a symlinked inbox and resets its permissions
-
-Bug, medium. `mv` replaces the directory entry, so a tracked symlink
-`inbox.md` becomes a regular file committed as a type change and its target
-never receives the capture. The temporary file from `mktemp` is mode 600, so a
-644 inbox becomes 600 after the first capture.
-
-Refuse a symlinked inbox, or write beside its target. Copy the original mode
-onto the temporary file before the move. Test both.
-
 ### Q20 — The watcher dies without a trace, and a second one can start
 
 Bug, medium. Any unexpected exception ends the worker, and its output goes to
@@ -216,17 +181,6 @@ does not check.
 
 Have the worker write `.cache/quire/.gitignore` containing `*`, or have
 `install` add or verify the ignore. Test a journal with no `.gitignore`.
-
-### Q28 — `dump` duplicates date headings
-
-Bug, low. When the first dated heading in `inbox.md` is later than today, as
-after travelling west or a clock change, [dump](bin/dump) adds a second
-heading for today above it even though one exists further down. An inbox with
-CRLF line endings gets a duplicate heading on every capture, and LF lines are
-written into it.
-
-Find today's heading wherever it is and ignore a trailing carriage return, or
-refuse a CRLF inbox. Test both.
 
 ### Q27 — A truncated `refresh.py` makes the worker exit silently
 

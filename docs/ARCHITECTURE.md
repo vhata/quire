@@ -127,9 +127,14 @@ replaces counts.
   roots and reject empty paths and bare `-`. Resolve with `builtin cd` and
   `builtin pwd` so a `cd` or `pwd` function or alias cannot add to the path. Bash treats `cd -` as a request
   to return to `$OLDPWD`.
-- [dump](../bin/dump) checks the Git root and refuses pending inbox edits.
+- [dump](../bin/dump) checks the Git root and refuses, before writing, a
+  detached HEAD, a merge, rebase, cherry-pick or revert in progress, pending
+  inbox edits, and an inbox that is a symbolic link or read-only.
   Hold the directory lock through atomic replacement and the inbox-only commit
   so concurrent captures stay separate and unrelated staged files stay staged.
+- A capture either lands as a commit or leaves `inbox.md` as it was. The
+  helper keeps the committed inbox beside the new one until the commit lands
+  and puts it back on any exit where `inbox.md` differs from `HEAD`.
 - Sourcing the shell helpers leaves the prompt alone. Rendering uses only
   Bash builtins and local cache reads. Starting a watcher requires `--watch`.
 
@@ -142,8 +147,10 @@ tracker request is waiting on the network.
 
 ## Known rough edges
 
-- A failed inbox commit leaves the capture on disk. Inspect and commit the
-  edit before capturing again.
+- A capture killed with `SIGKILL` or cut off by a power loss between the
+  inbox replacement and the commit leaves the edit and a `.inbox.*.previous`
+  file behind. Commit the inbox or run `git checkout -- inbox.md`, then
+  delete the leftover file.
 - Detached startup is asynchronous. The [diagnostic check](../prompt/README.md#diagnose-a-missing-or-stale-badge)
   reports current conditions. Last successful tracker counts live only in
   worker memory.
