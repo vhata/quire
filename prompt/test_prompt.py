@@ -1,6 +1,6 @@
 """Offline tests. Each test gets a private set of quires and a fresh cache."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 import fcntl
@@ -405,31 +405,58 @@ class PromptTests(unittest.TestCase):
         )
         self.assertEqual(output, "[inf 1] ")
 
-    def test_multi_journal_watch_loop(self):
-        infra, garden = self.base / "infra", self.base / "garden"
-        for root in infra, garden:
-            (root / "quire.toml").write_text(f'[{root.name}]\nvisibility="always"\n')
+    def install_test_python(self):
+        """Put a stand-in at ~/.venv/default/bin/python under the test's HOME.
 
-        # Run the real worker on a short cycle. Each launch leaves a distinct
-        # exit marker, including contenders that find the journal locked.
+        It runs the real worker on a short cycle. Each launch leaves a marker
+        named by EXIT_MARKER when it exits cleanly, including contenders that
+        find the journal locked. A worker that reaches its loop writes its
+        PID to the `.running` file, which lasts until the process ends.
+        Messages go to the `.log` file and to descriptor 2, which is the
+        caller's until the worker detaches.
+        """
         python = self.base / ".venv/default/bin/python"
         python.parent.mkdir(parents=True)
         python.write_text("""#!/bin/sh
-exec "$TEST_PYTHON" -B - "$@" 2>"$2/$EXIT_MARKER.log" <<'PY'
+exec "$TEST_PYTHON" -B - "$@" <<'PY'
 import atexit, os, signal, sys
 from pathlib import Path
 signal.alarm(30)
+# fork() clears a pending alarm, so set it again in the detached worker.
+os.register_at_fork(after_in_child=lambda: signal.alarm(30))
 sys.argv.pop(0)
 sys.path.insert(0, str(Path(sys.argv[0]).parent))
 import refresh
-refresh.LOCAL_SECONDS = 1
-if sys.platform != "linux":
-    os.setsid()
+# The expiry written to the cache must stay a whole number by default.
+refresh.LOCAL_SECONDS = float(os.environ["TEST_LOCAL_SECONDS"]) if "TEST_LOCAL_SECONDS" in os.environ else 1
+refresh.IDLE_SECONDS = float(os.environ.get("TEST_IDLE_SECONDS", refresh.IDLE_SECONDS))
 marker = Path(sys.argv[1]) / os.environ["EXIT_MARKER"]
+# The worker points descriptor 2 at /dev/null. Keep its messages for the test.
+class Messages:
+    log = open(marker.with_suffix(".log"), "w", buffering=1)
+
+    def write(self, text):
+        self.log.write(text)
+        os.write(2, text.encode())
+
+    def flush(self):
+        pass
+
+sys.stderr = Messages()
 running = marker.with_suffix(".running")
 running.touch()
 atexit.register(running.unlink)
-assert os.getsid(0) == os.getpid()
+launcher, watch = os.getpid(), refresh.watch
+
+def detached_watch(*args):
+    if "--detach" in sys.argv:
+        assert os.getpid() != launcher and os.getsid(0) == os.getpid()
+        for fd in (0, 1, 2):
+            assert os.path.samestat(os.fstat(fd), os.stat(os.devnull)), fd
+    running.write_text(str(os.getpid()))
+    watch(*args)
+
+refresh.watch = detached_watch
 try:
     refresh.main()
 except SystemExit as exc:
@@ -440,30 +467,37 @@ PY
 """)
         python.chmod(0o700)
 
-        def wait_for(condition, description):
-            deadline = time.monotonic() + 8
-            while not condition():
-                if time.monotonic() >= deadline:
-                    self.fail(f"Timed out waiting for {description}")
-                time.sleep(0.03)
+    def wait_for(self, condition, description, seconds=8):
+        deadline = time.monotonic() + seconds
+        while not condition():
+            if time.monotonic() >= deadline:
+                self.fail(f"Timed out waiting for {description}")
+            time.sleep(0.03)
+
+    def test_multi_journal_watch_loop(self):
+        infra, garden = self.base / "infra", self.base / "garden"
+        for root in infra, garden:
+            (root / "quire.toml").write_text(f'[{root.name}]\nvisibility="always"\n')
+
+        self.install_test_python()
+
+        wait_for = self.wait_for
 
         def register(marker, *roots):
-            # On hosts without Linux setsid, fork here and start the new
-            # session in the child above. Keep the shell alive through launch.
+            # The launcher needs no setsid command. Keep the shell alive
+            # until each worker has registered it and written its counts.
             script = r"""
                 set -eu
                 source "$1/shell.sh"
                 shift
-                if [[ $OSTYPE != linux* ]]; then
-                    setsid() { [[ $1 == -f ]] || return 1; shift; "$@" & }
-                fi
+                setsid() { echo 'the launcher must not need setsid' >&2; exit 1; }
                 for journal in "$@"; do
                     [[ -r "$journal/quire.toml" ]] || continue
                     quire_add "$journal" --watch
                 done
                 for journal in "$@"; do
                     until [[ -s $journal/.cache/quire/counts ]]; do sleep 0.03; done
-                    if [[ $OSTYPE == linux* && $EXIT_MARKER == first ]]; then
+                    if [[ $EXIT_MARKER == first ]]; then
                         markers=("$journal/.cache/quire/shell-$BASHPID-"*)
                         [[ -f ${markers[0]} ]]
                     fi
@@ -596,9 +630,7 @@ PY
 
     def test_watcher_recreates_a_removed_cache(self):
         self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
-        self.enterContext(patch.object(refresh, "shell_marker",
-                                       side_effect=lambda cache, pid: cache / f"shell-{pid}-1"))
-        marker = self.cache / f"shell-{os.getpid()}-1"
+        marker = refresh.shell_marker(self.cache, os.getpid())
         marker.touch()
 
         def remove_cache():
@@ -666,10 +698,6 @@ PY
 
     def test_watch_expires_after_last_shell_leaves(self):
         self.configure('[inf]\nvisibility="always"')
-        # Exercise registration with a stable identity even without Linux /proc.
-        if sys.platform != "linux":
-            self.enterContext(patch.object(refresh, "shell_marker",
-                                           side_effect=lambda cache, pid: cache / f"shell-{pid}-1"))
         now = 0
 
         def tick(interval):
@@ -711,11 +739,9 @@ PY
         script = r"""
             set -eu
             source "$1/prompt.sh"
-            if [[ $OSTYPE != linux* ]]; then
-                setsid() { [[ $1 == -f && $2 == -w ]] || return 1; shift 2; "$@"; }
-            fi
             PS1='> '
             PROMPT_COMMAND=existing
+            PATH=/nonexistent
             quire_prompt_enable "$2" --diagnose
             [[ $PS1 == '> ' && ${PROMPT_COMMAND[*]} == existing ]]
         """
@@ -783,7 +809,7 @@ PY
 
         for arrange in (link_cache, link_quire, dangling, plain_file):
             arrange()
-            for mode in ([], ["--watch"], ["--diagnose"]):
+            for mode in ([], ["--watch"], ["--watch", "--detach"], ["--diagnose"]):
                 with self.subTest(arrange=arrange.__name__, mode=mode):
                     result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
                                             capture_output=True, text=True, timeout=5)
@@ -1053,23 +1079,292 @@ Path('.cache/quire/stop').touch()
                 if worker.poll() is None:
                     worker.kill()
 
-    @unittest.skipUnless(sys.platform == "linux", "shell identity uses Linux /proc")
     def test_shell_identity_and_journal_isolation(self):
         pid = os.getpid()
+        own = refresh.shell_marker(self.cache, pid)
+        self.assertRegex(own.name, rf"^shell-{pid}-\d+$")
+        self.assertEqual(own, refresh.shell_marker(self.cache, str(pid)))
+        # A marker left by an earlier process with this PID is not this process.
         stale = self.cache / f"shell-{pid}-0"
         stale.touch()
         self.assertFalse(refresh.active_shells(self.cache))
         self.assertFalse(stale.exists())
+        # A PID too large to exist is pruned without an error.
+        huge = self.cache / f"shell-{10**20}-1"
+        huge.touch()
+        self.assertFalse(refresh.active_shells(self.cache))
+        self.assertFalse(huge.exists())
         with subprocess.Popen(["sleep", "30"]) as shell:
             try:
                 marker = refresh.shell_marker(self.cache, shell.pid)
+                self.assertNotEqual(marker.name.split("-")[2], own.name.split("-")[2])
                 marker.touch()
-                self.assertTrue(refresh.active_shells(self.cache))
+                time.sleep(1.1)
+                # The identity does not drift while the process lives, and it
+                # does not depend on the locale or time zone of the reader.
+                try:
+                    with patch.dict(os.environ, LC_ALL="fr_FR.UTF-8", TZ="Asia/Tokyo"):
+                        time.tzset()
+                        self.assertEqual(refresh.active_shells(self.cache), [marker.name])
+                finally:
+                    time.tzset()
                 self.assertFalse(refresh.active_shells(self.base / "garden"))
             finally:
                 shell.terminate()
         self.assertFalse(refresh.active_shells(self.cache))
         self.assertFalse(marker.exists())
+
+    def test_zombie_shell_is_not_live(self):
+        with subprocess.Popen(["sleep", "30"]) as shell:
+            try:
+                marker = refresh.shell_marker(self.cache, shell.pid)
+                marker.touch()
+                self.assertEqual(refresh.active_shells(self.cache), [marker.name])
+                shell.kill()
+                # Leave the child unreaped. Its PID still exists as a zombie.
+                os.waitid(os.P_PID, shell.pid, os.WEXITED | os.WNOWAIT)
+                os.kill(shell.pid, 0)
+                self.assertIsNone(refresh.shell_marker(self.cache, shell.pid))
+                self.assertFalse(refresh.active_shells(self.cache))
+                self.assertFalse(marker.exists())
+            finally:
+                shell.kill()
+
+    def test_two_shells_share_a_worker_until_the_last_one_leaves(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        cache = root / ".cache/quire"
+        self.install_test_python()
+        script = r"""
+            source "$1/prompt.sh"
+            PATH=/nonexistent
+            quire_prompt_enable "$2" --watch || exit 1
+            read -r _ || true
+        """
+        shells = {}
+
+        def open_shell(name):
+            shells[name] = subprocess.Popen(
+                ["bash", "--norc", "-c", script, "test", HERE, root], cwd=self.base,
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                env=dict(os.environ, HOME=str(self.base), TEST_PYTHON=sys.executable, EXIT_MARKER=name,
+                         TEST_LOCAL_SECONDS="0.1", TEST_IDLE_SECONDS="0.6"))
+            self.wait_for(lambda: list(cache.glob(f"shell-{shells[name].pid}-*")), f"shell {name} to register")
+
+        def close_shell(name):
+            shell = shells[name]
+            if shell.poll() is None:
+                shell.stdin.close()
+                self.assertEqual(shell.wait(timeout=5), 0)
+
+        def worker_pid():
+            try:
+                return int((root / "first.running").read_text())
+            except (FileNotFoundError, ValueError):
+                return None
+
+        def stop():
+            pid = worker_pid()
+            for shell in shells.values():
+                if shell.poll() is None:
+                    shell.kill()
+                shell.wait(timeout=5)
+            if pid:
+                (cache / "stop").touch()
+            try:
+                self.wait_for(lambda: not list(root.glob("*.running")), "the worker to stop")
+            except AssertionError:
+                # Only a worker that is still the one recorded here is ours to kill.
+                if pid and worker_pid() == pid:
+                    os.kill(pid, 9)
+                raise
+
+        self.addCleanup(stop)
+        open_shell("first")
+        self.wait_for(worker_pid, "the worker to start")
+        worker = worker_pid()
+        open_shell("second")
+        self.wait_for((root / "second").exists, "the second launch to find the journal locked")
+        self.assertIn("already running", (root / "second.log").read_text())
+        self.assertEqual(len(list(cache.glob("shell-*"))), 2)
+
+        def alive():
+            # The worker belongs to no process here, so it never lingers as a zombie.
+            try:
+                os.kill(worker, 0)
+            except ProcessLookupError:
+                return False
+            return worker_pid() == worker
+
+        close_shell("first")
+        self.wait_for(lambda: len(list(cache.glob("shell-*"))) == 1, "the first shell to be pruned")
+        # Well past the idle limit, the remaining shell still holds the worker.
+        time.sleep(1.5)
+        self.assertTrue(alive())
+        self.assertFalse((root / "first").exists())
+        (root / "inbox.md").write_text("- new\n")
+        self.wait_for(lambda: "\tgdn\t1\t1\t" in (cache / "counts").read_text(), "the worker to refresh")
+        close_shell("second")
+        self.wait_for((root / "first").exists, "the worker to exit after the last shell")
+        self.wait_for(lambda: not alive(), "the worker process to end")
+        self.assertEqual((root / "first.log").read_text(), "")
+        self.assertFalse(list(cache.glob("shell-*")))
+        self.assertFalse((cache / "stop").exists())
+        with (cache / "lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def stop_test_worker(self, root):
+        """Stop the worker that the stand-in interpreter started for root."""
+        try:
+            pid = int((root / "first.running").read_text())
+        except (FileNotFoundError, ValueError):
+            pid = None
+        try:
+            if pid:
+                (root / ".cache/quire/stop").touch()
+            self.wait_for(lambda: not list(root.glob("*.running")), "the worker to stop")
+        except (OSError, AssertionError):
+            # Only a worker that is still the one recorded here is ours to kill.
+            if pid and (root / "first.running").exists() and \
+                    int((root / "first.running").read_text()) == pid:
+                os.kill(pid, 9)
+            raise
+
+    def launch(self, script, root):
+        return subprocess.run(
+            ["bash", "--norc", "-c", script, "test", HERE.parent, root], cwd=self.base,
+            capture_output=True, text=True, timeout=8,
+            env=dict(os.environ, HOME=str(self.base), TEST_PYTHON=sys.executable, EXIT_MARKER="first",
+                     TEST_LOCAL_SECONDS="0.1"))
+
+    def test_launcher_reports_a_watcher_that_cannot_start(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        cache = root / ".cache/quire"
+        self.install_test_python()
+        target = self.base / "target"
+        target.mkdir()
+
+        def symlinked():
+            (root / ".cache").symlink_to(target)
+            return lambda: (root / ".cache").unlink()
+
+        def read_only():
+            # The lock files exist, so nothing is written until the shell registers.
+            refresh.prepare_cache(root)
+            for name in ("registration", "lock"):
+                (cache / name).touch()
+            cache.chmod(0o500)
+            return lambda: cache.chmod(0o700)
+
+        enable = r"""
+            source "$1/prompt/prompt.sh"
+            PS1='> '
+            PROMPT_COMMAND=existing
+            quire_prompt_enable "$2" --watch
+            echo "status=$? hooks=${PROMPT_COMMAND[*]} badges=${_QUIRE_PROMPT_DIRS[*]-} PS1=$PS1"
+        """
+        add = r"""
+            source "$1/shell.sh"
+            quire_add "$2" --watch
+            echo "status=$? command=$(type -t garden)"
+        """
+        for arrange in (symlinked, read_only):
+            if arrange is read_only and os.geteuid() == 0:
+                continue  # root can write to any directory
+            restore = arrange()
+            try:
+                with self.subTest(arrange=arrange.__name__):
+                    result = self.launch(enable, root)
+                    self.assertEqual(result.stdout, "status=1 hooks=existing badges= PS1=> \n")
+                    self.assertIn("cannot use the cache", result.stderr)
+                    self.assertIn(".cache", result.stderr)
+                    result = self.launch(add, root)
+                    self.assertEqual(result.stdout, "status=3 command=function\n")
+                    self.assertIn("cannot use the cache", result.stderr)
+                    self.assertEqual(result.stderr.splitlines()[-1],
+                                     "Registered garden without its prompt badge.")
+                    # No worker started and no shell was registered.
+                    self.assertFalse(list(root.glob("*.running")))
+                    self.assertFalse(list(target.iterdir()))
+                    self.assertFalse(list(cache.glob("shell-*")) if cache.is_dir() else [])
+            finally:
+                restore()
+
+    def test_launcher_reports_bad_config_and_the_worker_waits_for_a_repair(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text("[bad\nvisibility=")
+        cache = root / ".cache/quire"
+        self.install_test_python()
+        self.addCleanup(self.stop_test_worker, root)
+        script = r"""
+            source "$1/prompt/prompt.sh"
+            PROMPT_COMMAND=existing
+            quire_prompt_enable "$2" --watch
+            echo "status=$? hooks=${PROMPT_COMMAND[*]}"
+            until [[ -s $2/first.running ]]; do sleep 0.03; done
+            markers=("$2/.cache/quire/shell-$BASHPID-"*)
+            [[ -f ${markers[0]} ]] && echo registered
+        """
+        result = self.launch(script, root)
+        self.assertEqual(result.stdout, "status=0 hooks=existing quire_prompt_update\nregistered\n")
+        self.assertIn("cannot load", result.stderr)
+        self.assertIn("quire.toml", result.stderr)
+        self.assertIn("until the file is repaired", result.stderr)
+        self.assertFalse((cache / "counts").exists())
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        self.wait_for(lambda: (cache / "counts").exists() and "\tgdn\t1\t0\t" in (cache / "counts").read_text(),
+                      "the worker to refresh after the repair")
+        self.assertIn("config: TOMLDecodeError", (cache / "log").read_text())
+
+    def test_launch_returns_while_another_process_holds_the_locks(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        cache = refresh.prepare_cache(root)
+        self.install_test_python()
+        self.addCleanup(self.stop_test_worker, root)
+        launch = [self.base / ".venv/default/bin/python", HERE / "refresh.py", root,
+                  "--watch", "--detach", "--shell-pid", str(os.getpid())]
+        env = dict(os.environ, TEST_PYTHON=sys.executable, EXIT_MARKER="first", TEST_LOCAL_SECONDS="0.1")
+        with (cache / "registration").open("a") as registration, (cache / "lock").open("a") as lock:
+            # A one-time refresh, or a worker in its final idle check, holds both.
+            fcntl.flock(registration, fcntl.LOCK_EX)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = subprocess.run(launch, env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            # The detached child is still waiting to register this process.
+            time.sleep(0.3)
+            self.assertTrue((root / "first.running").exists())
+            self.assertFalse(list(cache.glob("shell-*")))
+            self.assertFalse((root / "first").exists())
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            fcntl.flock(registration, fcntl.LOCK_UN)
+        self.wait_for(lambda: (root / "first.running").read_text(), "the worker to take the locks")
+        self.assertEqual([marker.name for marker in cache.glob("shell-*")],
+                         [refresh.shell_marker(cache, os.getpid()).name])
+
+    def test_start_times_tell_apart_processes_started_in_one_second(self):
+        # Three processes started within a fraction of a second cannot all
+        # have different start times in whole seconds.
+        with ExitStack() as stack:
+            starts = []
+            for _ in range(3):
+                shell = stack.enter_context(subprocess.Popen(["sleep", "30"]))
+                stack.callback(shell.kill)
+                starts.append(refresh.shell_marker(self.cache, shell.pid).name.split("-")[2])
+                time.sleep(0.05)
+            self.assertEqual(len(set(starts)), 3, starts)
+
+    def test_diagnostics_say_when_shells_cannot_be_identified(self):
+        self.configure('[inf]\npath="infra"\nvisibility="always"')
+        for marker, expected in ((None, True), (self.cache / "shell-1-1", False)):
+            with patch.object(sys, "argv", ["refresh.py", str(self.base), "--diagnose"]), \
+                    patch.object(refresh, "shell_marker", return_value=marker), \
+                    patch.object(sys, "stdout") as stdout:
+                refresh.main()
+            printed = str(stdout.mock_calls)
+            self.assertIn("No refresh is running", printed)
+            self.assertEqual("exits after five minutes" in printed, expected)
 
     def test_malformed_or_partial_filter_is_not_zero(self):
         for data in ({"sections": {}}, {"sections": ""}, {"results": [], "next_cursor": "more"}):

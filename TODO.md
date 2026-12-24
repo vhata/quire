@@ -32,20 +32,6 @@ installed agent to run it and confirm the results.
 
 ## Ready
 
-### Q10 — Run the watcher on macOS
-
-`--watch` needs the `setsid` command and Linux `/proc`. On macOS it refuses to
-start, and a worker started by hand exits after five minutes because
-`shell_marker()` in [refresh.py](prompt/refresh.py) finds no shell to track.
-Detach in Python instead of with `setsid -f`, and identify a shell without
-`/proc`, for example by its start time from `ps`. BusyBox `setsid` has no
-`-f`, so the same change helps there.
-
-Finished when two shells on macOS share one worker that exits after the last
-shell does, the process identity test in [test_prompt.py](prompt/test_prompt.py)
-no longer skips there, and the Linux-only notes in the [prompt guide](prompt/README.md)
-and [check gate guide](docs/CHECK-GATE.md) are updated.
-
 ### Q11 — Test a real interactive shell startup
 
 No test starts an interactive Bash that reads a startup file. Run one under a

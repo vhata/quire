@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -438,7 +439,45 @@ def refresh(trackers, cache):
     replace_file(cache / "counts", "".join(row(tracker) for tracker in trackers))
 
 
+def darwin_start(pid):
+    """Return the start time of a live process in microseconds, or None.
+
+    proc_pidinfo() fills struct proc_bsdinfo from <sys/proc_info.h>. The
+    structure is 136 bytes: pbi_status at offset 4, pbi_pid at 12 and the
+    start time as 64-bit seconds and microseconds at 120 and 128. The call
+    fails for a missing process, a zombie and another user's process, so a
+    shell running as another user never counts as live.
+    """
+    if not 0 < pid < 1 << 31:
+        return None
+    try:
+        import ctypes
+        proc_pidinfo = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+        proc_pidinfo.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                                 ctypes.c_void_p, ctypes.c_int)
+        proc_pidinfo.restype = ctypes.c_int
+        info = ctypes.create_string_buffer(136)
+        if proc_pidinfo(pid, 3, 0, info, 136) != 136:  # PROC_PIDTBSDINFO
+            return None
+    except (ImportError, OSError, AttributeError):
+        return None
+    seconds, microseconds = struct.unpack_from("QQ", info, 120)
+    # The kernel refuses this call for a zombie today. Check the state as
+    # well, so a zombie stays dead if a later release starts answering.
+    if struct.unpack_from("I", info, 4)[0] == 5:  # SZOMB
+        return None
+    return seconds * 1_000_000 + microseconds
+
+
 def shell_marker(cache, pid):
+    """Name the registration file for a live process, or return None.
+
+    The name holds the PID and the process start time, so a later process
+    that reuses the PID gets a different name. A zombie is not live.
+    """
+    if sys.platform == "darwin":
+        start = darwin_start(int(pid))
+        return None if start is None else cache / f"shell-{int(pid)}-{start}"
     # Linux stat field 22 distinguishes a shell from a reused PID. The
     # process name in parentheses may itself contain spaces and ')'.
     try:
@@ -460,6 +499,24 @@ def active_shells(cache):
             else:
                 marker.unlink(missing_ok=True)
     return active
+
+
+def detach():
+    """Carry on in a child that leads a new session with no terminal.
+
+    The parent exits at once so the shell that launched it gets its prompt
+    back. It skips exit handlers and buffers, which now belong to the child.
+    """
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    if null > 2:
+        os.close(null)
 
 
 def worker_lock(path, resume):
@@ -597,6 +654,8 @@ def main():
     mode.add_argument("--watch", action="store_true")
     mode.add_argument("--diagnose", action="store_true",
                       help="check configuration and cache locks without refreshing")
+    parser.add_argument("--detach", action="store_true",
+                        help="with --watch, check the cache, then keep running in a new session")
     parser.add_argument("--shell-pid", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--resume", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -631,6 +690,29 @@ def main():
             lock = stack.enter_context(worker_lock(cache / "lock", args.resume))
         except OSError as exc:
             parser.error(f"cannot open the cache locks: {exc}")
+        if args.detach and args.watch and not args.resume:
+            # Errors up to here reach the launching terminal. Opening the
+            # locks writes nothing when they exist, so prove that the shell
+            # registration can be written before nobody is left to tell.
+            try:
+                with tempfile.TemporaryFile(dir=cache):
+                    pass
+            except OSError as exc:
+                parser.error(f"cannot use the cache: {exc}")
+            # A file that does not load is reported and the worker starts
+            # anyway. It registers this shell and waits for a repair, as a
+            # worker that was already running does.
+            try:
+                load_trackers(config)
+            except CONFIG_ERRORS as exc:
+                print(f"{parser.prog}: cannot load {config}: {exc}\n"
+                      "The watcher shows no new counts until the file is repaired.", file=sys.stderr)
+            # Detach before waiting for a lock, which another shell may
+            # hold for a while.
+            try:
+                detach()
+            except OSError as exc:
+                parser.error(f"cannot detach the worker: {exc}")
         try:
             flags = fcntl.LOCK_EX if args.watch else fcntl.LOCK_EX | fcntl.LOCK_NB
             fcntl.flock(registration, flags)
@@ -645,6 +727,9 @@ def main():
             # Check write access even if the lock files already existed.
             with tempfile.TemporaryFile(dir=cache):
                 print("Configuration valid and cache writable. No refresh is running.")
+            if shell_marker(cache, os.getpid()) is None:
+                print("This system does not show when a process started, so a watcher "
+                      "cannot see its shells and exits after five minutes.")
         elif args.watch:
             watch(root, registration, lock, args.resume, original)
         else:

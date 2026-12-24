@@ -81,8 +81,8 @@ superseded run. Local pushes never wait for these checks.
   and symlink targets, and cover a first commit, deletions, renames, files
   with an older match, several hundred staged files, neighbouring files and
   a staged object that cannot be read.
-  Registration tests cover taken and unsafe names, a `--watch` with
-  `setsid` missing from `PATH` and `cd` and `pwd` wrapped by functions or
+  Registration tests cover taken and unsafe names, a `--watch` with no
+  interpreter under `HOME` and `cd` and `pwd` wrapped by functions or
   aliases. Where `/bin/bash` is older than 5.1, as on macOS, one test
   sources both shell helpers with it and expects a refusal that defines
   nothing. It skips elsewhere. Another runs each file's version check
@@ -100,9 +100,20 @@ superseded run. Local pushes never wait for these checks.
   Two Bash shells register the same journals with `--watch`. Detached
   workers refresh local counts every second during the test. It checks
   badge order, duplicate launches, shell exit and independent stop and
-  restart. Linux checks real shell identities through `/proc` and launches
-  with `setsid -f`. On other systems the test detaches workers with
-  Python's `os.setsid()` and skips the Linux process identity test.
+  restart. Each worker must lead its own session with `/dev/null` on its
+  standard streams, and the launcher runs with a `setsid` that fails.
+  A second test keeps two shells open on a worker with a short idle
+  limit. The worker must outlast the first shell and exit after the
+  second. The identity tests use real processes on Linux and macOS: a
+  marker with another start time, a PID too large to exist, a zombie, a
+  reader with another locale and time zone, and three processes started
+  within a fraction of a second. Through the real launcher, a symlinked
+  cache and a read-only cache that already holds its lock files must
+  each print the reason, return 1 from `quire_prompt_enable` and 3 from
+  `quire_add`, and start nothing. The read-only case is left out when the
+  suite runs as root. A `quire.toml` that does not load must be named in
+  the terminal while the worker starts and refreshes after a repair. A
+  launch must return while another process holds both cache locks.
   Diagnostics distinguish malformed configuration from an active watcher
   and a free cache. Disposable Git journals exercise commit ages, dirty
   marks, attention mode, capture resets and the per-badge opt-out. Tests
@@ -150,7 +161,10 @@ superseded run. Local pushes never wait for these checks.
 The suites use a stub agent and simulated tracker data. They cannot confirm
 live authentication, tracker permissions or an interactive agent's behavior.
 The watcher test shortens the refresh interval and uses local counts only.
-It does not exercise a live terminal's startup files. On Linux no test
+It does not exercise a live terminal's startup files. Each system runs
+only its own way of reading a process start time, so the pull request
+run on Linux never reaches the macOS code and a local run on macOS never
+reaches `/proc`. On Linux no test
 runs the shell helpers under a real Bash older than 5.1. The secret tests
 use one token format and the installed Gitleaks. They do not show that a
 token is found at every position in a long file without blank lines.

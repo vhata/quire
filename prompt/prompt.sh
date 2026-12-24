@@ -102,18 +102,19 @@ quire_prompt_enable() {
     fi
     if (( $# == 2 )); then
         # The worker takes a per-journal lock. Other shells can safely try too.
-        if [[ ! -x $HOME/.venv/default/bin/python ]] || ! command -v setsid >/dev/null; then
-            echo 'Watcher startup needs setsid and ~/.venv/default/bin/python' >&2
+        if [[ ! -x $HOME/.venv/default/bin/python ]]; then
+            echo 'Watcher startup needs ~/.venv/default/bin/python' >&2
             return 1
         fi
         if [[ $2 == --diagnose ]]; then
-            # Wait for the same launcher and interpreter to report startup errors.
-            setsid -f -w "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" --diagnose
+            # Run the same interpreter in the foreground to report startup errors.
+            "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" --diagnose
             return
         fi
-        setsid -f "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" \
-            --watch --shell-pid "$BASHPID" \
-            </dev/null >/dev/null 2>&1 || return 1
+        # The worker checks its cache, then detaches itself and lets this
+        # command return. An unusable cache is reported here on stderr.
+        "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" \
+            --watch --detach --shell-pid "$BASHPID" </dev/null >/dev/null || return 1
     fi
     for dir in "${_QUIRE_PROMPT_DIRS[@]}"; do
         if [[ $dir -ef $root ]]; then registered=1; fi
