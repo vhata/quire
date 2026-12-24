@@ -44,10 +44,32 @@ and working files alone. Stage the fix before retrying the commit.
    and run Ruff on Python files.
 3. Run [repository checks](../tests/test_repository.py) for whitespace,
    skill metadata, links and templates.
-4. Run the [hook tests](../tests/test_hooks.py) in disposable Git repositories.
-5. Run the command and prompt suites below. To investigate failures, use
+4. Run the [hook and gate tests](../tests/test_hooks.py) in disposable Git
+   repositories.
+5. Start an [interactive shell](../tests/test_interactive.py) on a
+   pseudo-terminal.
+6. Run the command and prompt suites below. To investigate failures, use
    `~/.venv/default/bin/python -B test_quire.py -v` or
    `~/.venv/default/bin/python -B prompt/test_prompt.py -v`.
+
+### Worktrees inside the checkout
+
+Worktrees kept under `.claude/worktrees/` at the repository root are
+untracked there, and the gate leaves them out. [`.gitignore`](../.gitignore)
+lists the directory, which is also how Ruff skips it.
+[`tools/gitleaks.toml`](../tools/gitleaks.toml) allows that path in the
+Gitleaks scan, and the whitespace check does not walk into it. ShellCheck
+only reads the scripts named in `./check`.
+
+The skip is relative to the directory being checked. A directory called
+`.claude/worktrees/` deeper in the tree is checked like any other, and so
+are other files under `.claude/`. `./check` run inside a worktree, or by the
+hook on a snapshot, checks all of that tree whatever its own path is. The
+repository checks fail when Git tracks a file under `.claude/worktrees/`,
+or when a snapshot contains one, because nothing else would look at it.
+
+`./check` passes `tools/gitleaks.toml` to Gitleaks by name, so a
+`.gitleaks.toml` at the repository root has no effect on the gate.
 
 ## Pull requests
 
@@ -63,6 +85,22 @@ superseded run. Local pushes never wait for these checks.
 
 - [Hook tests](../tests/test_hooks.py) use disposable repositories to check
   installation, partial staging, checkout attributes, deletions and failures.
+  The gate tests in the same file commit a copy of the toolkit, add a
+  worktree under `.claude/worktrees/` and run the real `./check` in both,
+  with the hook, interactive, command and prompt suites emptied in the copy.
+  A synthetic token, an unused import and trailing whitespace pass when they
+  sit in the worktree directory of the tree being checked. Each one fails
+  the gate from inside the worktree, in a directory of the same name deeper
+  in the tree and elsewhere under `.claude/`. A file added to the index
+  under the skipped directory fails it too.
+- The [interactive test](../tests/test_interactive.py) starts Bash on a
+  pseudo-terminal with an empty home directory and a disposable `--rcfile`.
+  The file sets a `PROMPT_COMMAND`, sources `shell.sh` and registers two Git
+  journals with `--prompt` after a refresh has written their caches. The
+  test types commands at four prompts. Each prompt must follow a run of the
+  earlier hook and show both badges in registration order, and each journal
+  command must print its own journal's `NOW.md`. Every read has a deadline
+  and the shell is killed if it is still running when the test ends.
 - [Command tests](../test_quire.py) create temporary Git journals and check
   command names, journal isolation, agent dispatch, inbox edits, unrelated
   staged files and separate prompt caches. Two simultaneous captures meet
@@ -126,7 +164,11 @@ superseded run. Local pushes never wait for these checks.
 The suites use a stub agent and simulated tracker data. They cannot confirm
 live authentication, tracker permissions or an interactive agent's behavior.
 The watcher test shortens the refresh interval and uses local counts only.
-It does not exercise a live terminal's startup files. On Linux no test
+The interactive test reads a startup file written for it, with `TERM=dumb`
+and `--prompt`. It does not read your own startup files or anything they
+load, such as a prompt theme, and it does not start a watcher. A Bash
+built to read a system-wide file such as `/etc/bash.bashrc` reads it before
+the test's file. On Linux no test
 runs the shell helpers under a real Bash older than 5.1. The secret tests
 use one token format and the installed Gitleaks. They do not show that a
 token is found at every position in a long file without blank lines.

@@ -111,9 +111,12 @@ old one.
   entries. They describe the entry in their report, or write it with the
   placeholder id `Q?`, and the coordinator numbers it before the branch is
   pushed. Otherwise two branches choose the same next id.
-- Remove a branch's worktree once its pull request has merged. Until Q35 in
-  `TODO.md` lands, the main checkout's `./check` also scans any worktree
-  kept inside the checkout.
+- Keep worktrees that live inside the checkout under `.claude/worktrees/`
+  at its root. Git ignores that directory and the main checkout's `./check`
+  skips it, so one author's unfinished files cannot fail another's gate. A
+  worktree anywhere else inside the checkout is scanned as part of it. Run
+  `./check` inside each worktree to check its own files.
+- Remove a branch's worktree once its pull request has merged.
 
 ## Auditing the codebase
 

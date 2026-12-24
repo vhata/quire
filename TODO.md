@@ -67,27 +67,6 @@ shell does, the process identity test in [test_prompt.py](prompt/test_prompt.py)
 no longer skips there, and the Linux-only notes in the [prompt guide](prompt/README.md)
 and [check gate guide](docs/CHECK-GATE.md) are updated.
 
-### Q11 — Test a real interactive shell startup
-
-No test starts an interactive Bash that reads a startup file. Run one under a
-pseudo-terminal with a disposable `--rcfile` that sources `shell.sh`,
-registers two journals and prints a prompt. Check that the badges render, the
-commands exist and an existing `PROMPT_COMMAND` still runs. Update "What the
-gate cannot see" in the check gate guide.
-
-### Q35 — Keep agent worktrees out of the check gate
-
-Worktrees created inside the checkout, such as `.claude/worktrees/`, are
-untracked there, so `./check` in the main checkout scans them. A file with
-trailing whitespace in a worktree fails `test_whitespace` in
-[test_repository.py](tests/test_repository.py) for the main checkout, and
-Gitleaks and Ruff read every worktree's copy of the code as well.
-
-Choose one ignored directory for worktrees, add it to `.gitignore`, skip it
-in the whitespace walk and the Gitleaks scan, and name it in the
-[review guide](docs/REVIEW.md) and the [check gate guide](docs/CHECK-GATE.md).
-Test that a bad file there does not fail the gate.
-
 ## Bugs and security
 
 ### Q33 — A secret on a Gitleaks read boundary is missed

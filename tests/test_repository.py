@@ -1,6 +1,9 @@
 """Check the same files in a checkout or a pre-commit snapshot."""
 
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -8,6 +11,34 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "new-quire"
+# Agent worktrees are kept here, untracked. ./check, tools/gitleaks.toml and
+# .gitignore name the same directory.
+WORKTREES = Path(".claude/worktrees")
+
+
+def whitespace_problems(root):
+    problems = []
+    for directory, folders, files in root.walk():
+        skip = {".git", ".cache", "__pycache__"}
+        # Only the directory at the root holds worktrees. One with the same
+        # name deeper in the tree is checked like any other.
+        if directory == root / WORKTREES.parent:
+            skip.add(WORKTREES.name)
+        folders[:] = sorted(set(folders) - skip)
+        for name in sorted(files):
+            path = directory / name
+            if name == ".git" or path.is_symlink() or not path.is_file():
+                continue
+            data = path.read_bytes()
+            if not data or b"\0" in data:
+                continue
+            relative = path.relative_to(root)
+            for number, line in enumerate(data.splitlines(), 1):
+                if line.endswith((b" ", b"\t")):
+                    problems.append(f"{relative}:{number} trailing whitespace")
+            if not data.endswith(b"\n") or data.endswith(b"\n\n"):
+                problems.append(f"{relative} needs one final newline")
+    return problems
 
 
 class RepositoryTests(unittest.TestCase):
@@ -20,24 +51,34 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("./check", [step.get("run") for step in steps])
 
     def test_whitespace(self):
-        problems = []
-        for directory, folders, files in ROOT.walk():
-            folders[:] = sorted(set(folders) - {".git", ".cache", "__pycache__"})
-            for name in sorted(files):
-                path = directory / name
-                if name == ".git" or path.is_symlink() or not path.is_file():
-                    continue
-                data = path.read_bytes()
-                if not data or b"\0" in data:
-                    continue
-                relative = path.relative_to(ROOT)
-                for number, line in enumerate(data.splitlines(), 1):
-                    if line.endswith((b" ", b"\t")):
-                        problems.append(f"{relative}:{number} trailing whitespace")
-                if not data.endswith(b"\n") or data.endswith(b"\n\n"):
-                    problems.append(f"{relative} needs one final newline")
+        problems = whitespace_problems(ROOT)
         if problems:
             self.fail("\n".join(problems))
+
+    def test_whitespace_skips_only_the_root_worktree_directory(self):
+        temp = tempfile.TemporaryDirectory(prefix="quire repository ")
+        self.addCleanup(temp.cleanup)
+        # The root being checked may itself be a worktree inside a checkout.
+        root = Path(temp.name) / WORKTREES / "inner"
+        bad = [root / WORKTREES / "other/bad.md", root / "notes" / WORKTREES / "bad.md",
+               root / ".claude/bad.md", root / "worktrees/bad.md", root / "bad.md"]
+        for path in bad:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("trailing \n")
+        found = whitespace_problems(root)
+        self.assertCountEqual(found, [f"{path.relative_to(root)}:1 trailing whitespace"
+                                      for path in bad[1:]])
+
+    def test_nothing_is_tracked_in_the_worktree_directory(self):
+        # The other checks skip this directory, so a file committed there
+        # would never be checked. A snapshot holds tracked files only.
+        if not (ROOT / ".git").exists():
+            self.assertFalse((ROOT / WORKTREES).exists(), f"{WORKTREES} is in the snapshot")
+            return
+        env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        tracked = subprocess.run(["git", "ls-files", "-z", "--", WORKTREES], cwd=ROOT, env=env,
+                                 check=True, capture_output=True, text=True, timeout=30).stdout
+        self.assertEqual(tracked, "", f"Git tracks files under {WORKTREES}")
 
     def test_skill(self):
         text = (SKILL / "SKILL.md").read_text()
