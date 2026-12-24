@@ -6,8 +6,10 @@ if (( $# > 1 )); then
     exit 2
 fi
 cd -- ./projects
-for file in [!.]*/TODO.md; do
-    project=${file%/TODO.md}
+# The ./ prefix keeps a project name starting with - from reaching sed as options.
+for file in ./[!.]*/TODO.md; do
+    project=${file#./}
+    project=${project%/TODO.md}
     [[ -f $file && $project == *"${1-}"* ]] || continue
     printf '\n=== %s ===\n' "$project"
     sed '1{/^# /d;}' "$file"

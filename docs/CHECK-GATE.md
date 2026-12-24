@@ -70,6 +70,10 @@ superseded run. Local pushes never wait for these checks.
   Synthetic tokens exercise capture rejection, partial commits, staged
   changes and commit messages. The tests also check hook conflicts,
   inherited Git paths and scanner failures.
+  Project directories named like options, awk assignments and backslash
+  escapes must list and pick under their own names without running
+  anything. That test repeats with `gsed` and `gawk` where the default
+  tools are not GNU, and reports a skip when it finds no GNU sed.
 - [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,
   badge order and visibility, logical paths, existing prompt hooks, rendering
   without external commands, malformed data and stale tracker counts.
