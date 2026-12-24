@@ -44,10 +44,41 @@ and working files alone. Stage the fix before retrying the commit.
    and run Ruff on Python files.
 3. Run [repository checks](../tests/test_repository.py) for whitespace,
    skill metadata, links and templates.
-4. Run the [hook tests](../tests/test_hooks.py) in disposable Git repositories.
-5. Run the command and prompt suites below. To investigate failures, use
+4. Run the [hook and gate tests](../tests/test_hooks.py) in disposable Git
+   repositories.
+5. Start an [interactive shell](../tests/test_interactive.py) on a
+   pseudo-terminal.
+6. Run the command and prompt suites below. To investigate failures, use
    `~/.venv/default/bin/python -B test_quire.py -v` or
    `~/.venv/default/bin/python -B prompt/test_prompt.py -v`.
+
+### Worktrees inside the checkout
+
+Worktrees kept under `.claude/worktrees/` at the repository root are
+untracked there, and the gate leaves them out. [`.gitignore`](../.gitignore)
+lists the directory, which is also how Ruff skips it in a Git checkout.
+Ruff reads `.gitignore` only inside a repository, so a copy of the checkout
+without `.git` gets its worktrees linted.
+[`tools/gitleaks.toml`](../tools/gitleaks.toml) allows that path in the
+Gitleaks scan, and the whitespace check does not walk into it. ShellCheck
+only reads the scripts named in `./check`.
+
+The skip is relative to the directory being checked. A directory called
+`.claude/worktrees/` deeper in the tree is checked like any other, and so
+are other files under `.claude/`. `./check` run inside a worktree, or by the
+hook on a snapshot, checks all of that tree whatever its own path is. The
+repository checks fail when Git tracks a file under `.claude/worktrees/`
+in any letter case, or when a snapshot contains the directory, because
+nothing else would look at it.
+
+`./check` passes `tools/gitleaks.toml` to Gitleaks by name, so a
+`.gitleaks.toml` at the repository root and `GITLEAKS_CONFIG` in the
+environment have no effect on the gate. The history scan on pull requests
+takes no `--config` and would still read either. It is left that way so
+that the path skipped here stays scanned in history, where a file under
+`.claude/worktrees/` can only be one that was committed. Keep the
+repository free of a root `.gitleaks.toml`, or the two scans will apply
+different rules.
 
 ## Pull requests
 
@@ -63,6 +94,26 @@ superseded run. Local pushes never wait for these checks.
 
 - [Hook tests](../tests/test_hooks.py) use disposable repositories to check
   installation, partial staging, checkout attributes, deletions and failures.
+  The gate tests in the same file commit a copy of the toolkit, add a
+  worktree under `.claude/worktrees/` and run the real `./check` in both,
+  with the hook, interactive, command and prompt suites emptied in the copy.
+  A synthetic token, an unused import and trailing whitespace pass when they
+  sit in the worktree directory of the tree being checked. Each one fails
+  the gate from inside the worktree, in a directory of the same name deeper
+  in the tree and elsewhere under `.claude/`. Each of them added to the
+  index under the skipped directory fails a hand-run gate, and a commit
+  through the real hook is refused. The [repository checks](../tests/test_repository.py)
+  also find an index entry that spells the directory in another case.
+- The [interactive test](../tests/test_interactive.py) starts Bash on a
+  pseudo-terminal with an empty home directory and a disposable `--rcfile`.
+  The file sets a `PROMPT_COMMAND`, sources `shell.sh` and registers two Git
+  journals with `--prompt` after a refresh has written their caches. The
+  test types commands at four prompts. Each prompt must follow a run of the
+  earlier hook and show both badges in registration order, and each journal
+  command must print its own journal's `NOW.md`. One journal gains a task
+  and a fresh cache between two prompts, and the later prompts must show
+  the new count. Every read has a deadline. If the shell is still running
+  when the test ends, the test kills it and the command it is waiting for.
 - [Command tests](../test_quire.py) create temporary Git journals and check
   command names, journal isolation, agent dispatch, inbox edits, unrelated
   staged files and separate prompt caches. Two simultaneous captures meet
@@ -71,9 +122,35 @@ superseded run. Local pushes never wait for these checks.
   refused on a detached HEAD, during a merge, rebase, cherry-pick or revert,
   and for a symlinked or read-only inbox. The tests also check the inbox
   file mode, today's heading below a later date and CRLF inboxes.
+  Captures on standard input keep shell syntax literal and are refused
+  when empty, blank, longer than one line or holding a carriage return or
+  NUL byte. A line at the length limit is captured, and longer input,
+  including 3 MB with no newline, is refused within the test's timeout. A
+  closed standard input gets a usage refusal. A pseudo-terminal checks the
+  usage message. One test runs the
+  capture command from `JOURNAL.md` as written, with a thought full of
+  shell syntax.
   Synthetic tokens exercise capture rejection, partial commits, staged
   changes and commit messages. The tests also check hook conflicts,
-  inherited Git paths and scanner failures. They try to switch the checks
+  inherited Git paths and scanner failures. A copy of the toolkit is
+  protected with, then renamed and later stripped of its hooks. Commits
+  must be blocked each time, the dispatcher must warn and still run, and
+  protect from the new location must restore the checks. Journals set up
+  through `core.hooksPath` are taken over from this toolkit, another
+  checkout and a missing one. Hook paths that are not Quire's, or are set
+  outside the journal, are refused, as are a symlinked hook, a value from
+  an included configuration file and a stand-in Git that rejects
+  `--show-scope`. A repeated protect must change no file. After protect, a
+  hooks path and a toolkit path in the user's configuration must leave
+  commits blocked. So must Git run with only `GIT_DIR` from another
+  directory, with another work tree, from inside `.git`, from a
+  subdirectory and in a linked working tree. A moved journal, a copied
+  one, a relative or unset hooks path, a working tree's own hooks path, a
+  later `include`, and edited, non-executable or deleted copies must each
+  be reported by the dispatcher and refused by a capture, then repaired or
+  refused by protect. A stand-in Git that hides a setting checks that
+  protect fails when Git still uses other hooks. A plain folder inside a
+  journal must not be checked as that journal. They try to switch the checks
   off with a journal's `.gitleaksignore`, `.gitleaks.toml` and
   `gitleaks:allow` comments, and to hide a token behind a binary file
   signature, colour settings, `-diff` and `binary` attributes, NUL bytes
@@ -99,8 +176,8 @@ superseded run. Local pushes never wait for these checks.
   reading in one run only check that either run can block and that both
   must finish. A `perl` that fails must block captures and commits with a
   message that names Perl.
-  Registration tests cover taken and unsafe names, a `--watch` with
-  `setsid` missing from `PATH` and `cd` and `pwd` wrapped by functions or
+  Registration tests cover taken and unsafe names, a `--watch` with no
+  interpreter under `HOME` and `cd` and `pwd` wrapped by functions or
   aliases. Where `/bin/bash` is older than 5.1, as on macOS, one test
   sources both shell helpers with it and expects a refusal that defines
   nothing. It skips elsewhere. Another runs each file's version check
@@ -118,17 +195,52 @@ superseded run. Local pushes never wait for these checks.
   Two Bash shells register the same journals with `--watch`. Detached
   workers refresh local counts every second during the test. It checks
   badge order, duplicate launches, shell exit and independent stop and
-  restart. Linux checks real shell identities through `/proc` and launches
-  with `setsid -f`. On other systems the test detaches workers with
-  Python's `os.setsid()` and skips the Linux process identity test.
+  restart. Each worker must lead its own session with `/dev/null` on its
+  standard streams, and the launcher runs with a `setsid` that fails.
+  A second test keeps two shells open on a worker with a short idle
+  limit. The worker must outlast the first shell and exit after the
+  second. The identity tests use real processes on Linux and macOS: a
+  marker with another start time, a PID too large to exist, a zombie, a
+  reader with another locale and time zone, and three processes started
+  within a fraction of a second. Through the real launcher, a symlinked
+  cache and a read-only cache that already holds its lock files must
+  each print the reason, return 1 from `quire_prompt_enable` and 3 from
+  `quire_add`, and start nothing. The read-only case is left out when the
+  suite runs as root. A `quire.toml` that does not load must be named in
+  the terminal while the worker starts and refreshes after a repair. A
+  launch must return while another process holds both cache locks.
   Diagnostics distinguish malformed configuration from an active watcher
   and a free cache. Disposable Git journals exercise commit ages, dirty
   marks, attention mode, capture resets and the per-badge opt-out. Tests
   cover seven-field caches, invalid Git fields that drop only the marks,
   and commit times outside the range the worker writes.
+  A `local` badge is refreshed, registered and entered through a symlink
+  and through its target in all eight combinations, and through a second
+  symlink that must not match. Further tests cover a configured
+  subdirectory under the registered name, a directory beside the
+  registered one that shares the start of its name, registered directories
+  named with `*`, `?` and `[`, and three journals registered together with
+  two behind symlinks. The worker must leave out a resolved path with a
+  tab, one the cache file cannot encode, one that would reach the line
+  limit counted in bytes, and one for a
+  configured path with a NUL, whose row must not stop the others. Reader
+  tests cover rows with a malformed tenth field or fields after it, paths
+  that look like patterns or commands, and the line limit from nine fields
+  up.
   The suite simulates idle expiry, configuration edits and recovery.
   A disposable worker replaces its own process to test source upgrades,
-  lock continuity and a stop request during startup.
+  lock continuity and a stop request during startup. Copies of `refresh.py`
+  cut at every line, and inside its last line, must not be run, nor a file
+  whose last line only ends with the closing marker. A refused copy is
+  logged once per distinct file. A detached
+  worker given a copy that stops before the call of `main()` keeps
+  refreshing and later restarts into the complete file.
+  Stored tracker counts are checked across a restart, at both ends of the
+  age limit, for when they are written and first read, after a changed filter, tracker type or Asana path, and against
+  malformed, oversized and non-regular state files. Asana times are read as
+  Unix seconds, with a UTC offset and in local time at both occurrences of
+  01:30 on 2026-11-01 in `America/New_York`. That test skips when the host
+  has no data for the zone.
   A watcher meets a failing row and a failed cache write, then recovers,
   and the log is checked for the exception type without its message.
   Removing the cache is tested in one process, where the watcher recreates
@@ -144,7 +256,16 @@ superseded run. Local pushes never wait for these checks.
 The suites use a stub agent and simulated tracker data. They cannot confirm
 live authentication, tracker permissions or an interactive agent's behavior.
 The watcher test shortens the refresh interval and uses local counts only.
-It does not exercise a live terminal's startup files. On Linux no test
+The interactive test reads a startup file written for it, with `TERM=dumb`
+and `--prompt`. It does not read your own startup files or anything they
+load, such as a prompt theme, and it does not start a watcher. A Bash
+built to read a system-wide file such as `/etc/bash.bashrc` reads it before
+the test's file. No test has an agent read `JOURNAL.md` and choose the
+capture command itself. The suite runs with the installed Git only, so the
+Git 2.26 requirement of protect is tested with a stand-in and not with an
+older Git. Each system runs only its own way of reading a process start
+time, so the pull request run on Linux never reaches the macOS code and a
+local run on macOS never reaches `/proc`. On Linux no test
 runs the shell helpers under a real Bash older than 5.1. The secret tests
 use one token format and the installed Gitleaks. The long-run tests cannot
 choose where the scanner's reads end. They rely on tokens filling the run.

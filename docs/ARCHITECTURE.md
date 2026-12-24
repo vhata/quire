@@ -28,8 +28,39 @@ and defines the command before it enables the prompt. With `--prompt` or
 `quire_add` then warns on stderr and returns 3. Status 1 or 2 means nothing
 was registered. The resulting command calls `bin/quire DIR ACTION …`. The dispatcher requires
 `projects/` and `inbox.md` and changes directory before running a helper.
+Before every action except `protect`, in a journal with its own `.git`, it
+runs `journal_protection` from [bin/journal-protection.sh](../bin/journal-protection.sh)
+and passes its report to standard error. The function asks Git which hooks
+directory it will use and compares that with the repository's own. It
+reports a configured hooks path that names a missing directory, where Git
+runs no hooks. In a journal that has `quire.journalHooks`, it also reports
+Git reading hooks from another directory, a hooks path that is relative or
+unset, an installed hook that is missing, not executable or different from
+[bin/journal-hook](../bin/journal-hook), and a recorded toolkit without
+journal hooks, where every commit is blocked. The dispatcher's check runs
+Git three times and reads the two hook files in the shell. The command then
+runs as usual. [dump](../bin/dump) calls the same function before it writes
+and refuses to capture when protect has been run in the journal but a
+commit would not reach the checks. The notes an agent commits itself under
+[JOURNAL.md](../JOURNAL.md) go through plain `git commit`, which Quire's
+code never sees.
 `morning` and `triage` pass the action name to the agent, which follows the
 journal's instructions.
+
+[dump](../bin/dump) takes its line from the arguments, joined by spaces.
+With no arguments it reads standard input, unless that is a terminal, where
+it prints the usage. Input may end with one newline, which is dropped. Both
+forms then pass the same test: some non-blank text, no newline and no
+carriage return. Standard input holding a second line, even an empty one,
+a NUL byte or a line of more than 16384 characters is refused whole instead
+of being cut down. The helper stops reading one character past that limit,
+so refusing long input takes no longer than reading a full line. A closed
+standard input is refused too. Every refusal exits with status 2 before
+the journal is touched. Input that never ends, such as a pipe left open,
+keeps the helper waiting, as it would any command that reads to the end.
+[JOURNAL.md](../JOURNAL.md) gives agents the standard input form with a
+quoted heredoc, because a shell expands `$`, backticks and quotes in an
+argument before `dump` sees it.
 
 [todo](../bin/todo) shows project TODO files. [pick](../bin/pick) samples
 lines starting with `- [ ] ` in `projects/*/TODO.md`. The prompt counts the
@@ -43,8 +74,9 @@ print the name without the prefix.
 
 The worker counts bytes and splits lines on newline only, as `sed`, `awk`
 and `grep` do, so a form feed or U+2028 inside a line does not add a count.
-It opens `quire.toml`, each `TODO.md`, `inbox.md` and `.cache/asana` without
-blocking and reads only regular files of at most 1 MiB. Anything else, such
+It opens `quire.toml`, each `TODO.md`, `inbox.md`, `.cache/asana` and its
+own stored tracker counts without blocking and reads only regular files of
+at most 1 MiB. Anything else, such
 as a FIFO, a device or a larger file, gives `?` for both local counts, a
 failed tracker read or a configuration error. A symlink to a regular file is
 followed, wherever it points, because the commands follow it too and the
@@ -56,14 +88,64 @@ to the opened target.
 [dump](../bin/dump) and [protect](../bin/protect) clear inherited
 repository paths and verify the journal root before making changes.
 Captures go through [scan](../bin/scan) before the helper creates a
-temporary file. The protect command configures the journal's
-local Git hooks path to use the toolkit's [journal hooks](../journal-hooks).
-It checks for existing hooks first. The pre-commit hook scans the proposed
+temporary file. The pre-commit hook scans the proposed
 index, including Git's temporary index for a path-limited commit. The
 commit-msg hook reads the proposed message. These checks use the bundled
 Gitleaks rules and block on a finding or scanner failure without forwarding
 scanner or Git output. The toolkit's own [hook](../.githooks/pre-commit) runs
 a separate development check.
+
+The protect command copies [bin/journal-hook](../bin/journal-hook) into the
+journal as `.git/hooks/pre-commit` and `.git/hooks/commit-msg` and stores
+the absolute path of the toolkit's [journal hooks](../journal-hooks) in the
+journal's local Git configuration as `quire.journalHooks`. Each copy runs
+the toolkit hook of its own name from that path. When the setting is absent
+or the toolkit hook is not executable there, the copy blocks the commit and
+says to run protect again. The copies live in the journal because Git skips
+a missing `core.hooksPath` directory without a message, which is how
+earlier versions lost their checks when the checkout moved. The path
+dependency remains: after the checkout moves, or an older commit without
+`journal-hooks/` is checked out in it, commits are blocked until protect
+runs from the checkout's current location. Nothing is added to the
+journal's tracked files.
+
+Git reads hooks from `core.hooksPath` when any configuration sets it, so
+protect also sets that key in the journal's local configuration to the
+absolute, physical path of the journal's own hooks directory. The local
+value outranks the user's and the system's, and a hooks path added there
+later changes nothing. The path is absolute because Git looks for a
+relative one in whatever it takes for the working tree. A commit given
+only the Git directory, for example with `GIT_DIR`
+set from another directory, or made in a linked working tree, would find no
+hooks there. The cost is that a moved or renamed journal still names the
+old path, where Git finds no hooks, until protect runs again. Earlier
+versions refuse a journal set up this way, because the value is not their
+own.
+
+Protect reads every `core.hooksPath` value with its scope and origin before
+it changes anything, which needs Git 2.26. It refuses when that read fails
+for any reason other than the key being unset. It refuses a value from the
+user or system configuration unless the journal already has a local one,
+because taking over would turn those hooks off. It refuses a value in a
+file that `.git/config` includes, which `git config --local` cannot change,
+and a value in a working tree's or the command line's configuration, which
+outranks the local one. Each refusal names where the value is set. A local
+value is replaced only when it is one protect could have written, or the
+relative `.git/hooks`: the journal's own hooks directory, an absolute path
+ending in `/.git/hooks` that no longer exists or that holds protect's
+`pre-commit`, as after a move or a copy, this toolkit's hooks directory, an absolute path
+ending in `/journal-hooks` that no longer exists, or such a path with
+`bin/scan` beside it.
+
+Protect refuses a `pre-commit` or `commit-msg` that is a symbolic link or
+is not its own copy, recognised by the copy's second line, and leaves hooks
+for other events in place. It installs the copies and records the toolkit
+before it replaces the hooks path, then fails unless Git resolves the
+hooks directory to an absolute path that is the journal's own. It finds that directory with
+`git rev-parse --git-common-dir`, because `--git-path hooks` answers with
+the configured hooks path. A second run changes nothing and says so. A
+changed, missing or non-executable copy, a stale recorded path and a
+missing or stale hooks path are rewritten.
 
 Every check pipes its input to `gitleaks stdin`, which runs in the toolkit's
 hooks directory. Gitleaks reads `.gitleaksignore` from its working directory,
@@ -158,6 +240,7 @@ tab-separated row with these fields in order.
 7. Expiry in Unix seconds
 8. HEAD committer timestamp in Unix seconds, or `-` when unavailable or disabled
 9. Dirty flag (`1` for staged, unstaged or untracked changes, otherwise `0`)
+10. Resolved physical path of the first field, written only when it differs
 
 The worker reads Git only for configured worktree roots with `git` enabled.
 It writes `-` and `0` when it cannot read both the latest commit and status,
@@ -167,11 +250,78 @@ clock or longer than 12 digits. Bash validates the pair and uses
 fields are absent, as in seven-field caches, or fail validation renders
 without Git marks. Any other invalid field skips the row.
 
+The worker resolves the tenth field on every refresh. It leaves the field
+out when the path holds a tab, newline or carriage return, cannot be
+resolved or encoded for the cache file, or when the line would reach the
+reader's length limit, and the row then matches by its
+first field alone. The reader accepts a row with no tenth field and skips a
+row whose tenth field is not an absolute path. It ignores any fields after
+the tenth. Tab is whitespace to Bash's `read`, so neighbouring tabs count as
+one separator and a field cannot be empty. A value written after an omitted
+tenth field would be read as the tenth field, and the row would be skipped
+unless that value were an absolute path. A change that adds an eleventh
+field must therefore write the tenth in every row, with a placeholder such
+as the first field's own path when the two are equal. A reader from before
+the tenth field takes it as part of the dirty flag, so it shows the badge
+without Git marks.
+
+Bash has no builtin that resolves `$PWD` without a subshell or a change of
+directory, so the reader compares `$PWD` as text. A `local` row matches when
+`$PWD` is at or under the first field, the tenth field, or the same
+directory spelled under the name this shell registered.
+`quire_prompt_enable` resolves the registered directory once and keeps the
+result in `_QUIRE_PROMPT_REAL`, at the same index as the name in
+`_QUIRE_PROMPT_DIRS`. When the row's resolved path is at or under that
+directory, the reader swaps the resolved prefix for the registered name.
+Paths are compared as quoted strings and only their lengths enter
+arithmetic.
+
 The reader takes at most 64 lines from each cache file. It reads up to 8192
-characters at a time and stops at the first line whose fields hold 8184
-characters or more, because the rest of that line would otherwise be parsed
-as a row. It ignores a final line with no newline. The worker does not
-enforce these limits when writing, so rows past them show no badge.
+characters at a time. A read that fills up has stopped inside a line, and
+the rest of that line would otherwise be parsed as a row, so the reader
+stops at the first line that could have filled a read. It cannot see how
+many characters a read took, so it adds up the lengths of the fields and
+allows for the separators between them. For a line of nine fields or more
+with single tabs, which is what the worker writes, the sum is exact and the
+reader stops at a line of 8192 characters or more, not counting the
+newline. The nine fields of such a line then hold at most 8183 characters
+and the ten fields of a line with a resolved path at most 8182. A line of
+fewer fields is charged for eight separators it does not have and stops up
+to eight characters sooner. A seven-field line stops at 8190.
+
+The sum falls short when `read` discards tabs the reader did not allow for.
+That happens with a leading or doubled tab, and when a read ends on a tab
+that follows the ninth field or a later one. Such a line can fill a read
+without being noticed, and its remainder is then parsed as a row and shown
+if it is valid. The worker never writes a line like that. A cache from
+another source can, and the reader already renders any valid cache it
+finds.
+
+The reader ignores a final line with no newline. Apart from dropping a
+tenth field that would not fit, the worker does not enforce these limits
+when writing, so rows past them show no badge.
+
+After each successful tracker read the worker stores the count in
+`.cache/quire/tracker-LABEL`, replaced atomically like `counts`. The file is
+one line of four tab-separated fields: the format version `1`, a SHA-256
+digest of the tracker setting, the count and the Unix time it was read. The
+digest covers the tracker type and its filter name or repository, or for
+Asana the journal path, so the setting itself is not written to the cache.
+The worker rewrites the file when the count changes and otherwise at most
+once per tracker interval. An Asana count whose `checked` time is already
+stale is not stored.
+
+A tracker created at startup, or after its section of `quire.toml` changed,
+reads this file once before its first poll. The count is used only when the
+whole file matches that format, the count has at most nine digits, the
+digest equals the current setting's and the time is no more than a day old
+and no more than a minute ahead of the clock. Anything else, including a
+file that is not a regular file, is ignored and the badge starts at `?` as
+it would with no file. A restored count is treated as the last successful
+one, so it shows with `~` until a poll succeeds. The day limit applies when
+the file is loaded. A worker that keeps running shows its last count with
+`~` for as long as the tracker fails. A failed write of this file is
+ignored, because the badge does not depend on it.
 
 Each run of the hook also prepends `${QUIRE_PROMPT}` to `PS1` when `PS1`
 contains neither that text nor `$QUIRE_PROMPT`. This keeps the badges when
@@ -184,21 +334,56 @@ for visibility, stale counts and worker lifecycle.
 
 ### Watcher lifetime
 
-Each Bash `--watch` registration passes its shell PID to the detached worker.
-Before trying to take the worker lock, each contender records that PID and
-its Linux `/proc` start time under `.cache/quire/`. This lets the worker
+Each Bash `--watch` registration runs `refresh.py --watch --detach` with
+its shell PID. The launcher needs only the interpreter and waits for the
+foreground part of the worker. That part checks that `quire.toml` exists,
+prepares the cache, opens both lock files and creates a temporary file in
+the cache, because opening existing lock files writes nothing. Any of
+these failures reaches the terminal and the launcher returns 1. It then
+loads `quire.toml`. A file that does not load is reported in the terminal
+and the worker starts all the same: it registers the shell and waits for
+a repair, exactly as a worker that was already running does when an edit
+goes wrong. Refusing to start would leave the shell without its badge
+hook and unknown to the worker after the repair. The wait is one
+interpreter start for each journal in each new shell, on Linux as well.
+Fifteen launches on one Apple silicon laptop with Python 3.15 took 39 to
+50 ms each. It then forks. The parent exits 0 at once, without running exit handlers,
+and the shell continues. The child calls `os.setsid()`, points standard
+input, output and error at `/dev/null` and only then waits for a lock.
+Later failures go to the log. A worker that replaces itself after a source
+change keeps its session and does not detach again.
+
+Before trying to take the worker lock, each contender records the shell as
+an empty file `shell-PID-START` under `.cache/quire/`. `START` is fixed for
+the life of a process: on Linux the start time in clock ticks from field
+22 of `/proc/PID/stat`, on macOS the start time in microseconds from
+`proc_pidinfo()` in `libproc`, called through `ctypes`. A registration
+counts while the process with that PID still has that start time. A
+missing process, a zombie and a process that reused the PID all fail the
+comparison and the worker removes the file. This lets the worker
 recognize PID reuse and prune dead shells without writes from the prompt.
+The value never passes through a formatted date, so the locale and time
+zone of the registering shell and of the worker do not matter. On a system
+with neither source no shell is recorded and the worker exits when the
+idle limit passes. `--diagnose` says so.
 It exits after five minutes with no live registrations. A registration lock
 keeps a new shell from slipping between the final check and worker exit.
 
 Apply the entire configuration together. Reuse unchanged trackers to keep
-their last counts and poll deadlines. A malformed edit pauses all polling
+their last counts and poll deadlines. A new or changed tracker starts from
+its [stored count](#prompt-cache) when the tracker setting is the same. A malformed edit pauses all polling
 until the next valid configuration so a removed tracker is never queried
 as a fallback.
 
 Each cycle also checks the contents of the installed `refresh.py`. If a
-replacement compiles, the worker uses `exec` to run it with the same PID,
-interpreter and journal lock. Pass along the idle timer and the digest of
+replacement ends with the marker comment that closes the file and compiles,
+the worker uses `exec` to run it with the same PID, interpreter and journal
+lock. A copy cut short by an interrupted write can compile and still never
+call `main()`, so the marker must be the last line and must not appear as a
+whole line anywhere else. The marker detects a truncated prefix only. A file
+that ends with it and never calls `main()` is still run. The worker keeps
+its current code, records the refused file in the log once and checks again
+on the next cycle. Pass along the idle timer and the digest of
 the checked file so another edit during startup triggers a fresh upgrade.
 Only a fresh launch clears the stop file.
 
@@ -221,8 +406,8 @@ the old worker exits and leaves that process as the only one. While the
 cache cannot be prepared the watcher sees no registrations, so the idle
 timer runs and it exits after five minutes.
 
-`quire_prompt_enable DIR --diagnose` waits for the launcher and interpreter
-and shows their errors in the terminal. It validates the current configuration
+`quire_prompt_enable DIR --diagnose` runs the interpreter in the foreground
+and shows its errors in the terminal. It validates the current configuration
 before probing both cache locks without blocking. If the locks are free it
 checks cache write access. It never registers a shell, polls trackers or
 replaces counts.
@@ -239,6 +424,18 @@ replaces counts.
   inbox edits, and an inbox that is a symbolic link or read-only.
   Hold the directory lock through atomic replacement and the inbox-only commit
   so concurrent captures stay separate and unrelated staged files stay staged.
+- [dump](../bin/dump) captures the line it was given or nothing. Standard
+  input that is not exactly one line is refused, never shortened.
+- When a commit in a protected journal reaches the installed hooks, they
+  run the toolkit's checks or block the commit. Keep that decision in the
+  journal's own `.git/hooks`, where a moved or older toolkit cannot switch
+  it off, and keep the local `core.hooksPath` holding their absolute path
+  so that neither configuration outside the journal nor the directory a
+  command runs from can route Git around it. The rough edges below list
+  what can still stop Git from reaching the hooks.
+- Quire's own commit, the capture, never goes unchecked in a journal where
+  protect has been run. [dump](../bin/dump) refuses when the hooks are not
+  in effect.
 - A capture either lands as a commit or leaves `inbox.md` as it was. The
   helper keeps the committed inbox beside the new one until the commit lands
   and puts it back on any exit where `inbox.md` differs from `HEAD`.
@@ -257,6 +454,20 @@ tracker request is waiting on the network.
 
 ## Known rough edges
 
+- Git can be kept from reaching the installed hooks, and then a plain
+  `git commit` runs no checks and prints nothing. This happens when the
+  journal is moved or renamed, when the copies are deleted, edited or made
+  non-executable, when a working tree's own configuration or a file
+  included from `.git/config` after the local value sets `core.hooksPath`,
+  and in a journal still set up through `core.hooksPath` by an earlier
+  version once that path is missing. The dispatcher reports each of these
+  on the next Quire command in that journal, `dump` refuses to commit, and
+  protect repairs it or names the setting to remove. A hooks path set for
+  one linked working tree is reported only by a command run in that tree.
+  A copied journal runs the original's hooks while they exist and is
+  reported too. `git -c core.hooksPath=…`, the `GIT_CONFIG_*` variables and
+  `--no-verify` skip the hooks for one command and are not detected.
+  [TODO.md](../TODO.md) tracks a prompt mark for these as Q36.
 - A capture killed with `SIGKILL` or cut off by a power loss between the
   inbox replacement and the commit leaves the edit and a `.inbox.*.previous`
   file behind. Commit the inbox or run `git checkout -- inbox.md`, then
@@ -271,14 +482,42 @@ tracker request is waiting on the network.
   block a commit that the whole line would not. The part sizes rely on how
   Gitleaks 8.30.1 reads a pipe. Measure again before changing the supported
   version.
-- Detached startup is asynchronous. The [diagnostic check](../prompt/README.md#diagnose-a-missing-or-stale-badge)
-  reports current conditions. Last successful tracker counts live only in
-  worker memory.
+- A shell running as another user, such as a root shell that keeps your
+  `HOME`, cannot register with your worker. The worker it launches refuses
+  a cache it does not own and says so. On macOS your worker could not read
+  that shell's start time either, because `proc_pidinfo()` answers only
+  for the caller's own processes.
+- A detached worker that fails after it has checked its cache reports
+  nothing to the terminal. The [diagnostic check](../prompt/README.md#diagnose-a-missing-or-stale-badge)
+  reports current conditions.
+- A `tracker-LABEL` file stays in the cache after its label is removed from
+  `quire.toml`. It is a few bytes and is never read for another label or
+  setting.
+- A running worker does not restart into a `refresh.py` without the closing
+  marker, such as a checkout of a commit from before the marker existed. It
+  keeps running the newer code until it is stopped.
+- An Asana `checked` time written in local time without an offset is read
+  as the first of its two meanings in the hour that repeats when clocks go
+  back. During the second, a fresh file shows `~`. Epoch seconds and
+  timestamps with an offset do not have this problem.
+- Bash's `read` discards NUL bytes without counting them towards the
+  reader's line limit, and no builtin reports a file's size. A `counts` file
+  of several hundred megabytes of NUL bytes therefore delays each prompt
+  until it is replaced. This is accepted. The worker never writes NUL bytes
+  and replaces `counts` on every successful cycle, so the file has to be
+  planted by something that can write to the journal. It then stays while
+  no worker runs, while an invalid `quire.toml` has paused refreshes and
+  while every cycle fails, for example with an unusable cache or a failed
+  write. A successful one-time refresh, or deleting the file, clears it.
 - A watcher that finds the worker lock busy after the cache was removed
   exits, even when the holder is a one-time refresh. Register with `--watch`
   again to start a worker. A worker that takes over after a removal knows
   only the shells that register with it.
 - The prompt renders any valid `.cache/quire/counts`, including one
   committed to a cloned journal, until a refresh replaces it.
-- For `local` visibility, use the same logical path for registration,
-  refresh and navigation. A symlink and its target can match differently.
+- A `local` badge matches three spellings of its directory: the path the
+  refresh was given, that path with every symlink resolved, and the name
+  the shell registered. A shell that arrives through any other symlink, or
+  through a path with only some of its symlinks resolved, shows no badge.
+  The registered name is resolved once, so register again after pointing
+  a symlink somewhere else.

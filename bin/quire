@@ -16,6 +16,19 @@ name=${QUIRE_COMMAND:-${PWD##*/}}
 agent=${QUIRE_AGENT:-codex}
 action=${1:-help}
 if (( $# )); then shift; fi
+
+# Say when commits in this journal are unchecked or blocked, then carry on
+# with the command. A subshell keeps the caller's Git variables for the
+# helpers, which clear them for themselves. Only the report reaches stderr.
+if [[ $action != protect && -e .git ]]; then
+    (
+        variables=$(git rev-parse --local-env-vars) || exit 0
+        while read -r variable; do unset "$variable"; done <<< "$variables"
+        # shellcheck source=bin/journal-protection.sh
+        source "$bin/journal-protection.sh"
+        journal_protection "$bin" "$name"
+    ) >&2 2> /dev/null || true
+fi
 case $action in
     now) cat NOW.md ;;
     todo|pick|dump|protect) exec "$bin/$action" "$@" ;;
@@ -26,6 +39,7 @@ $name now               Show current focus and next actions
 $name todo [project]    List tasks across projects or filter by part of a name
 $name pick [n] [name]   Pick up to n random open actions (default 5)
 $name dump <text>       Capture a line and commit the inbox locally
+$name dump < file       Capture the one line on standard input instead
 $name protect           Enable local secret checks for Git commits
 $name morning           Start $agent to refresh project notes
 $name triage            Start $agent to sort the inbox with me
