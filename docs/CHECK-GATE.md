@@ -234,7 +234,20 @@ superseded run. Local pushes never wait for these checks.
   that holds a token must be blocked and a capture must be committed. A
   directory of the same name without the newlines, and one inside that
   journal, must each be refused by `protect` and `dump` as not a journal
-  root. That scenario runs under the first `bash` on `PATH` only. A plain
+  root. So must a stand-in Git that leaves the final newline off its
+  answer to `--show-toplevel`, and `protect` must stop when the answer to
+  `--git-common-dir` lacks it. In a linked working tree of a bare
+  repository whose name ends in two newlines, `protect` must install the
+  hooks in that repository and store their full path, with no directory
+  made beside it, and a commit that holds a token must be blocked and a
+  capture committed. A hooks directory that links to a directory whose
+  name ends in a newline must be stored by the path of its target. A
+  command that `quire_add` registers for a journal whose name ends in two
+  newlines must run `now`, `todo`, `dump` and `protect` there. With
+  `--prompt` the worker refuses that path, so no badge shows until a
+  worker has been started through a symlink to the journal, after which
+  the badge must show in the link and in the directory. These scenarios
+  run under the first `bash` on `PATH` only. A plain
   folder inside a
   journal must not be checked as that journal. They try to switch the checks
   off with a journal's `.gitleaksignore`, `.gitleaks.toml` and

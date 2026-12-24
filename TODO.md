@@ -88,6 +88,22 @@ recipe and the skill together.
 
 ## Bugs and security
 
+### Q48 — A toolkit checkout whose directory name ends in a newline does not load
+
+Low. Found while fixing Q43. [shell.sh](shell.sh) finds the toolkit with
+`$(dirname -- "${BASH_SOURCE[0]}")` inside `$(… pwd -P)`, and command
+substitution drops every newline at the end of each. In a checkout at
+`quire<newline>`, `source shell.sh` then fails with `cd: No such file or
+directory` and defines no command. [check](check) and [setup](setup)
+change to `$(dirname -- "$0")` the same way and stop there. The helpers in
+`bin/` and the journal hooks are not affected, because the directory they
+ask for is `bin` or `journal-hooks`.
+
+Keep the newlines with the `printf x` form that `quire_add` uses, or
+refuse such a checkout with a message that names the cause. Test sourcing
+`shell.sh` from a copy of the toolkit in a directory whose name ends in a
+newline.
+
 ### Q44 — A badge left out for its path does not change the exit status
 
 Low. Found while fixing Q41. A one-time refresh and `--diagnose` in
