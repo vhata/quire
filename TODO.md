@@ -32,19 +32,6 @@ installed agent to run it and confirm the results.
 
 ## Ready
 
-### Q7 — Recover from a failed inbox commit
-
-When the commit in [dump](bin/dump) fails, the capture stays in `inbox.md`
-uncommitted and every later capture is refused until someone commits it by
-hand. Either restore the previous inbox when the commit fails and report
-"Nothing captured", or let the next `dump` finish a pending capture it can
-recognise as its own.
-
-Finished when a rejecting hook leaves the journal able to capture again
-without manual Git work, a test in [test_quire.py](test_quire.py) covers it,
-and the rough edge is removed from the [architecture guide](docs/ARCHITECTURE.md).
-Q17 removes two of the avoidable causes.
-
 ### Q8 — Keep tracker counts across worker restarts
 
 `Tracker.last_good` in [refresh.py](prompt/refresh.py) lives only in worker
@@ -78,7 +65,7 @@ Detach in Python instead of with `setsid -f`, and identify a shell without
 Finished when two shells on macOS share one worker that exits after the last
 shell does, the process identity test in [test_prompt.py](prompt/test_prompt.py)
 no longer skips there, and the Linux-only notes in the [prompt guide](prompt/README.md)
-and [check gate guide](docs/CHECK-GATE.md) are updated. Do Q21 first or with it.
+and [check gate guide](docs/CHECK-GATE.md) are updated.
 
 ### Q11 — Test a real interactive shell startup
 
@@ -120,41 +107,6 @@ before they reach the scanner. Either way a single line longer than 25 kB
 stays exposed, so say so in the architecture guide. Test with a token at each
 offset across one cut in a file with no blank lines.
 
-### Q16 — Old Bash sends every command to the last journal
-
-Bug, medium. Under Bash older than 4.2, such as `/bin/bash` 3.2 on macOS,
-`declare -gA` in [shell.sh](shell.sh) fails but sourcing carries on and
-returns 0. `_QUIRE_ROOTS` becomes an indexed array in which every name is
-index 0, so after `quire_add garden; quire_add work`, `garden dump` commits
-into `work`. Between 4.2 and 5.0 the prompt hook never runs when
-`PROMPT_COMMAND` is already set (reasoned from the code, not reproduced), and
-without `EPOCHSECONDS` the age and stale marks never appear.
-
-Check `BASH_VERSINFO` at the top of `shell.sh` and [prompt.sh](prompt/prompt.sh)
-and return 1 with a message below 5.1. Test with `/bin/bash` where it is older.
-
-### Q17 — `dump` commits onto a detached HEAD and writes before a doomed commit
-
-Bug, medium. With an old commit checked out or a rebase stopped, [dump](bin/dump)
-commits the capture onto the detached HEAD and reports success. Switching back
-to the branch drops it from `inbox.md`, leaving it only in the reflog. With a
-merge in progress the partial commit cannot succeed, yet the inbox is written
-first.
-
-Before writing, require a branch (`git symbolic-ref -q HEAD`) and no merge,
-rebase or cherry-pick in progress. Refuse with "Nothing captured" and say why.
-Test each state.
-
-### Q18 — `dump` replaces a symlinked inbox and resets its permissions
-
-Bug, medium. `mv` replaces the directory entry, so a tracked symlink
-`inbox.md` becomes a regular file committed as a type change and its target
-never receives the capture. The temporary file from `mktemp` is mode 600, so a
-644 inbox becomes 600 after the first capture.
-
-Refuse a symlinked inbox, or write beside its target. Copy the original mode
-onto the temporary file before the move. Test both.
-
 ### Q20 — The watcher dies without a trace, and a second one can start
 
 Bug, medium. Any unexpected exception ends the worker, and its output goes to
@@ -169,16 +121,6 @@ In [refresh.py](prompt/refresh.py), catch failures around each cycle, recreate
 the cache directory, remove the temporary file when a write fails and log to a
 file in the cache. Each cycle, exit if the held lock is no longer the file at
 the lock path. Test cache removal with one and with two workers.
-
-### Q21 — A failed `--watch` leaves the journal without its command
-
-Bug, medium. [quire_add](shell.sh) enables the prompt before it defines the
-function and returns on failure. On macOS, where the watcher cannot start, the
-loop in the README prints the watcher message and no `garden` command exists.
-
-Define the command first and report a watcher failure as a warning. Say in the
-README loop that `--watch` needs Linux until Q10 lands. Test registration with
-`setsid` missing from `PATH`.
 
 ### Q22 — The worker reads journal files without limits
 
@@ -225,17 +167,6 @@ does not check.
 Have the worker write `.cache/quire/.gitignore` containing `*`, or have
 `install` add or verify the ignore. Test a journal with no `.gitignore`.
 
-### Q28 — `dump` duplicates date headings
-
-Bug, low. When the first dated heading in `inbox.md` is later than today, as
-after travelling west or a clock change, [dump](bin/dump) adds a second
-heading for today above it even though one exists further down. An inbox with
-CRLF line endings gets a duplicate heading on every capture, and LF lines are
-written into it.
-
-Find today's heading wherever it is and ignore a trailing carriage return, or
-refuse a CRLF inbox. Test both.
-
 ### Q27 — A truncated `refresh.py` makes the worker exit silently
 
 Bug, low. `upgrade()` re-executes the script when it changes, is non-empty and
@@ -244,15 +175,6 @@ the new process never reaches `main()` and exits 0.
 
 Require a marker at the end of the file, such as a version constant after the
 `main()` call, before the exec. Test with a truncated copy.
-
-### Q29 — `shell.sh` fails when `cd` is wrapped
-
-Bug, low. `_QUIRE_HOME` and the journal root capture the output of
-`cd ... && pwd`. A `cd` function or alias that prints anything pollutes both,
-so sourcing fails and `quire_add` is never defined.
-
-Use `builtin cd` with output discarded and `builtin pwd` in [shell.sh](shell.sh)
-and [prompt.sh](prompt/prompt.sh). Test with a `cd` function that echoes.
 
 ### Q30 — Asana freshness is wrong for an hour when clocks go back
 

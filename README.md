@@ -120,7 +120,7 @@ $ garden todo plant
 | `garden dump 'Check the seed trays'` | Adds one line to `inbox.md` and commits it locally. The first 60 characters go into the commit subject. |
 | `garden protect` | Enables secret checks for local Git commits in this journal. |
 
-Registration checks for `projects/` and `inbox.md`. For `dump`, the journal must be its own Git repository with a committed inbox. Resolve pending inbox edits first. Unrelated staged files stay staged.
+Registration checks for `projects/` and `inbox.md`. For `dump`, the journal must be its own Git repository with a committed inbox, on a branch with no merge or rebase in progress. `inbox.md` must be a regular, writable file. Resolve pending inbox edits first. Unrelated staged files stay staged. If the commit fails, `dump` puts the inbox back, reports that nothing was captured and prints your line so you can retry.
 
 The folder name becomes the command. If it's already taken or isn't a valid Bash name, use `quire_add "$HOME/my trips" --as travel`. To skip shell registration entirely, run `~/src/quire/bin/quire ~/garden todo`.
 
@@ -160,6 +160,8 @@ for journal in ~/context ~/infra ~/garden; do
     quire_add "$journal" --watch
 done
 ```
+
+`--watch` needs Linux with `setsid`. Where the watcher or badge cannot start, `quire_add` prints a warning, returns status 3 and still registers the journal's command.
 
 Each `quire_add` selects the agent again. For Claude Code, use `quire_add "$journal" --agent claude --watch` in the loop. Use `--prompt` instead of `--watch` to read existing caches without starting workers. The [prompt guide](prompt/README.md) covers placement, visibility, trackers and stopping a watcher.
 

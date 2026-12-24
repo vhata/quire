@@ -6,42 +6,109 @@ if [[ ! $* =~ [^[:space:]] || $* == *$'\n'* || $* == *$'\r'* ]]; then
     exit 2
 fi
 
+refuse() {
+    printf 'Nothing captured. %s\n' "$1" >&2
+    exit 1
+}
+
 # Keep the lock through the commit so concurrent captures get separate commits.
 exec 9< .
 flock 9
 bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 # shellcheck source=bin/journal-git.sh
 source "$bin/journal-git.sh"
+
+# Replacing the file would turn a link into a regular file and reset a
+# read-only mode, so refuse both instead of writing.
+if [[ -L inbox.md || ! -f inbox.md ]]; then
+    refuse 'inbox.md is a symbolic link or not a regular file. Make it a regular file in the journal first.'
+fi
+[[ -w inbox.md ]] || refuse 'inbox.md is read-only.'
+
+# A partial commit cannot succeed during these, or lands where a branch
+# switch drops it.
+while read -r marker state; do
+    if [[ -e $(git rev-parse --git-path "$marker") ]]; then
+        refuse "A $state is in progress in this journal. Finish or abort it first."
+    fi
+done <<'STATES'
+MERGE_HEAD merge
+rebase-merge rebase
+rebase-apply rebase or patch application
+CHERRY_PICK_HEAD cherry-pick
+REVERT_HEAD revert
+STATES
+if ! git symbolic-ref -q HEAD > /dev/null; then
+    refuse 'HEAD is detached, so a capture would be left off every branch. Switch to a branch first.'
+fi
 status=$(git status --porcelain -- inbox.md)
 if [[ -n $status ]]; then
-    echo 'Nothing captured. Review and commit the existing inbox.md changes first.' >&2
-    exit 1
+    refuse 'Review and commit the existing inbox.md changes first.'
 fi
 
 message="$*"
 printf '%s\n' "$message" | "$bin/scan" capture
+
+# From here until the commit lands, $previous holds the committed inbox.
+# Any exit that leaves inbox.md different from HEAD puts it back, so a
+# failed or interrupted capture has no effect on the journal.
+temp='' previous='' restored=0
+finish() {
+    local differs=0
+    [[ -z $temp ]] || rm -f -- "$temp"
+    [[ -n $previous && -e $previous ]] || return 0
+    git diff --quiet HEAD -- inbox.md || differs=$?
+    case $differs in
+        0) rm -f -- "$previous" ;;
+        1) mv -f -- "$previous" inbox.md && restored=1 ;;
+        *) echo "Cannot compare inbox.md with HEAD. The earlier inbox is in $previous." >&2 ;;
+    esac
+}
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 temp=$(mktemp .inbox.XXXXXXXX)
-trap 'rm -f -- "$temp"' EXIT
+# Copy first so the new file keeps the mode of the inbox, not mktemp's 600.
+cp -p -- inbox.md "$temp"
 ITEM="$message" awk -v today="## $(date +%F)" '
-    function capture() {
-        print today "\n\n- " ENVIRON["ITEM"]
-        added = 1
+    # Compare without a trailing carriage return so CRLF inboxes match.
+    {
+        line[NR] = $0
+        plain = $0
+        sub(/\r$/, "", plain)
+        if (!at && plain == today) at = NR
+        if (!dated && plain ~ /^## [0-9]/) dated = NR
+        if (NR == at + 1 && at && plain == "") blank = NR
     }
-    !added && /^## [0-9]/ {
-        capture()
-        if ($0 == today) {
-            skip_blank = 1
-            next
+    END {
+        eol = line[1] ~ /\r$/ ? "\r" : ""
+        item = "- " ENVIRON["ITEM"] eol
+        # Use the heading for today wherever it is. Otherwise add one above
+        # the first dated heading, or at the end of an inbox without any.
+        for (i = 1; i <= NR; i++) {
+            if (!at && i == dated) print today eol "\n" eol "\n" item "\n" eol
+            if (i != blank) print line[i]
+            if (i == at) print eol "\n" item
         }
-        print ""
+        if (!at && !dated) print eol "\n" today eol "\n" eol "\n" item
     }
-    skip_blank { skip_blank = 0; if ($0 == "") next }
-    { print }
-    END { if (!added) { print ""; capture() } }
 ' inbox.md > "$temp"
-mv -- "$temp" inbox.md
+
+# A hard link keeps the committed file itself, so putting it back leaves
+# nothing for Git to notice. Copy where the filesystem has no hard links.
+previous=$temp.previous
+ln -- inbox.md "$previous" 2> /dev/null || cp -p -- inbox.md "$previous"
+mv -f -- "$temp" inbox.md
 if ! git commit --quiet --only -m "Inbox: ${message:0:60}" -- inbox.md; then
-    echo 'Saved to inbox.md, but the commit failed. Review and commit it before capturing again.' >&2
+    finish
+    if (( restored )); then
+        echo 'Nothing captured. The commit failed and inbox.md is as it was. Fix the cause, then capture again:' >&2
+    else
+        echo 'The commit failed and inbox.md could not be put back. Review and commit it, then check for:' >&2
+    fi
+    printf '  %s\n' "$message" >&2
     exit 1
 fi
 printf 'Committed inbox.md locally (%s waiting for triage)\n' "$(grep -c '^- ' inbox.md)"
