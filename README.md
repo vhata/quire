@@ -145,7 +145,7 @@ A few changes can still turn the checks off without a message from `git commit`.
 
 The commit check reads every file a commit adds or changes in full, along with its path. File type, location and Git settings make no difference, and a `.gitleaksignore`, `.gitleaks.toml` or `gitleaks:allow` comment in the journal has no effect. A file that already holds a flagged value blocks further edits to it until you replace the value.
 
-If a check flags a possible secret, replace the value with a reference and retry. If the scanner fails, check `gitleaks version`, `perl -v` and your `PATH`. A rejected commit leaves your edits in place and Git may retain the proposed message in `.git/COMMIT_EDITMSG`. These checks can miss passwords in prose, unfamiliar formats and a key block over 8,000 bytes in a long file without blank lines. They don't scan existing history or prevent bypassing Git hooks.
+If a check flags a possible secret, replace the value with a reference and retry. If the scanner fails, check `gitleaks version`, `perl -v` and your `PATH`. A rejected commit leaves your edits in place and Git may retain the proposed message in `.git/COMMIT_EDITMSG`. The opening line of a private key block is flagged on its own, so quoting that line in a note is blocked too. Describe it in words. These checks can miss passwords in prose, unfamiliar formats and a credential other than a key block that runs over 8,000 bytes in a long file without blank lines. They don't scan existing history or prevent bypassing Git hooks.
 
 ## Work with an agent
 

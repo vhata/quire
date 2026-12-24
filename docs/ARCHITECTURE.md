@@ -91,8 +91,8 @@ Captures go through [scan](../bin/scan) before the helper creates a
 temporary file. The pre-commit hook scans the proposed
 index, including Git's temporary index for a path-limited commit. The
 commit-msg hook reads the proposed message. These checks use the bundled
-Gitleaks rules and block on a finding or scanner failure without forwarding
-scanner or Git output. The toolkit's own [hook](../.githooks/pre-commit) runs
+Gitleaks rules and one of Quire's own, and block on a finding or scanner
+failure without forwarding scanner or Git output. The toolkit's own [hook](../.githooks/pre-commit) runs
 a separate development check.
 
 The protect command copies [bin/journal-hook](../bin/journal-hook) into the
@@ -182,6 +182,28 @@ and blocks when either reports.
 
 Whatever a single run over the unchanged input reports is therefore still
 reported, and the second run adds the matches that a cut would have split.
+
+Gitleaks' bundled private key rule matches from the opening line of a key
+block to its closing line, so it needs the whole block in one piece. A
+block longer than 8,000 bytes can be split in both runs. Measured with
+synthetic blocks in text with no blank line, a block of 60,000 bytes after
+60 kB of notes and one of 20,000 bytes after 90 kB each passed in six
+runs of six. The
+[journal configuration](../journal-hooks/gitleaks.toml) therefore adds the
+rule `private-key-opening-line`, which matches the line that opens a
+private key block and nothing after it. That line is far shorter than what
+the parts share, so the second run always reports it, whatever the length
+of the block. It covers the same opening lines as the bundled rule: the
+bare form and any words before `PRIVATE KEY`, such as RSA, EC, DSA,
+OPENSSH, ENCRYPTED and the PGP form ending in `BLOCK`. A short key is
+reported by both rules. The exit status is the same for one finding or
+several.
+
+The opening line blocks wherever it appears, including a sentence or a
+code sample that only quotes it. The checks cannot tell a quoted line from
+the start of a key whose body was cut away, a journal has no way to allow
+a finding, and the cost of a false block is rewording one line. Public
+keys, certificates and the closing line of a block pass.
 The program works on bytes, so NUL bytes and invalid UTF-8 reach both runs
 unchanged. The runs share the processor time of two scans but finish
 together, and the second reads about one and a half times the content for
@@ -488,9 +510,8 @@ tracker request is waiting on the network.
 - A match longer than 8,000 bytes is only sure to be found when it sits
   in a stretch of at most 25,000 bytes between blank lines. Inside a longer
   stretch, or when it contains a blank line itself, it can fall across two
-  pieces in both scanner runs and go unreported. A
-  very large armored key block pasted into a long export is the likely
-  case. A line longer than 4,000 bytes can be broken mid-line where a part
+  pieces in both scanner runs and go unreported. A private key block is
+  the exception, because its opening line is reported alone. A line longer than 4,000 bytes can be broken mid-line where a part
   starts or ends, and the cut end can read as a shorter credential and
   block a commit that the whole line would not. The part sizes rely on how
   Gitleaks 8.30.1 reads a pipe. Measure again before changing the supported

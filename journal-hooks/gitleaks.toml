@@ -1,3 +1,12 @@
 # Use Gitleaks' bundled rules independently of a journal's local configuration.
 [extend]
 useDefault = true
+
+# The bundled private key rule needs both ends of a key block in one piece of
+# the input, and bin/scan cannot promise that for a block longer than its
+# parts share. The opening line always fits in one piece, so report it alone.
+[[rules]]
+id = "private-key-opening-line"
+description = "The opening line of a private key block"
+regex = '''(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----'''
+keywords = ["-----begin"]
