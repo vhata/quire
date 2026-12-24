@@ -215,7 +215,20 @@ superseded run. Local pushes never wait for these checks.
   later `include`, and edited, non-executable or deleted copies must each
   be reported by the dispatcher and refused by a capture, then repaired or
   refused by protect. A stand-in Git that hides a setting checks that
-  protect fails when Git still uses other hooks. A plain folder inside a
+  protect fails when Git still uses other hooks. `journal_protection` is
+  run in an ordinary journal, in one with a newline inside its directory
+  name and in one whose name ends with a newline. Each must give the same
+  status at every step, under the first `bash` on `PATH` and under
+  `/bin/bash` where that exists, which is Bash 3.2 on macOS. A hooks path
+  whose value ends in one or two newlines, beside a directory of the same
+  name without them, must be reported as missing with the value printed
+  whole. With `set -u` and a `read` that never runs, and with a stand-in
+  Git that answers `rev-parse` with nothing, the function must report
+  nothing and return 0. No test takes away the file descriptors that
+  the two reads need. A protected
+  journal with a newline in its name must draw no warning, block a commit
+  that holds a token and take a capture, and must be reported once a hook
+  is deleted. A plain folder inside a
   journal must not be checked as that journal. They try to switch the checks
   off with a journal's `.gitleaksignore`, `.gitleaks.toml` and
   `gitleaks:allow` comments, and to hide a token behind a binary file
@@ -275,7 +288,9 @@ superseded run. Local pushes never wait for these checks.
   configuration and in an included file, and a journal from an earlier
   version whose hooks directory has gone. Each repair must clear the mark
   on the next refresh. Blocked commits, a path inside the journal and
-  `git = false` must leave the badge unmarked. A `GIT_DIR`, a `BASH_ENV`
+  `git = false` must leave the badge unmarked. So must a protected
+  journal with a newline in its directory name, configured through a
+  symlink, until one of its hooks is deleted. A `GIT_DIR`, a `BASH_ENV`
   file and exported `git` and `source` functions in the worker's
   environment must not remove the mark. A missing helper, a missing Bash,
   an unknown status and a Git read that timed out must each be reported
@@ -314,6 +329,8 @@ superseded run. Local pushes never wait for these checks.
   `quire_add`, and start nothing. The read-only case is left out when the
   suite runs as root. A `quire.toml` that does not load must be named in
   the terminal while the worker starts and refreshes after a repair. A
+  file with two invalid sections must have both listed in the terminal
+  and in the detached worker's log while the valid section is refreshed. A
   launch must return while another process holds both cache locks.
   Diagnostics distinguish malformed configuration from an active watcher
   and a free cache. Disposable Git journals exercise commit ages, dirty
@@ -328,9 +345,33 @@ superseded run. Local pushes never wait for these checks.
   named with `*`, `?` and `[`, and three journals registered together with
   two behind symlinks. The worker must leave out a resolved path with a
   tab, one the cache file cannot encode and one that would reach the line
-  limit counted in bytes. A configured path with a NUL must stop the file
-  loading, be named by a one-time refresh and by `--diagnose`, and leave a
-  running worker's rows as they were. An entry whose own path cannot be
+  limit counted in bytes. A configured path with a NUL must make its
+  section invalid: named by a one-time refresh and by `--diagnose`, which
+  return 3, logged once by a running worker and never written, while the
+  other row is refreshed. Nine kinds of invalid section in one file must
+  each be listed with its reason by a one-time refresh and by
+  `--diagnose`, with and without the lock held, with status 3 and only
+  the valid row written. A file whose sections are all invalid must be
+  written empty. A line that is not TOML, a label defined twice, and a
+  setting or an array outside a section must each fail the whole file
+  with status 2 and write nothing, while a dotted key and an inline table
+  above the first header must load as sections. A false or empty `issues`
+  of six types must load with no tracker, and a `counts` path that is a
+  directory must give status 1, not 3. A file with 53 invalid sections,
+  one under a 3,000-character label, must be reported in 21 short lines
+  and one short log line. An in-process watcher with a mocked
+  Todoist follows one section through an edit: a second tracker beside
+  the first, a line that is not TOML, an invalid filter name, the
+  original text and a changed filter. The section must lose its row and
+  cause no call while invalid, the other row must stay fresh, the
+  unfinished line must pause both, the original text must bring the row
+  back without a call, and the changed filter must be asked once. In
+  a second watcher, a section removed from the file or switched off, and
+  then put back, must be asked again. The
+  log must hold one line for each change. A label that is not valid is
+  shown in ASCII, cut short, and counted in the log instead of named. No
+  test covers a `~user` path for a user that does not exist. An entry
+  whose own path cannot be
   encoded must be left out, not have its tracker polled, be named by
   `--diagnose` with and without the lock held, be logged by a watcher once
   for each change, and leave the other rows written. A resolving call

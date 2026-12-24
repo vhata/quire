@@ -32,13 +32,15 @@ Before every action except `protect`, in a journal with its own `.git`, it
 runs `journal_protection` from [bin/journal-protection.sh](../bin/journal-protection.sh)
 and passes its report to standard error. The function asks Git which hooks
 directory it will use and compares that with the repository's own. It
+puts the two questions in separate calls, because `git rev-parse` ends
+each answer with a newline and a path may hold one. It
 reports a configured hooks path that names a missing directory, where Git
 runs no hooks. In a journal that has `quire.journalHooks`, it also reports
 Git reading hooks from another directory, a hooks path that is relative or
 unset, an installed hook that is missing, not executable or different from
 [bin/journal-hook](../bin/journal-hook), and a recorded toolkit without
 journal hooks, where every commit is blocked. The dispatcher's check runs
-Git three times and reads the two hook files in the shell. The command then
+Git four times and reads the two hook files in the shell. The command then
 runs as usual. [dump](../bin/dump) calls the same function before it writes
 and refuses to capture when protect has been run in the journal but a
 commit would not reach the checks. The notes an agent commits itself under
@@ -314,12 +316,70 @@ ownership with `-O` and has no builtin that reads a mode.
 The worker reads `quire.toml` each cycle. It holds a per-journal lock and
 atomically replaces `counts` in the cache directory. A failed write removes its
 temporary file. An entry whose `path` holds a tab, newline, carriage
-return or NUL is invalid, and the file then does not load, like one with
-any other invalid entry. The reader ends a field at a tab and a row at a
+return or NUL is invalid. The reader ends a field at a tab and a row at a
 newline, and Bash's `read` drops a NUL, so a row with one of those would
 name another directory. A carriage return would pass the reader and
 is refused as well. Tools that read text by lines, Python's `splitlines`
 among them, end a line there.
+
+Configuration errors come in two kinds, and `load` decides which.
+
+- The file fails whole when it cannot be read as a set of sections: it is
+  unreadable, over 1 MiB, not UTF-8, not valid TOML, or holds a top-level
+  value that is not a table: a plain setting or an array. The worker then
+  polls nothing,
+  writes nothing and leaves its last rows to age to `~`. A line that is
+  still being typed is rarely valid TOML, so an edit in progress stops
+  every tracker call, including one to a tracker the user is removing. A
+  plain setting above the first header is what a deleted header leaves
+  behind. It belongs to no label, so there is no section to leave out. A
+  dotted key or an inline table there (`a.visibility = "always"`) is a
+  table like any other and loads as section `a`. TOML
+  refuses a label defined twice, so two sections never share a label and
+  no rule of Quire's is needed for that.
+- Any other error belongs to one section: a label, `visibility`, `path`
+  or tracker setting that is not accepted, a missing `visibility`, or a
+  setting Quire does not know. A false or empty `issues` of any type means
+  no tracker and is accepted. That section is invalid. No row is written
+  for it and nothing is read or asked on its behalf: no journal file, no
+  Git command, no commit check and no tracker. The other sections are
+  refreshed as usual. A section with `visibility = "off"` is checked like
+  the rest.
+
+`counts` is replaced whole, so the row of a section that becomes invalid
+goes at the next refresh and its badge disappears, as for an entry whose
+path cannot be encoded, described below. Keeping the old row to age would
+show counts under a path and visibility the file no longer states. If
+every section is invalid, `counts` is written empty. The worker keeps the
+tracker of a section that turns invalid, with its poll deadline. If the
+section comes back unchanged it is not polled again early, so a section
+that passes through an invalid state while it is edited costs no tracker
+call. A changed setting is polled at once, as it always was.
+
+Every invalid section is reported, not only the first. A one-time refresh
+and `--diagnose` list them on standard error, one line each with the
+reason, and the launcher does the same before the worker detaches. The
+watcher writes one line to its log when the set of invalid sections
+changes. The log line gives valid labels only, counts the sections whose
+label is itself invalid and leaves the reasons out, because a label and a
+setting name are text from the file. The terminal shows such text in
+ASCII. Every report is bounded: a label or setting name is cut to 40
+characters, and the first 20 sections are named and the rest counted. A
+label of valid form has no length limit of its own, and a file under
+1 MiB can hold many thousands of sections, which the launcher would
+otherwise print in every new shell.
+
+A one-time refresh and `--diagnose` exit with 0 when every section is
+valid, 3 when at least one section is invalid and 2 when the file fails
+whole, the cache is unusable or the arguments are wrong. Status 1 is
+left to failures nobody planned for: Python exits with it after an
+uncaught exception, such as a `counts` path that cannot be replaced, so
+a status of their own keeps invalid sections apart from those. Status 3
+from a one-time refresh means the rows of the valid sections were
+written, unless another refresh held the lock. It is also returned when
+the lock is held, so a script learns of invalid sections whether or not
+a watcher is running. The launcher returns 0 for a valid file, for
+invalid sections and for a file that fails whole.
 
 Each enabled entry produces one tab-separated row with these fields in
 order, except an entry whose path cannot be encoded for the cache file.
@@ -515,7 +575,9 @@ loads `quire.toml`. A file that does not load is reported in the terminal
 and the worker starts all the same: it registers the shell and waits for
 a repair, exactly as a worker that was already running does when an edit
 goes wrong. Refusing to start would leave the shell without its badge
-hook and unknown to the worker after the repair. The wait is one
+hook and unknown to the worker after the repair. Invalid sections of a
+file that loads are listed in the terminal too, and the worker refreshes
+the rest. The wait is one
 interpreter start for each journal in each new shell, on Linux as well.
 Fifteen launches on one Apple silicon laptop with Python 3.15 took 39 to
 50 ms each. It then forks. The parent exits 0 at once, without running exit handlers,
@@ -594,12 +656,15 @@ because it has no cache directory recorded for it.
 `quire_prompt_enable DIR --diagnose` runs the interpreter in the foreground
 and shows its errors in the terminal. It validates the current configuration
 before probing both cache locks without blocking. If the locks are free it
-checks cache write access. It lists the entries whose path the cache file
-cannot encode before the probe, so a running watcher does not hide them.
-After the cache is prepared and also before the probe, it prints the
-cache directory, the Asana file of each entry that reads one and a note
-when the journal still holds a cache from an earlier version.
-It never registers a shell, polls trackers or replaces counts.
+checks cache write access. It lists the invalid sections, and the entries
+whose path the cache file cannot encode, before the probe, so a running
+watcher does not hide them. After the cache is prepared and also before
+the probe, it prints the cache directory, the Asana file of each valid
+entry that reads one and a note when the journal still holds a cache
+from an earlier version. With an invalid section it carries on with
+the lock and cache checks, leaves `Configuration valid` out of its last
+line and exits with 3. It never registers a shell, polls trackers or
+replaces counts.
 
 ## Invariants
 
@@ -687,8 +752,8 @@ tracker request is waiting on the network.
   nothing to the terminal. The [diagnostic check](../prompt/README.md#diagnose-a-missing-or-stale-badge)
   reports current conditions.
 - A `tracker-LABEL` file stays in the cache after its label is removed from
-  `quire.toml`, and while its entry is left out because its path cannot be
-  encoded. It is a few bytes and is never read for another label or
+  `quire.toml`, while its section is invalid, and while its entry is left
+  out because its path cannot be encoded. It is a few bytes and is never read for another label or
   setting. If the entry is written again within a day, the stored count is
   used as after any restart.
 - A running worker does not restart into a `refresh.py` without the closing
