@@ -1,9 +1,10 @@
 """Offline tests. Each test gets a private set of quires and a fresh cache."""
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 import fcntl
+import io
 import itertools
 import os
 import shutil
@@ -383,15 +384,141 @@ class PromptTests(unittest.TestCase):
             refresh.refresh(trackers, self.cache)
         self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[9], "/r\u00e9al")
 
-    def test_path_that_cannot_be_resolved_keeps_the_other_badges(self):
-        # The operating system refuses a path with a NUL before looking at it.
-        (self.base / "infra/quire.toml").write_text(
-            '[good]\nvisibility="always"\n[bad]\npath="a\\u0000b"\nvisibility="always"\n')
-        subprocess.run([sys.executable, "-B", HERE / "refresh.py", self.base / "infra"], check=True)
-        rows = [line.split("\t") for line in (self.base / "infra/.cache/quire/counts").read_text().splitlines()]
-        self.assertEqual([row[2:5] for row in rows], [["good", "1", "0"], ["bad", "?", "?"]])
-        self.assertEqual(len(rows[1]), 9)
-        self.assertEqual(self.local_badge(self.base / "infra", self.base), "[good 1] [bad ? inbox:?] ")
+    def test_configured_path_with_a_nul_is_refused(self):
+        # Bash's read drops a NUL, so a row for "a\0b" would show its badge
+        # inside "ab". The entry is refused like one with a tab or a newline.
+        root = self.base / "infra"
+        (root / "quire.toml").write_text(
+            '[good]\nvisibility="always"\n[bad]\npath="a\\u0000b"\nvisibility="local"\n')
+        for mode in ((), ("--diagnose",)):
+            result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0, mode)
+            self.assertIn("cannot load", result.stderr)
+            self.assertIn("bad: unsupported path", result.stderr)
+            self.assertNotIn("Configuration valid", result.stdout)
+            self.assertFalse((root / ".cache/quire/counts").exists())
+        # A running worker keeps the rows it wrote before the edit.
+        self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
+        snapshots = []
+
+        def edit(interval):
+            snapshots.append(self.counts.read_bytes())
+            self.config.write_text('[inf]\npath="infra"\nvisibility="always"\n'
+                                   '[bad]\npath="a\\u0000b"\nvisibility="always"\n')
+            if len(snapshots) == 2:
+                (self.cache / "stop").touch()
+
+        with patch.object(sys, "argv", ["refresh.py", str(self.base), "--watch"]), \
+                worker_clock(sleep=edit):
+            refresh.main()
+        self.assertEqual(snapshots[0], snapshots[1])
+        self.assertNotIn(b"\0", self.counts.read_bytes())
+        self.assertIn("config: ValueError", (self.cache / "log").read_text())
+
+    def test_journal_path_that_cannot_be_encoded_keeps_the_other_badges(self):
+        # A directory whose name is not valid UTF-8 reaches the worker as a
+        # string the cache file cannot hold. macOS refuses to create such a
+        # name, so build the entry directly.
+        bad = refresh.Tracker(refresh.Quire("bad", Path("/gone\udcff/journal"), "always", issues="o/r"))
+        trackers = [bad, *self.configure('[inf]\npath="infra"\nvisibility="always"')]
+        refresh.refresh(trackers, self.cache)
+        # No row is written, so its tracker is not asked either.
+        self.query.assert_not_called()
+        rows = [line.split("\t") for line in self.counts.read_text().splitlines()]
+        self.assertEqual([row[2:5] for row in rows], [["inf", "1", "0"]])
+        self.assertEqual(self.render(), "[inf 1] > ")
+        # The diagnostic check names the entry in ASCII, whatever the terminal.
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["refresh.py", str(self.base), "--diagnose"]), \
+                patch.object(refresh, "load_trackers", return_value=trackers), \
+                redirect_stdout(output):
+            refresh.main()
+        self.assertIn("bad: ", output.getvalue())
+        self.assertIn(r"'/gone\udcff/journal'", output.getvalue())
+        self.assertNotIn("inf: ", output.getvalue())
+        self.assertTrue(output.getvalue().isascii())
+        # A running worker notes the entry once and again when the set changes.
+        self.config.write_text("")
+        loaded = [trackers, trackers, trackers, trackers[1:], trackers]
+        with patch.object(refresh, "load_trackers", side_effect=lambda *args: loaded.pop(0)):
+            self.watch_cycles(self.base, *[lambda: None] * 4)
+        self.assertFalse(loaded)
+        log = (self.cache / "log").read_text()
+        self.assertEqual(log.count("refresh: left out bad: the cache file cannot encode the path\n"), 2)
+        self.assertEqual(len(log.splitlines()), 2)
+        self.assertNotIn("gone", log)
+        self.query.assert_not_called()
+
+    def test_resolving_error_costs_only_the_resolved_path(self):
+        (self.base / "plain").symlink_to(self.base / "infra")
+        trackers = self.configure('[inf]\npath="plain"\nvisibility="local"')
+        for error in (OSError(63, "File name too long"), ValueError("embedded null byte")):
+            with patch.object(refresh.os.path, "realpath", side_effect=error):
+                refresh.refresh(trackers, self.cache)
+            fields = self.counts.read_text().rstrip("\n").split("\t")
+            self.assertEqual(fields[:6], [str(self.base / "plain"), "local", "inf", "1", "0", "-"])
+            self.assertEqual(len(fields), 9)
+            self.counts.unlink()
+
+    def test_journal_path_outside_the_locale_encoding_keeps_the_other_badges(self):
+        # A real run of the same failure on any system: with an ASCII locale
+        # the cache file cannot hold a name that is valid UTF-8 either.
+        root = self.base / "caf\u00e9"
+        root.mkdir()
+        (root / "quire.toml").write_text(
+            f"[bad]\nvisibility='always'\n[inf]\npath='{self.base / 'infra'}'\nvisibility='always'\n")
+        env = dict(os.environ, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root],
+                                env=env, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [line.split(b"\t") for line in (root / ".cache/quire/counts").read_bytes().splitlines()]
+        self.assertEqual([row[2:5] for row in rows], [[b"inf", b"1", b"0"]])
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, "--diagnose"],
+                                env=env, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"bad: ", result.stdout)
+        self.assertNotIn(b"inf: ", result.stdout)
+        self.assertTrue(result.stdout.isascii())
+        # A watcher holding the lock must not hide the entry.
+        with open(root / ".cache/quire/registration", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, "--diagnose"],
+                                    env=env, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"already running", result.stderr)
+        self.assertNotIn(b"Configuration valid", result.stdout)
+        self.assertIn(b"bad: ", result.stdout)
+
+    def test_journal_directory_named_in_bytes_keeps_the_other_badges(self):
+        # The same case with a real directory, where the file system allows
+        # one. The registered directory holds the unusable name, so its own
+        # badge is left out and a badge for a directory elsewhere is written.
+        root = os.fsencode(self.base) + b"/caf\xe9"
+        try:
+            os.mkdir(root)
+        except OSError:
+            self.skipTest("this file system refuses a name that is not UTF-8")
+        os.mkdir(root + b"/projects")
+        with open(root + b"/inbox.md", "w") as inbox:
+            inbox.write("- thought\n")
+        with open(root + b"/quire.toml", "w") as config:
+            config.write(f"[bad]\nvisibility='always'\n[inf]\npath='{self.base / 'infra'}'\nvisibility='always'\n")
+        # Fix the encoding of the cache file, whatever locale runs the tests.
+        env = dict(os.environ, PYTHONUTF8="1")
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root],
+                                env=env, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(root + b"/.cache/quire/counts", "rb") as counts:
+            rows = [line.split(b"\t") for line in counts.read().splitlines()]
+        self.assertEqual([row[2:5] for row in rows], [[b"inf", b"1", b"0"]])
+        self.assertEqual(rows[0][0], os.fsencode(self.base / "infra"))
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, "--diagnose"],
+                                env=env, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"bad: ", result.stdout)
+        self.assertIn(rb"caf\udce9", result.stdout)
+        self.assertNotIn(b"inf: ", result.stdout)
 
     def test_symlinked_journal_keeps_its_logical_path(self):
         shortcut = self.base / "my journal"
