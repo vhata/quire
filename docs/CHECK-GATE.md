@@ -276,7 +276,8 @@ superseded run. Local pushes never wait for these checks.
   The `todo` tests cover each rule of the compact output, `--all` against
   the whole files, the argument forms, carriage returns, bytes outside
   UTF-8, project names with a dash, a space and a newline, fences that
-  are never closed and a file that cannot be read. One test builds 300
+  are never closed, 20,000 of them in one file within a time limit, and
+  a file that cannot be read. One test builds 300
   small files from a fixed seed and checks that every open item is
   printed and that the output is lines of the file in order.
 - [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,

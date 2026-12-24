@@ -121,7 +121,11 @@ either side of the project text. `--` ends the options, and any other
 argument starting with `-` followed by more text is refused with the usage
 line and status 2, so a project text such as `-old` needs `--` before it.
 The whole file is held in `awk` while it is judged. A file that cannot be
-read ends either form with status 1.
+read ends the compact form with status 1. `--all` still ends with the
+status of `sed`, which is 1 from BSD `sed` and 2 from GNU `sed`. The search
+for the line that closes a fence visits only lines that could close one
+and does not repeat a search that an earlier failed one covers, so a file
+of many fences that never close stays quick.
 
 The worker counts bytes and splits lines on newline only, as `sed`, `awk`
 and `grep` do, so a form feed or U+2028 inside a line does not add a count.

@@ -81,6 +81,17 @@ LC_ALL=C awk '
         depth = 0
         limit[0] = count
         fence_end = 0
+        # For each line, the next line after it that could close a fence.
+        split("", failed_size)
+        split("", failed_limit)
+        for (character = "`"; character != ""; character = character == "`" ? "~" : "") {
+            below = 0
+            failed_limit[character] = -1
+            for (at = count; at >= 1; at--) {
+                next_closer[character, at] = below
+                if (closer[at] && substr(bare[at], 1, 1) == character) below = at
+            }
+        }
         for (at = 1; at <= count; at++) {
             while (depth && at > limit[depth]) depth--
             level[at] = 0
@@ -102,13 +113,24 @@ LC_ALL=C awk '
                 size = opens(bare[at])
                 hashes = run(bare[at], "#")
                 if (size) {
+                    # Only lines that can close a fence of this character
+                    # are visited. A search that fails is remembered, and
+                    # one it covers is not repeated: it started later, for
+                    # a fence at least as long, with no later limit. That
+                    # keeps a file of fences that never close quick.
                     character = substr(bare[at], 1, 1)
-                    for (below = at + 1; below <= limit[depth]; below++) {
-                        if (run(bare[below], character) >= size &&
-                                substr(bare[below], run(bare[below], character) + 1) ~ /^[ \t]*$/) {
-                            kind[at] = "code"
-                            fence_end = below
-                            break
+                    if (size < failed_size[character] || limit[depth] > failed_limit[character]) {
+                        for (below = next_closer[character, at]; below && below <= limit[depth];
+                                below = next_closer[character, below]) {
+                            if (closer[below] >= size) {
+                                kind[at] = "code"
+                                fence_end = below
+                                break
+                            }
+                        }
+                        if (kind[at] == "text") {
+                            failed_size[character] = size
+                            failed_limit[character] = limit[depth]
                         }
                     }
                 } else if (hashes >= 1 && hashes <= 6 && indent[at] <= 3 &&
@@ -173,6 +195,9 @@ LC_ALL=C awk '
         sub(/\r$/, "", bare[count])
         indent[count] = width(bare[count])
         sub(/^[ \t]+/, "", bare[count])
+        # The length of a line that is only a run of one fence character.
+        closer[count] = 0
+        if (bare[count] ~ /^(```+|~~~+)[ \t]*$/) closer[count] = run(bare[count], substr(bare[count], 1, 1))
     }
     END { if (project != "") show() }
 ' "${files[@]}" || exit 1
