@@ -74,9 +74,16 @@ superseded run. Local pushes never wait for these checks.
   Synthetic tokens exercise capture rejection, partial commits, staged
   changes and commit messages. The tests also check hook conflicts,
   inherited Git paths and scanner failures.
+  Project directories named like options, awk assignments and backslash
+  escapes must list and pick under their own names without running
+  anything. That test repeats with `gsed` and `gawk` where the default
+  tools are not GNU, and reports a skip when it finds no GNU sed.
 - [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,
   badge order and visibility, logical paths, existing prompt hooks, rendering
   without external commands, malformed data and stale tracker counts.
+  Hooks that assign `PS1` before and after the badge hook check that the
+  prefix returns once and that the user's own placement is kept. Oversized
+  caches check the row and line limits and an unterminated last line.
   Two Bash shells register the same journals with `--watch`. Detached
   workers refresh local counts every second during the test. It checks
   badge order, duplicate launches, shell exit and independent stop and
@@ -86,7 +93,8 @@ superseded run. Local pushes never wait for these checks.
   Diagnostics distinguish malformed configuration from an active watcher
   and a free cache. Disposable Git journals exercise commit ages, dirty
   marks, attention mode, capture resets and the per-badge opt-out. Tests
-  cover both seven-field caches and invalid Git fields.
+  cover seven-field caches, invalid Git fields that drop only the marks,
+  and commit times outside the range the worker writes.
   The suite simulates idle expiry, configuration edits and recovery.
   A disposable worker replaces its own process to test source upgrades,
   lock continuity and a stop request during startup.
