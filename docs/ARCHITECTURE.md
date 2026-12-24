@@ -228,8 +228,16 @@ the first refresh. Other files under `.cache/` are not hidden.
 
 The worker reads `quire.toml` each cycle. It holds a per-journal lock and
 atomically replaces `.cache/quire/counts`. A failed write removes its
-temporary file. Each enabled entry produces one
-tab-separated row with these fields in order.
+temporary file. An entry whose `path` holds a tab, newline, carriage
+return or NUL is invalid, and the file then does not load, like one with
+any other invalid entry. The reader splits rows on the first three and
+Bash's `read` drops the fourth, so such a row would name another directory.
+Each enabled entry produces one tab-separated row with these fields in
+order, except an entry whose path cannot be encoded for the cache file.
+That happens when a directory name is not valid text in the worker's
+locale, usually the registered directory itself, since `quire.toml` can
+only hold valid text. Its row is left out so that the other rows are still
+written, and `--diagnose` names it.
 
 1. Logical absolute path used to match Bash's `$PWD`
 2. Visibility mode
@@ -422,8 +430,9 @@ timer runs and it exits after five minutes.
 `quire_prompt_enable DIR --diagnose` runs the interpreter in the foreground
 and shows its errors in the terminal. It validates the current configuration
 before probing both cache locks without blocking. If the locks are free it
-checks cache write access. It never registers a shell, polls trackers or
-replaces counts.
+checks cache write access and lists the entries whose path the cache file
+cannot encode. It never registers a shell, polls trackers or replaces
+counts.
 
 ## Invariants
 

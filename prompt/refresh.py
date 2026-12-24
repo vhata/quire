@@ -53,7 +53,8 @@ class Quire:
             raise ValueError("use lowercase letters and digits for prompt labels")
         if self.visibility not in ("always", "local", "attention", "off"):
             raise ValueError(f"{self.label}: invalid visibility")
-        if any(c in str(self.root) for c in "\t\n\r"):
+        # Bash's read drops a NUL, so the row would match another directory.
+        if any(c in str(self.root) for c in "\t\n\r\0"):
             raise ValueError(f"{self.label}: unsupported path")
         if not isinstance(self.git, bool):
             raise ValueError(f"{self.label}: expected git boolean")
@@ -329,10 +330,10 @@ def row(tracker):
     # it names nothing new, holds a character the row format cannot carry,
     # or would make the line too long to read. Bytes are never fewer than
     # the characters Bash counts.
-    # A path the system refuses outright, such as one holding a NUL, has no
-    # resolved form. A target whose name is not valid text resolves to a
-    # string the cache file cannot encode, which is also a ValueError.
-    # Neither row may cost the other badges their refresh.
+    # A path the system refuses outright has no resolved form. A target
+    # whose name is not valid text resolves to a string the cache file
+    # cannot encode, which is also a ValueError. Neither row may cost the
+    # other badges their refresh.
     try:
         physical = os.path.realpath(w.root)
         physical.encode(locale.getpreferredencoding(False))
@@ -435,8 +436,26 @@ class Log:
         self.write(message)
 
 
+def unwritable(trackers):
+    """Return the entries whose path the cache file cannot encode.
+
+    A directory name that is not valid text reaches Python as a string with
+    lone surrogates. Writing one would fail the whole file, so these rows
+    are left out and the other badges keep refreshing.
+    """
+    encoding = locale.getpreferredencoding(False)
+    skipped = []
+    for tracker in trackers:
+        try:
+            str(tracker.quire.root).encode(encoding)
+        except ValueError:
+            skipped.append(tracker)
+    return skipped
+
+
 def refresh(trackers, cache):
-    replace_file(cache / "counts", "".join(row(tracker) for tracker in trackers))
+    skipped = unwritable(trackers)
+    replace_file(cache / "counts", "".join(row(tracker) for tracker in trackers if tracker not in skipped))
 
 
 def darwin_start(pid):
@@ -727,6 +746,11 @@ def main():
             # Check write access even if the lock files already existed.
             with tempfile.TemporaryFile(dir=cache):
                 print("Configuration valid and cache writable. No refresh is running.")
+            for tracker in unwritable(trackers):
+                # ASCII, because the terminal may not encode the name either.
+                print(f"{tracker.quire.label}: no badge is written, because the path "
+                      f"{str(tracker.quire.root)!a} cannot be encoded as "
+                      f"{locale.getpreferredencoding(False)}.")
             if shell_marker(cache, os.getpid()) is None:
                 print("This system does not show when a process started, so a watcher "
                       "cannot see its shells and exits after five minutes.")

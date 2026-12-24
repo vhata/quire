@@ -87,34 +87,6 @@ under `${XDG_CACHE_HOME:-~/.cache}/quire/`. Change the writer, the reader,
 the stop file path in the guides and the Asana file location together. Test
 that a committed `counts` file is ignored.
 
-### Q38 — A configured path with a NUL is written to the cache
-
-Low. `Quire.__post_init__` in [refresh.py](prompt/refresh.py) rejects a tab,
-newline or carriage return in `path` and accepts a NUL. The worker writes
-the NUL into `counts` with `?` for both counts, and `--diagnose` reports
-the configuration valid. Bash's `read` drops the byte, so
-`path = "a\u0000b"` with `visibility = "local"` shows its badge inside the
-journal's `ab` directory.
-
-Reject NUL with the other characters so that `--diagnose` names the entry.
-That makes the whole file fail to load, as any other invalid entry does, so
-decide whether one bad section should stop the other badges refreshing.
-Test the diagnostic message and that no NUL reaches the cache.
-
-### Q39 — A journal directory with a name that is not UTF-8 stops the cache write
-
-Low. Reported in the review of the symlink change (Q9) and not reproduced
-since: macOS refuses such names, so it needs Linux. The worker in
-[refresh.py](prompt/refresh.py) checks that a symlink's resolved path can be
-encoded before it writes the tenth cache field, but the registered directory
-itself goes into the first field unchecked. A directory whose own name holds
-bytes that are not valid UTF-8 raises `UnicodeEncodeError` when `counts` is
-written, and that journal's badges never refresh.
-
-Reproduce it on Linux first. Then skip or report the entry the way an
-unencodable resolved path is handled, and name it in `--diagnose`. Test that
-the other journals in the same worker still refresh.
-
 ### Q40 — A long private key block with no blank line can pass the secret scan
 
 Security, low. Reported in the review of the two-run scan (Q33) and not
@@ -130,3 +102,17 @@ Add a rule to [the journal Gitleaks configuration](journal-hooks/gitleaks.toml) 
 the `BEGIN ... PRIVATE KEY` header alone, so the length of the block stops
 mattering. Test with a block of 60,000 bytes and check that the header in
 documentation examples is allowlisted or reworded.
+
+### Q41 — One invalid section of quire.toml stops every badge refreshing
+
+Low. Found while fixing Q38. `load` in [refresh.py](prompt/refresh.py)
+raises on the first invalid entry, so a bad `path`, label or tracker
+setting in one section leaves every row in `counts` to go stale until the
+file is repaired. The launcher and `--diagnose` name only that first entry.
+
+Decide whether the valid sections should keep refreshing. If so, collect
+the errors for each section, write rows for the rest, and report every
+invalid entry from the launcher, the log and `--diagnose`. A file that is
+not valid TOML still fails whole. Test that a half-typed edit to one
+section does not start polling a tracker the user is removing, which is
+why the worker pauses today.
