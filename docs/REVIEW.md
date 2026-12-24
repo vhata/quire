@@ -134,9 +134,12 @@ old one.
   Deleting a branch that an open pull request is based on can close that
   pull request, and it cannot be reopened while its base is gone. Prefer
   independent branches unless the changes truly depend on each other.
-- Remove a branch's worktree once its pull request has merged. Until Q35 in
-  `TODO.md` lands, the main checkout's `./check` also scans any worktree
-  kept inside the checkout.
+- Keep worktrees that live inside the checkout under `.claude/worktrees/`
+  at its root. Git ignores that directory and the main checkout's `./check`
+  skips it, so one author's unfinished files cannot fail another's gate. A
+  worktree anywhere else inside the checkout is scanned as part of it. Run
+  `./check` inside each worktree to check its own files.
+- Remove a branch's worktree once its pull request has merged.
 
 ## Auditing the codebase
 

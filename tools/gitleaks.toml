@@ -1,0 +1,12 @@
+# Configuration for the Gitleaks directory scan in ./check.
+[extend]
+useDefault = true
+
+# Agent worktrees live in .claude/worktrees/ at the repository root and are
+# untracked there. Gitleaks matches these patterns against paths relative to
+# the directory it scans, so the anchor limits the skip to that one directory.
+# A directory of the same name deeper in the tree is still scanned, and so is
+# a worktree when ./check runs inside it.
+[[allowlists]]
+description = "Agent worktrees inside the checkout"
+paths = ['''^\.claude/worktrees/''']
