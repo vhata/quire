@@ -242,7 +242,8 @@ The cache is outside the journal. Each journal has one directory,
 `quire/NAME` in the cache home, which is `XDG_CACHE_HOME`, or
 `$HOME/.cache` when that variable is unset, empty or relative. `NAME` is
 the SHA-256, in hexadecimal, of the bytes of the journal's path with every
-symlink resolved. Nothing a journal holds names the directory or supplies
+symlink resolved and, on macOS, every name as it is stored on disk.
+Nothing a journal holds names the directory or supplies
 a file in it, so what a clone commits is never read: not `counts`, not a
 stored tracker count, not the Asana file. A refresh writes nothing into
 the journal, so its Git status needs no ignore rule. A digest is one safe
@@ -271,14 +272,66 @@ not a symlink. The path is hashed as bytes, so a name
 that is not valid text in the locale, or that ends in a newline, gets a
 cache like any other.
 
-The name follows the path as it is spelled, so the two sides agree only
-when they are given the same spelling. On a file system that ignores
-case, `Journal` and `JOURNAL` are one directory with two
-caches, and a shell registered under one shows nothing from a refresh
-run under the other. Two shells that register the two spellings with
-`--watch` start two workers. A refresh started without a usable `PWD`,
-from a scheduler for example, falls back to `getcwd()`, which gives the
-name on disk and resolves symlinks in the working directory.
+On macOS there is a third step, because a volume there usually ignores
+case and `Journal` and `JOURNAL` are then one directory. Both sides ask
+the kernel for the path of the resolved directory, which gives every
+name as stored. The worker's `resolved` opens the directory for
+searching and reads `F_GETPATH`. `_quire_prompt_path -P` runs
+`/bin/pwd -P` in it, whose `getcwd` makes the same request. Bash has no
+builtin for this, so registration starts that one command and the hook
+none. The two spellings then share a cache, a lock and a worker. A path
+already spelled as on disk hashes to the name it had before this step
+existed, and a volume that tells case apart gives back the path it was
+asked for. The kernel also answers `/System/Volumes/Data/x` with `/x`,
+on both sides alike. A directory that can be entered but not listed
+works on both. One that cannot be opened keeps the spelling it was
+given in the worker, and the shell cannot `cd` to it and names nothing.
+The step is chosen by `sys.platform` and `$OSTYPE`, so the two sides
+switch together. Other systems stop after the second step. Linux
+directories with case folding (`chattr +F`) therefore still get a cache
+for each spelling: no call there is known to return the stored name,
+and none was tested. Changing the case of a journal's own directory is a
+rename and moves it to another cache.
+
+The row a refresh writes still starts with the path as it was given. A
+refresh started without a usable `PWD`, from a scheduler for example,
+falls back to `getcwd()`, which gives the name on disk and resolves
+symlinks in the working directory.
+
+Each cache directory holds a file `journal` with the bytes that were
+hashed and nothing else: no newline, no encoding step. A path that ends
+in a newline or is not valid text reads back as it was, and the SHA-256
+of the file is the directory's name, which tells a whole record from a
+damaged or foreign one. `prepare_cache` writes it in every mode when it
+is missing or different, by the same temporary file and rename as
+`counts`, mode 0600. A record with the right content that its group or
+others can read or write is replaced as well. It never follows a symlink
+at that name, and a failed write is ignored because no badge depends on
+the record.
+
+`refresh.py --stale-caches` lists the cache directories whose journal is
+gone. It takes no journal and goes with no other mode. It holds the
+cache home and `quire` to the rules below without creating either. The
+checks of the cache home and of what lies above a missing one are
+`existing_above`, which `prepare_cache` calls too, so the mode refuses
+every value the worker refuses. It opens
+`quire` and each entry without following a symlink, and reads `journal`
+relative to the open entry, so nothing leads it out of the cache home.
+An entry is `stale` when its recorded path is missing, holds no
+`quire.toml` or now resolves to another path. A missing path under
+`/Volumes`, `/media`, `/mnt` or `/run/media` is `stale` only when some
+directory between that parent and the journal is a mount point. With
+none, the volume may be detached and the entry is `unknown`. A volume
+mounted elsewhere gets no such care. It is `unknown` when it
+has no record, when the record does not hash to its name, when it is a
+symlink, not a directory, not named by a digest, writable by others or
+owned by someone else, and when the journal path cannot be reached for
+any reason but absence. Entries in use are counted only. Paths are
+printed in escaped form unless they are printable ASCII. The mode writes
+and deletes nothing, takes no lock and exits with 0 after a listing,
+whatever it found, and when there is no cache home or no `quire` yet. It
+exits with 2 when the cache home fails the rules or the arguments are
+wrong.
 
 A journal that is moved or renamed starts with an empty cache. Its stored
 tracker counts and Asana file stay in the old directory, where nothing
@@ -294,7 +347,8 @@ current user owns, which rules out a shared one such as `/tmp`. When it
 is missing, the worker creates it only if the nearest directory that
 does exist above it is the current user's, so a root shell that keeps
 the user's `HOME` leaves nothing behind that the user's own worker would
-then refuse. `quire`
+then refuse. A symlink on that path whose target does not exist, and a
+file where a directory should be, are refused by name. `quire`
 and the journal's directory in it must each be a real directory that the
 current user owns and that neither its group nor anyone else can write
 to. The worker creates what is missing with mode 0700 and refuses a
@@ -698,7 +752,8 @@ replaces counts.
   messages out of the cache and the log.
 - Sourcing the shell helpers leaves the prompt alone. Rendering uses only
   Bash builtins and local cache reads. Registering a journal's badge may
-  start one command, to name the cache. Starting a watcher requires `--watch`.
+  start one command to name the cache and, on macOS, one to read the
+  directory's name on disk. Starting a watcher requires `--watch`.
 - The prompt cache is outside every journal. Derive its directory from
   the journal's resolved path and the cache home alone, the same way in
   `refresh.py` and `prompt.sh`, and read nothing for the prompt from
@@ -778,17 +833,26 @@ tracker request is waiting on the network.
   only the shells that register with it.
 - A cache directory is never removed. One stays behind for each journal
   that is moved, renamed or deleted, and for each cache home a journal was
-  refreshed under. Each holds a few small files. Every row of its
-  `counts` starts with the path of one badge, which is the journal itself
-  unless that section of `quire.toml` sets `path`. An earlier version's
-  `.cache/quire` and `.cache/asana` stay in the journal in the same way.
+  refreshed under. Each holds a few small files. `--stale-caches` lists
+  the ones under the current cache home and leaves the deleting to the
+  user. It cannot judge a directory without a `journal` record: one
+  written by an earlier version, or one that only holds an Asana file. A
+  journal on a detached volume is listed as gone when the volume was
+  mounted outside `/Volumes`, `/media`, `/mnt` and `/run/media`. An earlier
+  version's `.cache/quire` and `.cache/asana` stay in the journal in the
+  same way.
+- A watcher compares the cache name each cycle. If the journal's
+  directory cannot be opened for one cycle on macOS, with no file
+  descriptor free for example, a journal reached under another case than
+  the one on disk resolves to the spelling it was given, and the watcher
+  exits as for a journal that moved.
 - The reader cannot see who else may write to a cache directory. It shows
   a `counts` file that its user owns in directories that its user owns,
   even where the worker would refuse one of them for its mode. It does
   not look at the cache home.
 - A `local` badge matches three spellings of its directory: the path the
-  refresh was given, that path with every symlink resolved, and the name
-  the shell registered. A shell that arrives through any other symlink, or
+  refresh was given, that path with every symlink resolved and, on macOS,
+  named as on disk, and the name the shell registered. A shell that arrives through any other symlink, or
   through a path with only some of its symlinks resolved, shows no badge.
   The registered name is resolved once, so register again after pointing
   a symlink somewhere else.

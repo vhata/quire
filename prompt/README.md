@@ -79,7 +79,7 @@ Any other value, including `0` and an empty one, leaves the badges plain. Every 
 - The watcher reads `quire.toml` each cycle. Changes, including new tracker settings, take effect automatically. Only watch journals whose edits you trust. A file that is not valid TOML, which a half-typed line usually is not, pauses polling and leaves the last cache to go stale. Correct the file to resume. A file that parses but has [an invalid section](#invalid-sections) loses that section's badge only. Removing the file stops the watcher.
 - Changes to the installed `prompt/refresh.py` take effect on the next cycle. The worker restarts in place and polls its trackers afresh. It retries unreadable files, syntax errors and incomplete copies on later cycles. A copy counts as complete when it ends with the comment line that closes `refresh.py`, so a worker ignores an older version of the file that lacks that line and notes it once in its [log](#where-the-cache-is). Stop the worker and register again to run such a version. If an incompatible update crashes at runtime, fix it and run `--watch` registration again. Updates to Bash functions still need a new shell or a fresh `source ~/src/quire/shell.sh`.
 - The watcher keeps running after a failed cycle and records the failure in its log. If the cache directory is removed, for example when `~/.cache` is emptied, the watcher recreates it on its next cycle. If a new watcher has already started there, the old one exits.
-- The worker refuses to run when its cache directory, or `quire` above it, is a symlink, is not a directory you own or can be written to by anyone else. It also refuses a cache home you do not own, such as `/tmp`.
+- The worker refuses to run when its cache directory, or `quire` above it, is a symlink, is not a directory you own or can be written to by anyone else. It also refuses a cache home you do not own, such as `/tmp`, and one that is a symlink to a directory that does not exist.
 - To stop early, remove the journal from the loop and run `touch "$(quire_prompt_cache ~/garden)/stop"`. The watcher exits after the current refresh and sleep. Other journals continue refreshing.
 - For a one-time refresh, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden`. It exits with 0 after writing every badge, 3 after writing the valid sections and listing the [invalid ones](#invalid-sections), and 2 when it wrote nothing because `quire.toml` does not load or the cache is unusable. Status 1 is an unexpected failure, which prints a Python traceback.
 
@@ -87,7 +87,7 @@ When upgrading from a version without automatic reload, stop the old worker once
 
 ### Where the cache is
 
-Each journal's counts, watcher log and stop file are in a directory of their own under `~/.cache/quire/`, or under `$XDG_CACHE_HOME/quire/` when that variable holds an absolute path. The directory is named by the SHA-256 of the journal's path with symlinks resolved, so the journal itself holds none of it and a `counts` file committed to a cloned journal is never shown. After `source ~/src/quire/shell.sh`, print the directory with:
+Each journal's counts, watcher log and stop file are in a directory of their own under `~/.cache/quire/`, or under `$XDG_CACHE_HOME/quire/` when that variable holds an absolute path. The directory is named by the SHA-256 of the journal's path with symlinks resolved, so the journal itself holds none of it and a `counts` file committed to a cloned journal is never shown. On macOS each name in that path is taken as it is stored on disk, whatever case you type. After `source ~/src/quire/shell.sh`, print the directory with:
 
 ```bash
 quire_prompt_cache ~/garden
@@ -96,14 +96,44 @@ quire_prompt_cache ~/garden
 `--diagnose` prints it too. A script without the shell functions can build the name itself.
 
 ```bash
-printf %s "$(cd ~/garden && pwd -P)" | sha256sum    # or: shasum -a 256
+printf %s "$(cd ~/garden && pwd -P)" | sha256sum            # Linux
+printf %s "$(cd ~/garden && /bin/pwd -P)" | shasum -a 256   # macOS
 ```
 
+The file `journal` in the directory holds that path, byte for byte with no newline added, so `cat` shows which journal a directory belongs to.
+
 - `~/notes` and the directory it links to share one cache and one watcher.
-- A journal that you move or rename starts with an empty cache and shows no badge until its next refresh. The old directory stays behind and can be deleted. So can any directory under `~/.cache/quire/`, because a refresh writes it again. Each line of its `counts` begins with the path of one badge, which is the journal unless that section of `quire.toml` sets `path`.
-- A shell works out the directory when it registers a journal, which runs `sha256sum` once, or `shasum` where that is missing or fails. On the laptop where this was measured, registering one journal without `--watch` took about 2.5 ms before the cache moved, about 8 ms with `sha256sum` and 15 to 22 ms with `shasum` alone. Treat these as rough figures for one machine.
-- The directory follows the spelling of the path. On a disk that ignores case, as macOS does by default, `~/Garden` and `~/garden` are one journal with two caches, so a badge registered under one spelling shows nothing from a refresh run under the other, and each spelling gets a watcher of its own. Use one spelling in your startup file, for one-time refreshes and in scripts. `refresh.py .` takes the spelling of the shell's current directory. Change `XDG_CACHE_HOME` before registering, and use the same value in every shell and for one-time refreshes. Shells with different values each start a watcher of their own. With neither `XDG_CACHE_HOME` nor `HOME` set to an absolute path, registration and the worker stop with a message.
+- A journal that you move or rename starts with an empty cache and shows no badge until its next refresh. The old directory stays behind until you [find and delete it](#find-the-caches-of-journals-that-are-gone). Any directory under `~/.cache/quire/` can be deleted, because a refresh writes it again.
+- A shell works out the directory when it registers a journal, which runs `sha256sum` once, or `shasum` where that is missing or fails. On the laptop where this was measured, registering one journal without `--watch` took about 2.5 ms before the cache moved, about 8 ms with `sha256sum` and 15 to 22 ms with `shasum` alone. On macOS registration also runs `/bin/pwd` once, to read the name on disk. In a later measurement on the same laptop that took one registration with `sha256sum` from about 7 ms to about 10 ms. Treat these as rough figures for one machine.
+- On macOS, where a disk ignores case by default, `~/Garden` and `~/garden` are one journal with one cache and one watcher, because both the shell and the worker take the name stored on disk. Changing the case of the journal's directory itself renames it, so it starts an empty cache like any renamed journal. On Linux the directory follows the spelling of the path. A directory with case folding switched on (`chattr +F`) still gets a cache and a watcher for each spelling, so use one spelling there.
+- Change `XDG_CACHE_HOME` before registering, and use the same value in every shell and for one-time refreshes. Shells with different values each start a watcher of their own. With neither `XDG_CACHE_HOME` nor `HOME` set to an absolute path, registration and the worker stop with a message.
 - A shell running as another user, such as `sudo -s` with your `HOME`, shows no badges. The prompt only reads a cache that its own user owns, and a worker started there refuses to create one in your home.
+
+### Find the caches of journals that are gone
+
+Quire never deletes a cache directory. One stays behind for each journal that is moved, renamed or deleted, a few small files each. This lists them, for every journal at once, so it takes no directory:
+
+```bash
+~/.venv/default/bin/python ~/src/quire/prompt/refresh.py --stale-caches
+```
+
+```text
+stale: /home/you/.cache/quire/5f0c...
+    journal /home/you/old-garden is gone
+unknown: /home/you/.cache/quire/91ab...
+    no journal path is recorded in it
+4 entries in /home/you/.cache/quire: 2 in use, 1 stale, 1 that cannot be judged.
+```
+
+The names are shortened here. The command prints all 64 characters.
+
+- `stale` means the recorded journal path no longer holds a journal: the directory is gone, it holds no `quire.toml`, or the path now leads to another directory, which has a cache of its own. A journal whose path is under `/Volumes`, `/media`, `/mnt` or `/run/media` is listed as `stale` only when a volume is mounted somewhere above where the journal was. Otherwise the disk may only be detached, and the entry is `unknown`. A disk mounted anywhere else and then detached still makes its journals look gone, so check the path before deleting.
+- `unknown` means Quire cannot tell. The directory has no `journal` file, which is the case for one written before this command existed and for one that only holds an [Asana file](#optional-trackers). A refresh or `--watch` of its journal writes the file. Other reasons are a journal that may be on a detached disk, an entry that is a symlink, which is not followed, one that is not a directory, one with a name Quire did not give it, one that others can write to, and a journal path that cannot be reached. Open the directory and look at its `counts` and `log` to decide.
+- A directory in use is counted and not listed.
+
+The command reads only. It creates, changes and deletes nothing. A path that holds anything but printable ASCII is printed in Python's escaped form, in quotes. To remove a stale directory, delete the path it printed, for example `rm -r ~/.cache/quire/5f0c...` with the full name. Nothing else refers to it, and a refresh of a journal that is still there makes its directory again.
+
+The command exits with 0 when it has listed the directory, whatever it found, and when there is no cache yet. It exits with 2 when the cache home cannot be used, for the reasons the worker gives, or when it is given a directory or another mode.
 
 ### Upgrading from a cache inside the journal
 
@@ -114,6 +144,8 @@ Earlier versions kept the cache in each journal as `.cache/quire/` and read the 
 3. If you use `asana = true`, point the program that writes the count at the [new file](#optional-trackers). The old one is no longer read, so the badge shows `a?` until then.
 4. To stop a watcher, use the stop file in the new directory. One touched in the journal does nothing.
 5. Delete `.cache/quire` and `.cache/asana` from each journal when you like. Quire leaves them alone, and `--diagnose` mentions them while they are there.
+
+A later version began naming the cache on macOS by the path as stored on disk. A journal registered there under another case, `~/garden` for a directory named `Garden`, moved to a new cache directory once. Its watcher exits within a cycle and registering with `--watch` starts one in the new directory. The old directory has no `journal` file, so `--stale-caches` lists it as `unknown`.
 
 ## Diagnose a missing or stale badge
 
@@ -130,7 +162,7 @@ The check runs the worker's interpreter in the foreground, validates `quire.toml
 - If it lists [invalid sections](#invalid-sections), correct each one. The other badges keep refreshing meanwhile. The check goes on to the cache and the locks, then exits with 3. This list appears even while a watcher is running.
 - If it says that no badge is written for a label because its path cannot be encoded, a directory in that path has a name that is not valid text in your locale. Rename the directory. The other badges are unaffected. This line appears even while a watcher is running, and the watcher notes the label in its log.
 - It prints the journal's [cache directory](#where-the-cache-is), also while a watcher is running, and the file each `asana = true` badge reads.
-- If it reports `cannot use the cache`, replace the symlink or file at the named path with a directory you own, or remove it and let the worker create one. For a directory that others can write to, run `chmod go-w` on it. That happens to `quire` when another program makes the directories first under a umask that leaves group write on. If it asks for `HOME` or `XDG_CACHE_HOME`, set one to an absolute path.
+- If it reports `cannot use the cache`, replace the symlink or file at the named path with a directory you own, or remove it and let the worker create one. A cache home that is a symlink to a missing directory is refused too: create the directory it points to or remove the link. For a directory that others can write to, run `chmod go-w` on it. That happens to `quire` when another program makes the directories first under a umask that leaves group write on. If it asks for `HOME` or `XDG_CACHE_HOME`, set one to an absolute path.
 - If it says that `.cache/quire` or `.cache/asana` is left from an earlier version, see [the upgrade steps](#upgrading-from-a-cache-inside-the-journal).
 - Read `log` in the cache directory for failures the watcher met while detached. Each line gives the time, the worker PID and the stage. A failure adds the exception type and, for file errors, the path. A badge left out adds its label. A line starting `config: left out` names the invalid sections without the reasons, which `--diagnose` gives.
 - `Prompt refresh is already running` means another process holds a refresh lock. A watcher or a one-time refresh may be using it.
@@ -159,7 +191,7 @@ The whole file fails, and every badge goes stale until it is repaired, when it i
 Bash keeps the path you typed in `$PWD`, and the prompt compares that text without resolving it. A `local` badge appears when `$PWD` is at or under one of three spellings of the configured directory.
 
 - The path the refresh used. This is the directory given to `refresh.py` or `--watch`, joined with the section's `path`. A relative directory such as `.` is taken from the shell's `$PWD`, symlinks included.
-- That path with every symlink resolved.
+- That path with every symlink resolved. On macOS each name is also the one stored on disk, so a badge refreshed as `~/GARDEN` shows in a shell that registered `~/garden` and is working there.
 - The name this shell passed to `quire_prompt_enable` or `quire_add`, followed by the same subdirectory.
 
 With `~/notes` a symlink to `~/Sync/notes`, a shell that registered either name shows the badge in both when the refresh went through `~/notes`. When the refresh went through `~/Sync/notes`, the badge shows there in every shell, and under `~/notes` only in shells that registered `~/notes`.

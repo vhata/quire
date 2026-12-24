@@ -403,7 +403,8 @@ superseded run. Local pushes never wait for these checks.
   it and later yields to a lock holder, and with two detached workers, of
   which one must remain. A cache directory that is a symlink, a file or
   writable by its group, a `quire` directory that is a symlink or writable
-  by others and a cache home that is a file are refused in every mode. A
+  by others, a cache home that is a file and one that is a symlink to
+  nothing are refused in every mode with a reason in words. A
   foreign owner is simulated at each of the three levels, and what the
   worker creates must have mode 0700. A FIFO, a device and an oversized file each
   give `?` within a timeout, and form feeds, carriage returns and U+2028 do
@@ -445,12 +446,40 @@ superseded run. Local pushes never wait for these checks.
   `printf`, `sha256sum` and `shasum` must change nothing. `refresh.py .`
   followed by registering `.` must show the badge from a directory
   entered by its own name, through a symlink and, where the file system
-  ignores case, under another case. That last part is skipped elsewhere,
-  so the pull request run on Linux does not reach it. The reader must
+  ignores case, under another case. There, six spellings of one journal
+  must name one cache in Bash and in the worker, the one its on-disk
+  path named before; a refresh under each of four must show a `local`
+  badge in a shell registered under each other; and a directory that can
+  be entered but not listed must be named alike by both. Both sides must
+  go back to the given spelling when told the system is not macOS. Those
+  parts are skipped elsewhere, so the pull request run on Linux does not
+  reach them. They were also run once on a case-sensitive APFS volume,
+  where they skip and the rest of the suite passes. The reader must
   also ignore a `quire` directory that is a symlink. With a simulated
   other owner the worker must create no cache home, and a cache directory
   made first under `umask 002` must be accepted when made as the guide
   says and refused when made with `mkdir -p -m 700`.
+  The `journal` record must hold the exact bytes of the path for names
+  with a newline inside and at the end, spaces, a tab, an accent and,
+  where the file system allows, bytes that are not UTF-8, hash to the
+  directory's name, have mode 0600, stay untouched when unchanged and be
+  replaced when damaged, empty, a FIFO, a symlink or readable by others,
+  without writing through the link. `--stale-caches` is run in two locales over a cache
+  home that holds one journal in use, five stale ones and each kind of
+  entry it cannot judge, among them a symlink to a directory that would
+  be stale if followed. Its output must match line for line, and the
+  cache home, the symlink's target and the live journal must be
+  unchanged afterwards, modification times and inode numbers included.
+  It must create nothing under a missing cache home, exit with 2 for a
+  `quire` that is a symlink, a file or writable by others, for a cache
+  home that is or lies under a file or a dangling symlink, where the
+  worker must refuse the same value, for a missing `HOME` and when given
+  a directory or another mode. With a temporary directory standing in
+  for `/Volumes` and mount points simulated, a missing journal must be
+  `unknown` unless a volume is mounted between that directory and the
+  journal. No test detaches a real volume. A function named `/bin/pwd`
+  must not change the cache Bash names, which only the macOS run
+  exercises.
 
 ## What the gate cannot see
 
@@ -468,7 +497,9 @@ older Git. Each system runs only its own way of reading a process start
 time, so the pull request run on Linux never reaches the macOS code and a
 local run on macOS never reaches `/proc`. No test puts a `counts` file
 owned by another user where the prompt reads, which needs a second
-account, or runs on a file system that ignores case. Only the worker's
+account, or on Linux reaches a directory with case folding. The tests
+of two spellings need a file system that ignores case, which the default
+macOS volume is and the pull request run is not. Only the worker's
 side of a foreign owner is simulated. On Linux no test
 runs the shell helpers under a real Bash older than 5.1. The secret tests
 use one token format and the installed Gitleaks. The long-run tests cannot
