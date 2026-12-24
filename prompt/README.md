@@ -113,7 +113,7 @@ Earlier versions kept the cache in each journal as `.cache/quire/` and read the 
 2. A watcher from the earlier version restarts into the new code within a cycle and exits. Registering with `--watch` starts a new one. A count kept for a tracker that cannot be reached starts again at `t?`.
 3. If you use `asana = true`, point the program that writes the count at the [new file](#optional-trackers). The old one is no longer read, so the badge shows `a?` until then.
 4. To stop a watcher, use the stop file in the new directory. One touched in the journal does nothing.
-5. Delete `.cache/quire` and `.cache/asana` from each journal when you like. Quire leaves them alone, and `--diagnose` mentions them while they are there. New journals no longer start with a `.cache/` rule in `.gitignore`. Keep the rule in an existing journal, where it is harmless and hides those leftovers from Git.
+5. Delete `.cache/quire` and `.cache/asana` from each journal when you like. Quire leaves them alone, and `--diagnose` mentions them while they are there. New journals no longer start with a `.cache/` rule in `.gitignore`. In an existing journal the rule hides those leftovers from Git until you delete them. After that it is harmless, and you can keep it or remove it.
 
 ## Diagnose a missing or stale badge
 
