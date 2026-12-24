@@ -1919,14 +1919,19 @@ Path('.cache/quire/stop').touch()
         self.counts.write_text(f"/\talways\t{rows[2][0]}\n")
         for value in ("", "0", "yes", "2", "1:2", "1:2:3:4", "x:1:2", ":1:2", ";1:2:3", "1:2:3 ", "1:2:3\n",
                       "1:2:3m", "1:2a:3", "1a:2:3", "1:2:3\\", "1\\;2:3:4", "1:2:3m\033[2J",
-                      "1:2:$(touch injected)", "1:2:a[$(touch injected)]", "9" * 17 + ":1:2"):
+                      "1:2:$(touch injected)", "1:2:a[$(touch injected)]", "1:;2:3", "1:2:;3",
+                      "9" * 17 + ":1:2", "1:" + "9" * 17 + ":2", "1:2:" + "9" * 17):
             with self.subTest(value=value):
                 self.assertEqual(self.render(colour=value), "[inf 3 inbox:2] > ")
         self.assertFalse(list(self.base.rglob("injected")))
 
+        # A code may be 16 characters long.
+        self.assertEqual(self.render(colour=":".join("9" + c * 15 for c in "123")),
+                         coloured("9" + "2" * 15, "[inf 3 inbox:2]") + "> ")
+
         # The codes travel as arguments only. Variables in the calling shell
         # add no colour, whether the reader is called without codes or the
-        # hook runs with colour off, and readonly ones do not stop the hook
+        # hook runs with colour off, even with arguments of its own, and readonly ones do not stop the hook
         # or change what it draws with colour on.
         self.counts.write_text("".join(f"/\talways\t{fields}\n" for fields in (rows[0][0], rows[2][0], rows[10][0])))
         plain = "[inf 3] [inf 3 inbox:2] [inf 3 ~] "
@@ -1945,7 +1950,7 @@ Path('.cache/quire/stop').touch()
             QUIRE_PROMPT=
             _quire_prompt_read "$2/.cache/quire/counts" ""
             printf '%s|' "$QUIRE_PROMPT"
-            quire_prompt_update
+            quire_prompt_update 31 32 33
             printf '%s|' "$QUIRE_PROMPT"
             QUIRE_PROMPT_COLOR=1
             quire_prompt_update
