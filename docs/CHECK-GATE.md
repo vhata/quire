@@ -377,9 +377,11 @@ superseded run. Local pushes never wait for these checks.
   standard error by a one-time refresh and by `--diagnose`, with and
   without the lock held and with status 3, be logged by a watcher once
   for each change, and leave the other rows written. Twenty-five such
-  entries must be reported in 21 lines. A file with an invalid section
-  and an unencodable entry must give both messages and status 3, and
-  one that does not load must still give status 2. A resolving call
+  entries must be reported in 21 lines, with a 3,000-character label cut
+  to 40 and a path of over 3,000 characters cut to its last 200. A file
+  with an invalid section and an unencodable entry must give both
+  messages and status 3, both messages and status 2 when the cache is
+  unusable, and status 2 alone once it does not load. A resolving call
   that raises must cost only the tenth field. One test builds the entry in Python and one runs the
   worker in an ASCII locale on a directory with an accented name. A third
   makes a directory with a name that is not UTF-8 and is skipped where the

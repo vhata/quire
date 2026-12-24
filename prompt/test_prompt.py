@@ -661,8 +661,11 @@ class PromptTests(unittest.TestCase):
         rows = [line.split("\t") for line in self.counts.read_text().splitlines()]
         self.assertEqual([row[2:5] for row in rows], [["inf", "1", "0"]])
         # The report is bounded like the one for invalid sections.
-        many = [refresh.Tracker(refresh.Quire(f"b{number}", Path("/gone\udcff"), "always"))
-                for number in range(refresh.INVALID_SHOWN + 5)]
+        # So is each line: a label is cut at its end and a path at its start.
+        long = Path("/gone\udcff", "d" * 3000, "journal\u00e9")
+        many = [refresh.Tracker(refresh.Quire("b" * 3000, long, "always")),
+                *(refresh.Tracker(refresh.Quire(f"b{number}", Path("/gone\udcff"), "always"))
+                  for number in range(1, refresh.INVALID_SHOWN + 5))]
         errors = io.StringIO()
         with patch.object(sys, "argv", ["refresh.py", str(self.base)]), \
                 patch.object(refresh, "load_trackers", return_value=(many, [])), \
@@ -672,6 +675,11 @@ class PromptTests(unittest.TestCase):
         lines = errors.getvalue().splitlines()
         self.assertEqual(len(lines), refresh.INVALID_SHOWN + 1)
         self.assertTrue(lines[-1].endswith("and 5 more whose path cannot be encoded."), lines[-1])
+        self.assertTrue(lines[0].startswith("refresh.py: " + "b" * 40 + "...: no badge is written, "
+                                            "because the path '..." + "d" * 191 + r"/journal\xe9' cannot"),
+                        lines[0])
+        self.assertTrue(all(len(line) < 400 for line in lines), lines)
+        self.assertTrue(errors.getvalue().isascii())
         self.assertEqual(self.counts.read_text(), "")
         # A running worker notes the entry once and again when the set changes.
         self.config.write_text("")
@@ -762,6 +770,16 @@ class PromptTests(unittest.TestCase):
                 self.assertEqual(result.stdout, b"")
         rows = [line.split(b"\t") for line in (self.cache_of(root) / "counts").read_bytes().splitlines()]
         self.assertEqual([row[2:5] for row in rows], [[b"inf", b"1", b"0"]])
+        # An unusable cache is found after both reports, and exits with 2.
+        blocked = self.base / "not a directory"
+        blocked.write_text("")
+        for mode in ((), ("--diagnose",)):
+            result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
+                                    env=dict(env, XDG_CACHE_HOME=str(blocked)), capture_output=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(b"cannot use the cache", result.stderr)
+            self.assertIn(b"invalid sections of ", result.stderr)
+            self.assertIn(b"refresh.py: bad: no badge is written, because the path ", result.stderr)
         # A file that fails whole still exits with 2, before either report.
         (root / "quire.toml").write_text("[bad\n")
         for mode in ((), ("--diagnose",)):

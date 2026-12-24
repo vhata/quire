@@ -379,9 +379,10 @@ same way, and both are reported on standard error. The message tells
 them apart: `invalid sections of FILE show no badge:` heads the list of
 invalid sections, and each unencodable entry has a line of its own,
 `LABEL: no badge is written, because the path PATH cannot be encoded as
-ENCODING.` A file with both prints both. Status 2 comes first: a file
-that fails whole or an unusable cache ends the command before either
-report can set 3. Status 1 is left to failures nobody planned for:
+ENCODING.` A file with both prints both. Status 2 comes first. A file
+that fails whole ends the command before either report. An unusable
+cache is found after both reports are printed, so they still appear and
+only the status is 2. Status 1 is left to failures nobody planned for:
 Python exits with it after an uncaught exception, such as a `counts`
 path that cannot be replaced, so a status of their own keeps missing
 badges apart from those. Status 3 from a one-time refresh means the
@@ -403,8 +404,13 @@ every entry is left out, `counts` is written empty and no badge shows.
 A one-time refresh and `--diagnose` name each such entry on standard
 error, with its path in ASCII, whether or not a watcher is running, and
 exit with 3. They name the first 20 and count the rest, with a label cut
-to 40 characters, as for invalid sections. The watcher writes the labels
-to its log when the set changes, without the path, which is journal data.
+to 40 characters, as for invalid sections. A path longer than 200
+characters is shown by its last 200 after `...`: entries of one file
+share the registered directory at the start and differ at the end. The
+limit is wider than a label's so that a path of ordinary length is shown
+whole, including the directory with the unusable name. The watcher
+writes the labels to its log when the set changes, without the path,
+which is journal data.
 
 1. Logical absolute path used to match Bash's `$PWD`
 2. Visibility mode

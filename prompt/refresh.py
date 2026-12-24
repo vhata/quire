@@ -49,6 +49,9 @@ LABEL = "[a-z][a-z0-9]*"
 SETTINGS = ("path", "visibility", "asana", "todoist", "issues", "git")
 # A report of invalid sections names this many and counts the rest.
 INVALID_SHOWN = 20
+# A report of an entry whose path cannot be encoded shows this many
+# characters of the path, from its end.
+PATH_SHOWN = 200
 # A one-time refresh and --diagnose exit with this when a configured badge
 # is missing: a section is invalid, or the cache file cannot encode the path
 # of an entry. An uncaught error exits with 1 and argparse with 2.
@@ -1003,9 +1006,15 @@ def main():
         # On standard error like the invalid sections, and bounded like them.
         skipped = unwritable(trackers)
         for tracker in skipped[:INVALID_SHOWN]:
+            # A path in the file can be nearly 1 MiB. Keep its end: entries
+            # of one file share the registered directory at the start and
+            # differ in what follows, and a path this long is rare.
+            path = str(tracker.quire.root)
+            if len(path) > PATH_SHOWN:
+                path = "..." + path[-PATH_SHOWN:]
             # ASCII, because the terminal may not encode the name either.
             print(f"{parser.prog}: {cut(tracker.quire.label)}: no badge is written, because the path "
-                  f"{str(tracker.quire.root)!a} cannot be encoded as "
+                  f"{path!a} cannot be encoded as "
                   f"{locale.getpreferredencoding(False)}.", file=sys.stderr)
         if len(skipped) > INVALID_SHOWN:
             print(f"{parser.prog}: and {len(skipped) - INVALID_SHOWN} more whose path cannot be encoded.",
