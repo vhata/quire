@@ -110,7 +110,16 @@ superseded run. Local pushes never wait for these checks.
   and commit times outside the range the worker writes.
   The suite simulates idle expiry, configuration edits and recovery.
   A disposable worker replaces its own process to test source upgrades,
-  lock continuity and a stop request during startup.
+  lock continuity and a stop request during startup. Copies of `refresh.py`
+  cut at every line, and inside its last line, must not be run. A detached
+  worker given a copy that stops before the call of `main()` keeps
+  refreshing and later restarts into the complete file.
+  Stored tracker counts are checked across a restart, at both ends of the
+  age limit, after a changed filter, tracker type or Asana path, and against
+  malformed, oversized and non-regular state files. Asana times are read as
+  Unix seconds, with a UTC offset and in local time at both occurrences of
+  01:30 on 2026-11-01 in `America/New_York`. That test skips when the host
+  has no data for the zone.
   A watcher meets a failing row and a failed cache write, then recovers,
   and the log is checked for the exception type without its message.
   Removing the cache is tested in one process, where the watcher recreates

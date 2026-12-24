@@ -689,7 +689,9 @@ PY
         original = b"print('original')"
         digest = refresh.sha256(original).hexdigest()
         with (self.cache / "lock").open("a") as lock:
-            for source in (None, original, b"", b"def unfinished("):
+            end = b"\n" + refresh.END_MARKER + b"\n"
+            for source in (None, original, b"", b"def unfinished(", b"def unfinished(" + end,
+                           b"print('no marker')\n"):
                 if source is not None:
                     script.write_bytes(source)
                 refresh.upgrade(script, digest, self.base, lock, None)
@@ -701,10 +703,88 @@ PY
                 raise OSError("exec failed")
 
             self.execv.side_effect = failed_exec
-            script.write_text("print('updated')")
+            script.write_bytes(b"print('updated')" + end)
             refresh.upgrade(script, digest, self.base, lock, 123.5)
             self.execv.assert_called_once()
             self.assertFalse(os.get_inheritable(lock.fileno()))
+
+    def test_upgrade_refuses_a_truncated_copy(self):
+        script = self.base / "refresh.py"
+        source = (HERE / "refresh.py").read_bytes()
+        lines = source.splitlines(keepends=True)
+        self.assertEqual(lines[-1], refresh.END_MARKER + b"\n")
+        self.assertEqual(source.count(refresh.END_MARKER), 2)
+
+        def cut_before(text):
+            (index,) = [number for number, line in enumerate(lines) if line.startswith(text)]
+            return b"".join(lines[:index])
+
+        # These copies end at a statement boundary and compile, so only the
+        # missing last line tells them from a complete file.
+        boundaries = [cut_before(b"@dataclass"), cut_before(b"def main("),
+                      cut_before(b'if __name__ == "__main__":'), b"".join(lines[:-1]).rstrip() + b"\n"]
+        for copy in boundaries:
+            compile(copy, str(script), "exec")
+        self.assertTrue(boundaries[-1].endswith(b"\n    main()\n"))
+        cuts = boundaries + [b"".join(lines[:number]) for number in range(len(lines))]
+        # A cut inside the last line, and inside the line that defines the marker.
+        cuts += [source[:-2], source[:-40], source[:source.index(refresh.END_MARKER) + len(refresh.END_MARKER)]]
+        with (self.cache / "lock").open("a") as lock:
+            for copy in cuts:
+                script.write_bytes(copy)
+                refresh.upgrade(script, "other", self.base, lock, None)
+                self.assertFalse(self.execv.called, f"ran a copy cut at byte {len(copy)}")
+            self.execv.side_effect = OSError("exec failed")
+            for complete in (source, source.rstrip(b"\n"), source + b"\n"):
+                self.execv.reset_mock()
+                script.write_bytes(complete)
+                refresh.upgrade(script, "other", self.base, lock, None)
+                self.execv.assert_called_once()
+
+    def test_truncated_script_leaves_the_worker_running(self):
+        self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
+        script = self.base / "refresh.py"
+        source = (HERE / "refresh.py").read_text()
+        self.assertEqual(source.count("\nLOCAL_SECONDS = 30\n"), 1)
+        source = source.replace("\nLOCAL_SECONDS = 30\n", "\nLOCAL_SECONDS = 0.1\n")
+        script.write_text(source)
+
+        def install(text):
+            pending = self.base / "pending.py"
+            pending.write_text(text)
+            pending.replace(script)
+
+        def wait_for(condition, description):
+            deadline = time.monotonic() + 8
+            while not condition():
+                self.assertIsNone(worker.poll(), f"The worker exited while waiting for {description}")
+                if time.monotonic() >= deadline:
+                    self.fail(f"Timed out waiting for {description}")
+                time.sleep(0.03)
+
+        def inbox_count(expected):
+            return self.counts.exists() and f"\tinf\t1\t{expected}\t" in self.counts.read_text()
+
+        with subprocess.Popen([sys.executable, "-B", script, self.base, "--watch"], cwd=self.base,
+                              stdin=subprocess.DEVNULL) as worker:
+            try:
+                wait_for(lambda: inbox_count(0), "the first refresh")
+                # An interrupted write left everything up to the call of main().
+                install(source[:source.index('if __name__ == "__main__":')])
+                (self.base / "infra/inbox.md").write_text("- new\n")
+                wait_for(lambda: inbox_count(1), "a refresh after the truncated copy")
+                # The complete file arrives later and is picked up.
+                install("""
+import os
+from pathlib import Path
+Path('upgraded').write_text(str(os.getpid()))
+Path('.cache/quire/stop').touch()
+""" + source)
+                self.assertEqual(worker.wait(timeout=8), 0)
+                self.assertEqual((self.base / "upgraded").read_text(), str(worker.pid))
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
 
     def test_worker_upgrade_keeps_lock_and_honors_pending_stop(self):
         self.config.write_text('[inf]\nvisibility="always"')
@@ -770,6 +850,161 @@ Path('.cache/quire/stop').touch()
         for data in ({"sections": {}}, {"sections": ""}, {"results": [], "next_cursor": "more"}):
             with self.assertRaises(ValueError):
                 refresh.todoist_count(data)
+
+    def restart(self, expected, **clock):
+        """Poll once with fresh trackers, as a new worker would."""
+        with worker_clock(**clock):
+            trackers = refresh.load_trackers(self.config)
+            refresh.refresh(trackers, self.cache)
+        rows = [line.split("\t") for line in self.counts.read_text().splitlines()]
+        self.assertEqual([row[5] for row in rows], expected)
+        return trackers
+
+    def test_tracker_counts_survive_a_restart(self):
+        todoist = '[inf]\npath="infra"\nvisibility="always"\ntodoist="home"\n'
+        self.config.write_text(todoist)
+        down = FileNotFoundError()
+        # Nothing is stored before the first successful poll.
+        self.query.side_effect = [down]
+        self.restart(["t?"])
+        self.assertFalse(list(self.cache.glob("tracker-*")))
+        self.query.side_effect = [[{"id": "1"}, {"id": "2"}]]
+        self.restart(["t2"])
+        state = self.cache / "tracker-inf"
+        stored = state.read_text()
+        self.assertRegex(stored, r"\A1\t[0-9a-f]{64}\t2\t[0-9]+\n\Z")
+        self.assertNotIn("home", stored)
+        self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+
+        # A new worker that cannot reach the tracker shows the stored count
+        # as stale, then the fresh count once a poll succeeds.
+        self.query.side_effect = [down, [{"id": "1"}, {"id": "2"}, {"id": "3"}]]
+        trackers = self.restart(["t2~"])
+        self.assertEqual(state.read_text(), stored)
+        for tracker in trackers:
+            tracker.next_check = 0
+        refresh.refresh(trackers, self.cache)
+        self.assertIn("\tt3\t", self.counts.read_text())
+        self.assertRegex(state.read_text(), r"\A1\t[0-9a-f]{64}\t3\t")
+
+        # The limit is a day, with a minute of clock skew allowed.
+        now = time.time()
+        for offset, expected in [(refresh.STATE_SECONDS - 60, "t3~"), (refresh.STATE_SECONDS + 60, "t?"),
+                                 (-30, "t3~"), (-120, "t?")]:
+            with self.subTest(offset=offset):
+                self.query.side_effect = [down]
+                self.restart([expected], time=lambda: now + offset)
+
+        # A setting that does not change what is counted keeps the count.
+        self.query.side_effect = [down]
+        self.config.write_text(todoist.replace("always", "attention") + "git=false\n")
+        self.restart(["t3~"])
+        # A zero is kept too. Fresh zeros are hidden and a stale one is shown.
+        self.query.side_effect = [[], down]
+        self.restart(["-"])
+        self.restart(["t0~"])
+
+    def test_changed_tracker_settings_discard_the_stored_count(self):
+        todoist = '[inf]\npath="infra"\nvisibility="always"\ntodoist="home"\n'
+        (self.base / "infra/.cache").mkdir()
+        (self.base / "garden/.cache").mkdir()
+        asana = f"overdue=4\nchecked={int(time.time())}\n"
+        (self.base / "infra/.cache/asana").write_text(asana)
+        down = FileNotFoundError()
+        for first, changed, unknown in [
+            (todoist, todoist.replace("home", "work"), "t?"),
+            (todoist, todoist.replace('todoist="home"', 'issues="owner/home"'), "i?"),
+            (todoist.replace('todoist="home"', "asana=true"), todoist.replace("infra", "garden")
+             .replace('todoist="home"', "asana=true"), "a?"),
+        ]:
+            with self.subTest(changed=changed):
+                self.config.write_text(first)
+                self.query.side_effect = [[{"id": "1"}], down, down, down]
+                badge = self.restart(["a4" if "asana" in first else "t1"])[0].badge
+                self.config.write_text(changed)
+                self.restart([unknown])
+                # The stored count still belongs to the first setting.
+                self.config.write_text(first)
+                (self.base / "infra/.cache/asana").unlink()
+                self.restart([badge + "~"])
+                (self.base / "infra/.cache/asana").write_text(asana)
+                (self.cache / "tracker-inf").unlink()
+
+        # A running worker drops the count as well when the setting changes.
+        self.config.write_text(todoist)
+        self.query.side_effect = [[{"id": "1"}], down]
+        trackers = self.restart(["t1"])
+        self.config.write_text(todoist.replace("home", "work"))
+        refresh.refresh(refresh.load_trackers(self.config, trackers), self.cache)
+        self.assertIn("\tt?\t", self.counts.read_text())
+
+    def test_malformed_tracker_state_is_ignored(self):
+        self.config.write_text('[inf]\npath="infra"\nvisibility="always"\ntodoist="home"\n')
+        self.query.side_effect = [[{"id": "1"}, {"id": "2"}]]
+        self.restart(["t2"])
+        state = self.cache / "tracker-inf"
+        good = state.read_bytes()
+        version, key, count, read = good.rstrip(b"\n").split(b"\t")
+        down = FileNotFoundError()
+        self.query.side_effect = [down]
+        self.restart(["t2~"])
+
+        def line(*fields):
+            return b"\t".join(fields) + b"\n"
+
+        big = self.base / "big"
+        with big.open("wb") as file:
+            file.write(good)
+            file.truncate(refresh.MAX_FILE_BYTES + 1)
+        contents = [
+            b"", b"\0" * 4096, good.rstrip(b"\n"), good + good, good + b"\n", b" " + good, good.replace(b"\t", b" "),
+            line(b"2", key, count, read), line(version, key.upper(), count, read),
+            line(version, key[:-1], count, read), line(version, b"0" * 64, count, read),
+            line(version, key, b"-2", read), line(version, key, b"2~", read),
+            line(version, key, b"1" * 10, read), line(version, key, "\u0662".encode(), read),
+            line(version, key, b"2\t$(touch injected)", read), line(version, key, b"$(touch injected)", read),
+            line(version, key, count, b"1" * 13), line(version, key, count, read + b".5"),
+            line(version, key, count, b"0"), line(version, key, count, read, b"extra"),
+            line(version, key, count), b"\xff\xfe" + good, b'{"count": 2}\n',
+        ]
+
+        def fifo():
+            os.mkfifo(state)
+
+        def oversized_link():
+            state.symlink_to(big)
+
+        def device_link():
+            state.symlink_to("/dev/zero")
+
+        def dangling_link():
+            state.symlink_to(self.base / "absent")
+
+        for arrange in [*contents, fifo, oversized_link, device_link, dangling_link, state.mkdir]:
+            with self.subTest(arrange=arrange):
+                if isinstance(arrange, bytes):
+                    state.write_bytes(arrange)
+                else:
+                    arrange()
+                try:
+                    self.query.side_effect = [down]
+                    self.restart(["t?"])
+                    self.assertFalse(list(self.base.rglob("injected")))
+                    # A poll that succeeds still gives a badge, and replaces
+                    # anything but a directory with a valid file.
+                    self.query.side_effect = [[{"id": "1"}], down]
+                    self.restart(["t1"])
+                    if not state.is_dir() or state.is_symlink():
+                        self.assertFalse(state.is_symlink())
+                        self.restart(["t1~"])
+                    self.assertFalse(list(self.cache.glob("tmp*")))
+                finally:
+                    if state.is_dir() and not state.is_symlink():
+                        state.rmdir()
+                    else:
+                        state.unlink(missing_ok=True)
+        self.assertFalse((self.base / "absent").exists())
+        self.assertEqual(big.stat().st_size, refresh.MAX_FILE_BYTES + 1)
 
     def test_visibility_and_cache_only_rendering(self):
         trackers = self.configure("""
@@ -887,6 +1122,43 @@ Path('.cache/quire/stop').touch()
         os.mkfifo(self.base / "context/.cache/asana")
         refresh.refresh(trackers, self.cache)
         self.assertIn("\ta?\t", self.counts.read_text())
+
+    def test_asana_freshness_when_clocks_go_back(self):
+        self.addCleanup(time.tzset)
+        self.enterContext(patch.dict(os.environ, TZ="America/New_York"))
+        time.tzset()
+        # 01:30 happens twice on 2026-11-01, an hour apart.
+        first, second = 1793511000, 1793514600
+        for moment in first, second:
+            if time.localtime(moment)[:5] != (2026, 11, 1, 1, 30):
+                self.skipTest("no zone data for America/New_York")
+        self.config.write_text('[ctx]\npath="context"\nvisibility="always"\nasana=true')
+        (quire,) = refresh.load(self.config)
+        (self.base / "context/.cache").mkdir()
+
+        def badge(checked, now):
+            (self.base / "context/.cache/asana").write_text(f"overdue=4\nchecked={checked}\n")
+            with worker_clock(time=lambda: now):
+                return refresh.Tracker(quire).read()
+
+        for now, offset, other in [(first, "-04:00", "-05:00"), (second, "-05:00", "-04:00")]:
+            utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+            for checked in (now, f"2026-11-01 01:30{offset}", f"2026-11-01T01:30:00{offset}",
+                            f"2026-11-01T01:30:00{offset.replace(':', '')}", utc,
+                            time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(now - 1200))):
+                with self.subTest(now=now, checked=checked):
+                    self.assertEqual(badge(checked, now), "a4")
+            # The same wall time in the other occurrence is an hour away.
+            for checked in (now - 1260, now + 120, f"2026-11-01 01:30{other}", f"2026-11-01 01:09{offset}"):
+                with self.subTest(now=now, checked=checked):
+                    self.assertEqual(badge(checked, now), "a4~")
+        # Without an offset the time is read as the first occurrence.
+        self.assertEqual(badge("2026-11-01 01:30", first), "a4")
+        self.assertEqual(badge("2026-11-01 01:30", second), "a4~")
+        for checked in ("2026-11-01T01:30:00", "2026-11-01", "soon", "", "-5", "1e9", "1" * 13,
+                        "\u0661\u0667\u0669\u0663\u0665\u0661\u0661\u0660\u0660\u0660"):
+            with self.subTest(checked=checked):
+                self.assertEqual(badge(checked, first), "a?")
 
     def test_attention_and_stale_cache(self):
         trackers = self.configure('[inf]\npath="infra"\nvisibility="attention"')
