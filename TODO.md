@@ -32,15 +32,6 @@ installed agent to run it and confirm the results.
 
 ## Ready
 
-### Q9 — Match `local` visibility through symlinks
-
-`local` badges compare the logical `$PWD` with the configured path as text in
-[prompt.sh](prompt/prompt.sh), so a journal reached through a symlink and
-through its target can match differently. Have the worker write the physical
-path as well, or compare both forms, without adding external commands to the
-renderer. Test registration, refresh and navigation through a symlink and
-through its target.
-
 ### Q10 — Run the watcher on macOS
 
 `--watch` needs the `setsid` command and Linux `/proc`. On macOS it refuses to
@@ -128,3 +119,17 @@ Keep the cache outside the journal, keyed by the journal path, for example
 under `${XDG_CACHE_HOME:-~/.cache}/quire/`. Change the writer, the reader,
 the stop file path in the guides and the Asana file location together. Test
 that a committed `counts` file is ignored.
+
+### Q38 — A configured path with a NUL is written to the cache
+
+Low. `Quire.__post_init__` in [refresh.py](prompt/refresh.py) rejects a tab,
+newline or carriage return in `path` and accepts a NUL. The worker writes
+the NUL into `counts` with `?` for both counts, and `--diagnose` reports
+the configuration valid. Bash's `read` drops the byte, so
+`path = "a\u0000b"` with `visibility = "local"` shows its badge inside the
+journal's `ab` directory.
+
+Reject NUL with the other characters so that `--diagnose` names the entry.
+That makes the whole file fail to load, as any other invalid entry does, so
+decide whether one bad section should stop the other badges refreshing.
+Test the diagnostic message and that no NUL reaches the cache.

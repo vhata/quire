@@ -124,6 +124,7 @@ tab-separated row with these fields in order.
 7. Expiry in Unix seconds
 8. HEAD committer timestamp in Unix seconds, or `-` when unavailable or disabled
 9. Dirty flag (`1` for staged, unstaged or untracked changes, otherwise `0`)
+10. Resolved physical path of the first field, written only when it differs
 
 The worker reads Git only for configured worktree roots with `git` enabled.
 It writes `-` and `0` when it cannot read both the latest commit and status,
@@ -133,11 +134,56 @@ clock or longer than 12 digits. Bash validates the pair and uses
 fields are absent, as in seven-field caches, or fail validation renders
 without Git marks. Any other invalid field skips the row.
 
+The worker resolves the tenth field on every refresh. It leaves the field
+out when the path holds a tab, newline or carriage return, cannot be
+resolved or encoded for the cache file, or when the line would reach the
+reader's length limit, and the row then matches by its
+first field alone. The reader accepts a row with no tenth field and skips a
+row whose tenth field is not an absolute path. It ignores any fields after
+the tenth. Tab is whitespace to Bash's `read`, so neighbouring tabs count as
+one separator and a field cannot be empty. A value written after an omitted
+tenth field would be read as the tenth field, and the row would be skipped
+unless that value were an absolute path. A change that adds an eleventh
+field must therefore write the tenth in every row, with a placeholder such
+as the first field's own path when the two are equal. A reader from before
+the tenth field takes it as part of the dirty flag, so it shows the badge
+without Git marks.
+
+Bash has no builtin that resolves `$PWD` without a subshell or a change of
+directory, so the reader compares `$PWD` as text. A `local` row matches when
+`$PWD` is at or under the first field, the tenth field, or the same
+directory spelled under the name this shell registered.
+`quire_prompt_enable` resolves the registered directory once and keeps the
+result in `_QUIRE_PROMPT_REAL`, at the same index as the name in
+`_QUIRE_PROMPT_DIRS`. When the row's resolved path is at or under that
+directory, the reader swaps the resolved prefix for the registered name.
+Paths are compared as quoted strings and only their lengths enter
+arithmetic.
+
 The reader takes at most 64 lines from each cache file. It reads up to 8192
-characters at a time and stops at the first line whose fields hold 8184
-characters or more, because the rest of that line would otherwise be parsed
-as a row. It ignores a final line with no newline. The worker does not
-enforce these limits when writing, so rows past them show no badge.
+characters at a time. A read that fills up has stopped inside a line, and
+the rest of that line would otherwise be parsed as a row, so the reader
+stops at the first line that could have filled a read. It cannot see how
+many characters a read took, so it adds up the lengths of the fields and
+allows for the separators between them. For a line of nine fields or more
+with single tabs, which is what the worker writes, the sum is exact and the
+reader stops at a line of 8192 characters or more, not counting the
+newline. The nine fields of such a line then hold at most 8183 characters
+and the ten fields of a line with a resolved path at most 8182. A line of
+fewer fields is charged for eight separators it does not have and stops up
+to eight characters sooner. A seven-field line stops at 8190.
+
+The sum falls short when `read` discards tabs the reader did not allow for.
+That happens with a leading or doubled tab, and when a read ends on a tab
+that follows the ninth field or a later one. Such a line can fill a read
+without being noticed, and its remainder is then parsed as a row and shown
+if it is valid. The worker never writes a line like that. A cache from
+another source can, and the reader already renders any valid cache it
+finds.
+
+The reader ignores a final line with no newline. Apart from dropping a
+tenth field that would not fit, the worker does not enforce these limits
+when writing, so rows past them show no badge.
 
 After each successful tracker read the worker stores the count in
 `.cache/quire/tracker-LABEL`, replaced atomically like `counts`. The file is
@@ -286,5 +332,9 @@ tracker request is waiting on the network.
   only the shells that register with it.
 - The prompt renders any valid `.cache/quire/counts`, including one
   committed to a cloned journal, until a refresh replaces it.
-- For `local` visibility, use the same logical path for registration,
-  refresh and navigation. A symlink and its target can match differently.
+- A `local` badge matches three spellings of its directory: the path the
+  refresh was given, that path with every symlink resolved, and the name
+  the shell registered. A shell that arrives through any other symlink, or
+  through a path with only some of its symlinks resolved, shows no badge.
+  The registered name is resolved once, so register again after pointing
+  a symlink somewhere else.

@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 import fcntl
+import itertools
 import os
 import shutil
 import subprocess
@@ -198,7 +199,192 @@ class PromptTests(unittest.TestCase):
         trackers = self.configure('[inf]\npath="shortcut"\nvisibility="local"')
         refresh.refresh(trackers, self.cache)
         self.assertEqual(self.render("shortcut/projects"), "[inf 1] > ")
-        self.assertEqual(self.render("infra"), "> ")
+        # The row also carries the resolved path, so the target matches too.
+        self.assertEqual(self.render("infra"), "[inf 1] > ")
+        self.assertEqual(self.render("infra/projects/test"), "[inf 1] > ")
+        (self.base / "infra-other").mkdir()
+        self.assertEqual(self.render("infra-other"), "> ")
+        self.assertEqual(self.render(), "> ")
+
+    def local_badge(self, register, navigate):
+        script = r"""
+            set -eu
+            source "$1/prompt.sh"
+            PATH=/nonexistent
+            quire_prompt_enable "$2"
+            cd -- "$3"
+            quire_prompt_update
+            printf '%s' "$QUIRE_PROMPT"
+        """
+        return subprocess.check_output(["bash", "--norc", "-c", script, "test", HERE, register, navigate],
+                                       cwd=self.base, text=True)
+
+    def test_local_matches_a_symlink_and_its_target(self):
+        # The temporary directory may itself sit behind a symlink, as /tmp
+        # and /var do on macOS. Start from the physical path so that `real`
+        # has no symlink in it and `link` has exactly one.
+        base = Path(os.path.realpath(self.base))
+        real, link, other = base / "infra", base / "shortcut", base / "second"
+        link.symlink_to(real)
+        other.symlink_to(real)
+        (real / "quire.toml").write_text('[inf]\nvisibility="local"\n')
+        counts = real / ".cache/quire/counts"
+        forms = {"link": link, "real": real}
+        for refreshed, registered, entered in itertools.product(forms, repeat=3):
+            with self.subTest(refresh=refreshed, register=registered, enter=entered):
+                counts.unlink(missing_ok=True)
+                subprocess.run([sys.executable, "-B", HERE / "refresh.py", forms[refreshed]], check=True)
+                fields = counts.read_text().rstrip("\n").split("\t")
+                # The resolved path is written only where it adds a name.
+                expected = [str(link), "local", "inf", "1", "0", "-", fields[6], "-", "0", str(real)]
+                self.assertEqual(fields, expected if refreshed == "link" else [str(real), *expected[1:9]])
+                # Only a shell that enters through a symlink which neither the
+                # refresh nor its own registration named has nothing to match.
+                unknown = (refreshed, registered, entered) == ("real", "real", "link")
+                shown = "" if unknown else "[inf 1] "
+                for inside in ("", "projects", "projects/test"):
+                    self.assertEqual(self.local_badge(forms[registered], forms[entered] / inside), shown)
+                # A symlink that nothing was told about never matches.
+                self.assertEqual(self.local_badge(forms[registered], other / "projects"), "")
+                self.assertEqual(self.local_badge(forms[registered], base), "")
+
+    def test_local_matches_a_configured_subdirectory_under_the_registered_name(self):
+        base = Path(os.path.realpath(self.base))
+        real, link = base / "infra", base / "shortcut"
+        link.symlink_to(real)
+        (real / "quire.toml").write_text('[inf]\npath="projects"\nvisibility="local"\n')
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", real], check=True)
+        # The configured directory holds no journal files, so the counts are unknown.
+        shown = "[inf ? inbox:?] "
+        self.assertEqual(self.local_badge(link, link / "projects/test"), shown)
+        self.assertEqual(self.local_badge(link, real / "projects"), shown)
+        self.assertEqual(self.local_badge(real, link / "projects"), "")
+        self.assertEqual(self.local_badge(link, link), "")
+        (real / "projects-other").mkdir()
+        self.assertEqual(self.local_badge(link, link / "projects-other"), "")
+
+    def test_registered_name_needs_a_whole_directory_prefix(self):
+        # The row's directory is beside the registered one and shares the
+        # start of its name. Swapping the prefix must not give "shortcut-other".
+        base = Path(os.path.realpath(self.base))
+        real, link, beside = base / "infra", base / "shortcut", base / "infra-other"
+        link.symlink_to(real)
+        beside.mkdir()
+        (base / "shortcut-other").mkdir()
+        (real / "quire.toml").write_text('[inf]\npath="../infra-other"\nvisibility="local"\n')
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", real], check=True)
+        self.assertEqual(self.local_badge(link, beside), "[inf ? inbox:?] ")
+        self.assertEqual(self.local_badge(link, base / "shortcut-other"), "")
+        self.assertEqual(self.local_badge(link, link), "")
+
+    def test_registered_directory_with_pattern_characters_is_plain_text(self):
+        base = Path(os.path.realpath(self.base))
+        for name in ("jour[n]al", "jour*", "jour?al"):
+            real, link = base / name, base / f"link to {name}"
+            shutil.copytree(base / "infra", real)
+            link.symlink_to(real)
+            # A directory the name would match if it were read as a pattern.
+            (base / "journal").mkdir(exist_ok=True)
+            with self.subTest(name=name):
+                for path, shown in ((".", "[inf 1] "), ("projects", "[inf ? inbox:?] ")):
+                    (real / "quire.toml").write_text(f'[inf]\npath="{path}"\nvisibility="local"\n')
+                    subprocess.run([sys.executable, "-B", HERE / "refresh.py", real], check=True)
+                    self.assertEqual(self.local_badge(link, link / "projects/test"), shown)
+                    self.assertEqual(self.local_badge(link, real / "projects"), shown)
+                    self.assertEqual(self.local_badge(link, base / "journal"), "")
+
+    def test_each_registered_journal_keeps_its_own_resolved_path(self):
+        base = Path(os.path.realpath(self.base))
+        for name in ("infra", "garden", "context"):
+            (base / f"to {name}").symlink_to(base / name)
+            (base / name / "quire.toml").write_text(f'[{name[:3]}]\nvisibility="local"\n')
+            subprocess.run([sys.executable, "-B", HERE / "refresh.py", base / name], check=True)
+        # The first and last are registered through symlinks, the middle one
+        # by its own path. Each refresh used the target.
+        script = r"""
+            set -eu
+            source "$1/prompt.sh"
+            PATH=/nonexistent
+            quire_prompt_enable "to infra"
+            quire_prompt_enable garden
+            quire_prompt_enable "to context"
+            for directory in "to infra" "to garden" "to context" infra garden context .; do
+                builtin cd -- "$2/$directory/projects" 2>/dev/null || builtin cd -- "$2"
+                quire_prompt_update
+                printf '%s=%s\n' "$directory" "$QUIRE_PROMPT"
+            done
+        """
+        output = subprocess.check_output(["bash", "--norc", "-c", script, "test", HERE, base],
+                                         cwd=base, text=True)
+        self.assertEqual(output.splitlines(), [
+            "to infra=[inf 1] ", "to garden=", "to context=[con 1] ",
+            "infra=[inf 1] ", "garden=[gar 1] ", "context=[con 1] ", ".=",
+        ])
+
+    def test_resolved_path_is_left_out_when_the_reader_could_not_use_it(self):
+        target = self.base / "tab\there"
+        target.mkdir()
+        (self.base / "shortcut").symlink_to(target)
+        (self.base / "plain").symlink_to(self.base / "infra")
+        trackers = self.configure('''
+            [tab]
+            path = "shortcut"
+            visibility = "local"
+            [inf]
+            path = "plain"
+            visibility = "local"
+        ''')
+        refresh.refresh(trackers, self.cache)
+        rows = [line.split("\t") for line in self.counts.read_text().splitlines()]
+        self.assertEqual([len(row) for row in rows], [9, 10])
+        self.assertEqual(rows[1][9], os.path.realpath(self.base / "infra"))
+        # A row the reader would refuse for its length keeps the nine fields.
+        nine = len("\t".join(rows[1][:9]).encode())
+        for length, count in ((8190 - nine, 10), (8191 - nine, 9)):
+            with patch.object(refresh.os.path, "realpath", return_value="/" * length):
+                line = refresh.row(trackers[1])
+            self.assertEqual(len(line.rstrip("\n").split("\t")), count)
+            self.assertEqual(len(line), 8192 if count == 10 else nine + 1)
+            self.counts.write_text(line + line)
+            self.assertEqual(self.render("plain"), "[inf 1] [inf 1] > ")
+        # The limit is counted in bytes, which Bash may also be counting.
+        # This path has fewer characters than the limit and more bytes.
+        wide = "/" + "\u00e9" * ((8190 - nine) // 2)
+        self.assertLess(nine + 1 + len(wide), 8192)
+        self.assertGreaterEqual(nine + 1 + len(wide.encode()), 8192)
+        with patch.object(refresh.os.path, "realpath", return_value=wide):
+            line = refresh.row(trackers[1])
+        self.assertEqual(len(line.rstrip("\n").split("\t")), 9)
+        with patch.object(refresh.os.path, "realpath", return_value=wide[:-1]):
+            line = refresh.row(trackers[1])
+        self.assertEqual(line.rstrip("\n").split("\t")[9], wide[:-1])
+
+    def test_resolved_path_that_cannot_be_encoded_is_left_out(self):
+        # A symlink target whose name is not valid UTF-8 resolves to a string
+        # the cache file cannot hold. macOS refuses to create such a name, so
+        # stand in for the resolved path.
+        (self.base / "plain").symlink_to(self.base / "infra")
+        trackers = self.configure('[inf]\npath="plain"\nvisibility="local"')
+        with patch.object(refresh.os.path, "realpath", return_value="/real\udcff"):
+            refresh.refresh(trackers, self.cache)
+        fields = self.counts.read_text().rstrip("\n").split("\t")
+        self.assertEqual(fields[:6], [str(self.base / "plain"), "local", "inf", "1", "0", "-"])
+        self.assertEqual(len(fields), 9)
+        self.assertEqual(self.render("plain"), "[inf 1] > ")
+        # A name outside ASCII that can be encoded is still written.
+        with patch.object(refresh.os.path, "realpath", return_value="/r\u00e9al"):
+            refresh.refresh(trackers, self.cache)
+        self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[9], "/r\u00e9al")
+
+    def test_path_that_cannot_be_resolved_keeps_the_other_badges(self):
+        # The operating system refuses a path with a NUL before looking at it.
+        (self.base / "infra/quire.toml").write_text(
+            '[good]\nvisibility="always"\n[bad]\npath="a\\u0000b"\nvisibility="always"\n')
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", self.base / "infra"], check=True)
+        rows = [line.split("\t") for line in (self.base / "infra/.cache/quire/counts").read_text().splitlines()]
+        self.assertEqual([row[2:5] for row in rows], [["good", "1", "0"], ["bad", "?", "?"]])
+        self.assertEqual(len(rows[1]), 9)
+        self.assertEqual(self.local_badge(self.base / "infra", self.base), "[good 1] [bad ? inbox:?] ")
 
     def test_symlinked_journal_keeps_its_logical_path(self):
         shortcut = self.base / "my journal"
@@ -1288,7 +1474,7 @@ Path('.cache/quire/stop').touch()
             self.journal_command(root, "git", "commit", "-qm", "Journal update", "--allow-empty",
                                  GIT_COMMITTER_DATE=f"@{timestamp} +0000")
             refresh.refresh(trackers, self.cache)
-            self.assertEqual(self.counts.read_text().split()[-2:], [str(timestamp), "0"])
+            self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[7:9], [str(timestamp), "0"])
             self.assertEqual(self.render(), f"[inf 1 {days}d] > " if days else "> ")
 
         (root / "notes.md").write_text("Untracked\n")
@@ -1322,7 +1508,7 @@ Path('.cache/quire/stop').touch()
         self.assertFalse((root / ".gitignore").exists())
         for _ in range(2):
             subprocess.run([sys.executable, "-B", HERE / "refresh.py", root], check=True, timeout=5)
-            self.assertEqual((root / ".cache/quire/counts").read_text().split()[-1], "0")
+            self.assertEqual((root / ".cache/quire/counts").read_text().rstrip("\n").split("\t")[8], "0")
         self.assertEqual((root / ".cache/quire/.gitignore").read_text(), "*\n")
         self.assertFalse((root / ".gitignore").exists())
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -1348,7 +1534,7 @@ Path('.cache/quire/stop').touch()
             with patch.dict(os.environ, GIT_DIR=str(self.base / ".git"), GIT_WORK_TREE=str(self.base)):
                 refresh.refresh(trackers, self.cache)
             self.assertEqual(self.render(), "[inf 1] > ")
-            self.assertEqual(self.counts.read_text().split()[-2] == "-", state != "committed")
+            self.assertEqual(self.counts.read_text().split("\t")[7] == "-", state != "committed")
 
     def test_commit_time_outside_reader_range_keeps_the_badge(self):
         root = self.base / "infra"
@@ -1363,7 +1549,7 @@ Path('.cache/quire/stop').touch()
                                      GIT_COMMITTER_DATE=f"@{timestamp} +0000")
                 refresh.refresh(trackers, self.cache)
                 dirty = "0" if written == "-" else "1"
-                self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[-2:], [written, dirty])
+                self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[7:9], [written, dirty])
                 marks = "" if written == "-" else f" {now // 86400}d!" if timestamp == 0 else " !"
                 self.assertEqual(self.render(), f"[inf 1{marks}] > ")
 
@@ -1376,7 +1562,7 @@ Path('.cache/quire/stop').touch()
         self.counts.write_text(f"{row}\t{now - 2 * 86400}\t1\n")
         self.assertEqual(self.render(), "[inf 1 a1 2d! inbox:1] > ")
         # A bad Git field drops the marks and keeps the rest of the badge.
-        for fields in ("bad\t1", "1\t2", "1", "1234567890123\t1", "-\t1", "1\t1\t1",
+        for fields in ("bad\t1", "1\t2", "1", "1234567890123\t1", "-\t1",
                        "a[$(touch injected)]\t1", "1\t$(touch injected)"):
             with self.subTest(fields=fields):
                 self.counts.write_text(f"{row}\t{fields}\n")
@@ -1387,6 +1573,41 @@ Path('.cache/quire/stop').touch()
         self.config.write_text('[inf]\nvisibility="always"\n')
         self.counts.write_text("/\talways\t$(false)\t1\t0\t-\t9999999999\n")
         self.assertEqual(self.render(), "> ")
+
+    def test_resolved_path_field(self):
+        self.configure('[inf]\nvisibility="always"')
+        now = int(time.time())
+        nine = f"/absent\tlocal\tinf\t1\t0\t-\t9999999999\t{now - 86400}\t1"
+        home = f"{self.base}/infra"
+        for fields, shown in (
+            (f"\t{home}", "[inf 1 1d!] > "),
+            # Fields after the tenth are ignored, so a later one costs nothing.
+            (f"\t{home}\tlater\t$(touch injected)", "[inf 1 1d!] > "),
+            # Without the field only the first path can match.
+            ("", "> "),
+            (f"\t{home}-other", "> "),
+            (f"\t{self.base}/inf", "> "),
+            # Patterns in a path are compared as text.
+            ("\t/*", "> "),
+            (f"\t{self.base}/[a-z]*", "> "),
+            # A tenth field that is not an absolute path skips the row.
+            ("\t1", "> "),
+            ("\tinfra", "> "),
+            ("\t$(touch injected)", "> "),
+            ("\ta[$(touch injected)]", "> "),
+        ):
+            with self.subTest(fields=fields):
+                self.counts.write_text(nine + fields + "\n")
+                self.assertEqual(self.render("infra"), shown)
+        for path in ("/$(touch injected)", "/a[$(touch injected)]", "/`touch injected`", "/-n", "/ -ef /"):
+            with self.subTest(path=path):
+                self.counts.write_text(f"{nine}\t{path}\n" + nine.replace("/absent", path) + "\n")
+                self.assertEqual(self.render("infra"), "> ")
+        self.assertFalse(list(self.base.rglob("injected")))
+        # In another mode the field is checked and otherwise unused.
+        always = nine.replace("local", "always")
+        self.counts.write_text(f"{always}\t{home}\n{always}\tinfra\n")
+        self.assertEqual(self.render(), "[inf 1 1d!] > ")
 
     def test_reader_bounds_rows_and_line_length(self):
         self.config.write_text('[inf]\nvisibility="always"\n')
@@ -1411,6 +1632,17 @@ Path('.cache/quire/stop').touch()
         for long in (row("b", "/" * (8184 - fixed)), row("b", "/" * 100_000), tail + "\n"):
             self.counts.write_text(row("a") + long + row("c"))
             self.assertEqual(labels(), ["a"])
+        # From nine fields up the limit is the same line length. The rows
+        # above have seven, and stop two characters sooner.
+        for extra in ("\t-\t0", "\t-\t0\t/x", "\t-\t0\t/x\ty", "\t-\t0\t/x\ty\tz\tz"):
+            def wide(length):
+                return row("b", "/" * (length - len(row("b", "")) - len(extra) + 1)).rstrip("\n") + extra + "\n"
+            with self.subTest(extra=extra):
+                self.assertEqual(len(wide(8191)), 8192)
+                self.counts.write_text(row("a") + wide(8191) + row("c"))
+                self.assertEqual(labels(), ["a", "b", "c"])
+                self.counts.write_text(row("a") + wide(8192) + row("c"))
+                self.assertEqual(labels(), ["a"])
         self.counts.write_text("x" * 5_000_000)
         self.assertEqual(labels(), [])
         # A final line without a newline may be cut short, so it is not shown.

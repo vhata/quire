@@ -8,6 +8,7 @@ import errno
 import fcntl
 from hashlib import sha256
 import json
+import locale
 import os
 from pathlib import Path
 import re
@@ -30,6 +31,8 @@ END_MARKER = b"# End of refresh.py. The worker restarts only into a copy that en
 # A journal file larger than this shows "?" instead of a count.
 MAX_FILE_BYTES = 1 << 20
 LOG_BYTES = 1 << 16
+# The prompt reader stops at a line of this many characters or more.
+READER_LINE = 8192
 CONFIG_ERRORS = (OSError, ValueError, TypeError, AttributeError, RuntimeError)
 SCRIPT = Path(__file__).absolute()
 
@@ -319,7 +322,25 @@ def row(tracker):
     badge = tracker.read()
     committed, dirty = git_state(w.root) if w.git else ("-", 0)
     expires = int(time.time()) + 3 * LOCAL_SECONDS
-    return f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\t{committed}\t{dirty}\n"
+    line = f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\t{committed}\t{dirty}"
+    # Bash cannot resolve its working directory while drawing a prompt, so
+    # give it the resolved path to compare as well. Leave the field out when
+    # it names nothing new, holds a character the row format cannot carry,
+    # or would make the line too long to read. Bytes are never fewer than
+    # the characters Bash counts.
+    # A path the system refuses outright, such as one holding a NUL, has no
+    # resolved form. A target whose name is not valid text resolves to a
+    # string the cache file cannot encode, which is also a ValueError.
+    # Neither row may cost the other badges their refresh.
+    try:
+        physical = os.path.realpath(w.root)
+        physical.encode(locale.getpreferredencoding(False))
+    except (OSError, ValueError):
+        physical = str(w.root)
+    if (physical != str(w.root) and not any(c in physical for c in "\t\n\r")
+            and len(os.fsencode(f"{line}\t{physical}")) < READER_LINE):
+        line += f"\t{physical}"
+    return line + "\n"
 
 
 def replace_file(path, text):
