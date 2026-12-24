@@ -70,12 +70,7 @@ substitution drops every newline at the end of the answer. In a journal at
 the journal root first.` The worker's `git_state` in
 [prompt/refresh.py](prompt/refresh.py) strips the answer the same way, so
 a badge that reaches the journal through a symlink shows no Git marks.
-[protect](bin/protect) reads the common directory, the hooks path and the
-resolved hooks directory through command substitution as well, which
-matters once the first check passes or the Git directory itself has such
-a name; that part comes from reading the code and was not reproduced.
-`journal_protection` reads its two paths whole and is not
-affected.
+`journal_protection` reads its two paths whole and is not affected.
 
 Read each path whole and drop only the one newline Git adds. Test a
 journal whose directory name ends in a newline: `protect` enables the

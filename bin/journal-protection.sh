@@ -10,7 +10,7 @@
 # names another directory, or when a hook is gone or not executable. This
 # runs Git three times and reads the two installed hooks in the shell.
 journal_protection() {
-    local bin=$1 name=$2 used own toolkit expected hook protected=0
+    local bin=$1 name=$2 used='' own='' toolkit expected hook protected=0
     # The directory Git will use, then the repository's own. Either path
     # may hold a newline and rev-parse has no other separator, so each
     # answer is asked for alone and read whole, less the newline Git adds.

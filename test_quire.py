@@ -1141,9 +1141,9 @@ exec '{real}' "$@"
         self.assertEqual((failed.returncode, failed.stdout), (1, ""))
         self.assertIn("Git still reads hooks from .git/hooks,", failed.stderr)
 
-    def protection(self, shell, root):
+    def protection(self, shell, root, first=""):
         """Run journal_protection in a journal and return its status and report."""
-        script = 'source "$1/journal-protection.sh"; journal_protection "$1" "$2"'
+        script = first + 'source "$1/journal-protection.sh"; journal_protection "$1" "$2"'
         result = subprocess.run([shell, "--norc", "-c", script, "test", TOOLKIT / "bin", "journal"], cwd=root,
                                 env=self.env, text=True, capture_output=True, stdin=subprocess.DEVNULL)
         self.assertEqual(result.stderr, "")
@@ -1193,6 +1193,45 @@ exec '{real}' "$@"
                 self.assertEqual(status()[0], 2)
                 git("config", "quire.journalHooks", str(TOOLKIT / "journal-hooks"))
                 self.assertEqual(status(), (0, ""))
+
+    def test_journal_protection_keeps_a_final_newline_and_reports_nothing_without_an_answer(self):
+        root = self.first
+        shells = {shutil.which("bash", path=self.env["PATH"]), *filter(os.path.exists, ["/bin/bash"])}
+
+        def status(first=""):
+            answers = {self.protection(shell, root, first) for shell in shells}
+            self.assertEqual(len(answers), 1, answers)
+            return answers.pop()
+
+        # Git ends its answer with one newline. Any before it belong to the
+        # path: this one names a missing directory beside one that exists.
+        (self.base / "other hooks").mkdir()
+        for value in f"{self.base}/other hooks\n", f"{self.base}/other hooks\n\n", ".git/hooks\n":
+            with self.subTest(value=value):
+                self.command(root, "git", "config", "core.hooksPath", value)
+                self.assertEqual(status(), (3, "Warning: Git runs no hooks in this journal, so commits are not "
+                                            "checked for secrets.\ncore.hooksPath names a missing directory: "
+                                            f'{value}\nCorrect or unset it, then run "journal protect".\n'))
+        self.command(root, "git", "config", "core.hooksPath", f"{self.base}/other hooks")
+        self.assertEqual(status(), (0, ""))
+
+        # With no answer to read there is nothing to report, also where an
+        # unset variable ends the shell.
+        self.command(root, "git", "config", "core.hooksPath", str(self.base / "missing hooks"))
+        self.assertEqual(status()[0], 3)
+        self.assertEqual(status("set -u; read() { return 1; }; "), (0, ""))
+        real = shutil.which("git", path=self.env["PATH"])
+        wrapper = self.base / "silent git"
+        wrapper.mkdir()
+        (wrapper / "git").write_text(f"""#!/bin/sh
+if [ "$1" = rev-parse ]; then exit 1; fi
+exec '{real}' "$@"
+""")
+        (wrapper / "git").chmod(0o700)
+        self.env["PATH"] = f"{wrapper}{os.pathsep}{self.env['PATH']}"
+        self.assertEqual(status(), (0, ""))
+        self.command(root, "git", "config", "quire.journalHooks", str(TOOLKIT / "journal-hooks"))
+        self.assertEqual(status(), (0, ""))
 
     def test_a_journal_with_a_newline_in_its_path_is_checked_without_a_warning(self):
         token = "ghp_" + secrets.token_hex(18)

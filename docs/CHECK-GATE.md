@@ -218,7 +218,13 @@ superseded run. Local pushes never wait for these checks.
   run in an ordinary journal, in one with a newline inside its directory
   name and in one whose name ends with a newline. Each must give the same
   status at every step, under the first `bash` on `PATH` and under
-  `/bin/bash` where that exists, which is Bash 3.2 on macOS. A protected
+  `/bin/bash` where that exists, which is Bash 3.2 on macOS. A hooks path
+  whose value ends in one or two newlines, beside a directory of the same
+  name without them, must be reported as missing with the value printed
+  whole. With `set -u` and a `read` that never runs, and with a stand-in
+  Git that answers `rev-parse` with nothing, the function must report
+  nothing and return 0. No test takes away the file descriptors that
+  the two reads need. A protected
   journal with a newline in its name must draw no warning, block a commit
   that holds a token and take a capture, and must be reported once a hook
   is deleted. A plain folder inside a
