@@ -4,7 +4,7 @@
 
 ## Show your first badge
 
-Start with an [existing journal](../README.md) at `~/garden`, interactive Bash 5.1 or later and Python 3.14 in `~/.venv/default`. Quire's cache under `.cache/quire/` ignores itself in Git. Add `.cache/` to the journal's `.gitignore` if other tools write there.
+Start with an [existing journal](../README.md) at `~/garden`, interactive Bash 5.1 or later and Python 3.14 in `~/.venv/default`. Quire keeps the counts in a [cache outside the journal](#where-the-cache-is), so a badge adds nothing for Git to ignore.
 
 The installer creates `~/garden/quire.toml` with local counts only. Skip this step if the file exists. The installer refuses to replace it.
 
@@ -77,13 +77,43 @@ Any other value, including `0` and an empty one, leaves the badges plain. Every 
 - `--watch` starts a worker with `~/.venv/default/bin/python` and needs no other command. The worker checks that it can write to its cache directory. If it cannot, it says so in your terminal and `--watch` returns 1. It also names a `quire.toml` that does not load, then starts anyway and waits for you to repair the file. If only some sections are invalid it lists each one and refreshes the rest. Your shell waits for these checks, which costs one Python start for each watched journal in each new terminal, about 40 ms each on the laptop where this was measured. The worker then moves to a session of its own with no terminal and carries on in the background. All terminals watching the same journal share one worker.
 - Each cycle the worker checks that the shells registered with it are still running. It knows a shell by its process ID and start time, which it reads from `/proc` on Linux and from the kernel through `libproc` on macOS, so a later process that reuses the ID does not count. On other systems the worker cannot see its shells and exits after five minutes. A quiet terminal still counts, even during a long command. Five minutes after the worker notices the last watching shell has closed, it exits. Registering with `--watch` again during that time keeps it alive. Cache-only prompts never keep a worker running.
 - The watcher reads `quire.toml` each cycle. Changes, including new tracker settings, take effect automatically. Only watch journals whose edits you trust. A file that is not valid TOML, which a half-typed line usually is not, pauses polling and leaves the last cache to go stale. Correct the file to resume. A file that parses but has [an invalid section](#invalid-sections) loses that section's badge only. Removing the file stops the watcher.
-- Changes to the installed `prompt/refresh.py` take effect on the next cycle. The worker restarts in place and polls its trackers afresh. It retries unreadable files, syntax errors and incomplete copies on later cycles. A copy counts as complete when it ends with the comment line that closes `refresh.py`, so a worker ignores an older version of the file that lacks that line and notes it once in `~/garden/.cache/quire/log`. Stop the worker and register again to run such a version. If an incompatible update crashes at runtime, fix it and run `--watch` registration again. Updates to Bash functions still need a new shell or a fresh `source ~/src/quire/shell.sh`.
-- The watcher keeps running after a failed cycle and records the failure in `~/garden/.cache/quire/log`. If the cache directory is removed, for example by `git clean -fdx`, the watcher recreates it on its next cycle. If a new watcher has already started there, the old one exits.
-- The worker refuses to run when `.cache` or `.cache/quire` is a symlink or is not a directory you own.
-- To stop early, remove the journal from the loop and run `touch ~/garden/.cache/quire/stop`. The watcher exits after the current refresh and sleep. Other journals continue refreshing.
+- Changes to the installed `prompt/refresh.py` take effect on the next cycle. The worker restarts in place and polls its trackers afresh. It retries unreadable files, syntax errors and incomplete copies on later cycles. A copy counts as complete when it ends with the comment line that closes `refresh.py`, so a worker ignores an older version of the file that lacks that line and notes it once in its [log](#where-the-cache-is). Stop the worker and register again to run such a version. If an incompatible update crashes at runtime, fix it and run `--watch` registration again. Updates to Bash functions still need a new shell or a fresh `source ~/src/quire/shell.sh`.
+- The watcher keeps running after a failed cycle and records the failure in its log. If the cache directory is removed, for example when `~/.cache` is emptied, the watcher recreates it on its next cycle. If a new watcher has already started there, the old one exits.
+- The worker refuses to run when its cache directory, or `quire` above it, is a symlink, is not a directory you own or can be written to by anyone else. It also refuses a cache home you do not own, such as `/tmp`.
+- To stop early, remove the journal from the loop and run `touch "$(quire_prompt_cache ~/garden)/stop"`. The watcher exits after the current refresh and sleep. Other journals continue refreshing.
 - For a one-time refresh, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden`. It exits with 0 after writing every badge, 3 after writing the valid sections and listing the [invalid ones](#invalid-sections), and 2 when it wrote nothing because `quire.toml` does not load or the cache is unusable. Status 1 is an unexpected failure, which prints a Python traceback.
 
 When upgrading from a version without automatic reload, stop the old worker once, wait for it to exit, then reload `shell.sh` and register each journal again with `--watch`.
+
+### Where the cache is
+
+Each journal's counts, watcher log and stop file are in a directory of their own under `~/.cache/quire/`, or under `$XDG_CACHE_HOME/quire/` when that variable holds an absolute path. The directory is named by the SHA-256 of the journal's path with symlinks resolved, so the journal itself holds none of it and a `counts` file committed to a cloned journal is never shown. After `source ~/src/quire/shell.sh`, print the directory with:
+
+```bash
+quire_prompt_cache ~/garden
+```
+
+`--diagnose` prints it too. A script without the shell functions can build the name itself.
+
+```bash
+printf %s "$(cd ~/garden && pwd -P)" | sha256sum    # or: shasum -a 256
+```
+
+- `~/notes` and the directory it links to share one cache and one watcher.
+- A journal that you move or rename starts with an empty cache and shows no badge until its next refresh. The old directory stays behind and can be deleted. So can any directory under `~/.cache/quire/`, because a refresh writes it again. Each line of its `counts` begins with the path of one badge, which is the journal unless that section of `quire.toml` sets `path`.
+- A shell works out the directory when it registers a journal, which runs `sha256sum` once, or `shasum` where that is missing or fails. On the laptop where this was measured, registering one journal without `--watch` took about 2.5 ms before the cache moved, about 8 ms with `sha256sum` and 15 to 22 ms with `shasum` alone. Treat these as rough figures for one machine.
+- The directory follows the spelling of the path. On a disk that ignores case, as macOS does by default, `~/Garden` and `~/garden` are one journal with two caches, so a badge registered under one spelling shows nothing from a refresh run under the other, and each spelling gets a watcher of its own. Use one spelling in your startup file, for one-time refreshes and in scripts. `refresh.py .` takes the spelling of the shell's current directory. Change `XDG_CACHE_HOME` before registering, and use the same value in every shell and for one-time refreshes. Shells with different values each start a watcher of their own. With neither `XDG_CACHE_HOME` nor `HOME` set to an absolute path, registration and the worker stop with a message.
+- A shell running as another user, such as `sudo -s` with your `HOME`, shows no badges. The prompt only reads a cache that its own user owns, and a worker started there refuses to create one in your home.
+
+### Upgrading from a cache inside the journal
+
+Earlier versions kept the cache in each journal as `.cache/quire/` and read the Asana count from `.cache/asana` there. After updating the checkout:
+
+1. Open a new terminal, or in each open one run `source ~/src/quire/shell.sh` and register your journals again, as your `~/.bashrc` does. Until then an open terminal keeps reading the old cache, and its badges gain a `~` after about 90 seconds because nothing refreshes that cache any more. A terminal that has sourced the new file shows no badge for a journal until it registers it again.
+2. A watcher from the earlier version restarts into the new code within a cycle and exits. Registering with `--watch` starts a new one. A count kept for a tracker that cannot be reached starts again at `t?`.
+3. If you use `asana = true`, point the program that writes the count at the [new file](#optional-trackers). The old one is no longer read, so the badge shows `a?` until then.
+4. To stop a watcher, use the stop file in the new directory. One touched in the journal does nothing.
+5. Delete `.cache/quire` and `.cache/asana` from each journal when you like. Quire leaves them alone, and `--diagnose` mentions them while they are there.
 
 ## Diagnose a missing or stale badge
 
@@ -99,8 +129,10 @@ The check runs the worker's interpreter in the foreground, validates `quire.toml
 - If it reports `cannot load`, correct the indicated configuration error. An existing watcher resumes polling after the fix. The check exits with 2.
 - If it lists [invalid sections](#invalid-sections), correct each one. The other badges keep refreshing meanwhile. The check goes on to the cache and the locks, then exits with 3. This list appears even while a watcher is running.
 - If it says that no badge is written for a label because its path cannot be encoded, a directory in that path has a name that is not valid text in your locale. Rename the directory. The other badges are unaffected. This line appears even while a watcher is running, and the watcher notes the label in its log.
-- If it reports `cannot use the cache`, replace the symlink or file at the named path with a directory you own, or remove it and let the worker create one.
-- Read `~/garden/.cache/quire/log` for failures the watcher met while detached. Each line gives the time, the worker PID and the stage. A failure adds the exception type and, for file errors, the path. A badge left out adds its label. A line starting `config: left out` names the invalid sections without the reasons, which `--diagnose` gives.
+- It prints the journal's [cache directory](#where-the-cache-is), also while a watcher is running, and the file each `asana = true` badge reads.
+- If it reports `cannot use the cache`, replace the symlink or file at the named path with a directory you own, or remove it and let the worker create one. For a directory that others can write to, run `chmod go-w` on it. That happens to `quire` when another program makes the directories first under a umask that leaves group write on. If it asks for `HOME` or `XDG_CACHE_HOME`, set one to an absolute path.
+- If it says that `.cache/quire` or `.cache/asana` is left from an earlier version, see [the upgrade steps](#upgrading-from-a-cache-inside-the-journal).
+- Read `log` in the cache directory for failures the watcher met while detached. Each line gives the time, the worker PID and the stage. A failure adds the exception type and, for file errors, the path. A badge left out adds its label. A line starting `config: left out` names the invalid sections without the reasons, which `--diagnose` gives.
 - `Prompt refresh is already running` means another process holds a refresh lock. A watcher or a one-time refresh may be using it.
 - If no refresh is running, start one with `quire_prompt_enable ~/garden --watch`.
 - If it adds that this system does not show when a process started, a watcher there stops after five minutes. Use one-time refreshes instead.
@@ -126,7 +158,7 @@ The whole file fails, and every badge goes stale until it is repaired, when it i
 
 Bash keeps the path you typed in `$PWD`, and the prompt compares that text without resolving it. A `local` badge appears when `$PWD` is at or under one of three spellings of the configured directory.
 
-- The path the refresh used. This is the directory given to `refresh.py` or `--watch`, joined with the section's `path`.
+- The path the refresh used. This is the directory given to `refresh.py` or `--watch`, joined with the section's `path`. A relative directory such as `.` is taken from the shell's `$PWD`, symlinks included.
 - That path with every symlink resolved.
 - The name this shell passed to `quire_prompt_enable` or `quire_add`, followed by the same subdirectory.
 
@@ -148,7 +180,7 @@ After upgrading, run `source ~/src/quire/shell.sh` in open terminals. Older shel
 
 The worker asks the same question as the `garden` commands, which print the reason, so the badge and the warning agree. That includes a copied journal still running the hooks of the directory it was copied from, which is marked although its commits are checked while the original exists. A journal where `protect` has never been run and no hooks path is set, or where the path names a directory that exists, shows no mark. Nor does one whose commits are blocked because the Quire checkout moved, since `git commit` reports that itself. The mark needs the configured path to be the journal's root and is switched off with the other Git reads by `git = false`. Each refresh starts one Bash process and runs Git three times for it.
 
-A badge without the mark is not proof that commits are checked. The worker needs `bash` on its `PATH` and the Quire checkout's `bin/journal-protection.sh`, and gives the check five seconds. It skips the check for a cycle in which one of the journal's other Git reads timed out. When the check cannot run, or ends with a status it does not know, the badge stays unmarked and the worker writes the reason to `~/garden/.cache/quire/log` once. It notes there when the check has worked for ten refreshes in a row, about five minutes, and reports a later failure again. A reason in the log with no `running again` line after it means the check may still be failing, since a failure that returns sooner than that adds no new line. A watcher stopped with `kill -9` while a check hangs leaves that check's Bash and Git running; a plain `kill` ends them. A one-time refresh prints the reason instead. Settings given to a single command, such as `git -c core.hooksPath=…` or `--no-verify`, are never seen.
+A badge without the mark is not proof that commits are checked. The worker needs `bash` on its `PATH` and the Quire checkout's `bin/journal-protection.sh`, and gives the check five seconds. It skips the check for a cycle in which one of the journal's other Git reads timed out. When the check cannot run, or ends with a status it does not know, the badge stays unmarked and the worker writes the reason to its [log](#where-the-cache-is) once. It notes there when the check has worked for ten refreshes in a row, about five minutes, and reports a later failure again. A reason in the log with no `running again` line after it means the check may still be failing, since a failure that returns sooner than that adds no new line. A watcher stopped with `kill -9` while a check hangs leaves that check's Bash and Git running; a plain `kill` ends them. A one-time refresh prints the reason instead. Settings given to a single command, such as `git -c core.hooksPath=…` or `--no-verify`, are never seen.
 
 With [colour](#colour-the-badges) the badge is red, and an `attention` badge appears for this mark alone. The mark sits after the Git marks, as in `[gdn 3 2d! unchecked inbox:1]`. Shells that sourced `shell.sh` before this mark existed show the badge without it until you source the file again.
 
@@ -156,14 +188,14 @@ With [colour](#colour-the-badges) the badge is red, and an `attention` badge app
 
 Choose at most one optional tracker per quire. All active entries refresh regardless of the current directory. Fresh zero tracker counts are hidden.
 
-- `asana = true` shows `a4` for four overdue tasks. Quire reads `.cache/asana` under the configured journal path. Supply a separate program to keep this file current with two lines, `overdue=4` and `checked=` followed by the time of the check. Write the time as Unix seconds (`checked=1793511000`, from `date +%s`) or as an ISO 8601 timestamp with a UTC offset, for example `checked=2026-11-01T01:30:00-04:00` from `date -Iseconds`, or `checked=2026-11-01T05:30:00Z`. Other ISO 8601 spellings that Python's `datetime.fromisoformat` reads are accepted when they carry an offset. The older form `checked=YYYY-MM-DD HH:MM` in local time still works, but it is ambiguous in the hour that repeats when clocks go back, and a fresh file then shows `~` for that hour.
+- `asana = true` shows `a4` for four overdue tasks. Quire reads the file `asana` in the [cache directory](#where-the-cache-is) of the configured journal path, `"$(quire_prompt_cache ~/garden)/asana"`, and never a file inside the journal. `--diagnose` prints the full name. Supply a separate program to keep this file current, creating the directory with `(umask 077; mkdir -p "$(quire_prompt_cache ~/garden)")` if it is missing, with two lines, `overdue=4` and `checked=` followed by the time of the check. Write the time as Unix seconds (`checked=1793511000`, from `date +%s`) or as an ISO 8601 timestamp with a UTC offset, for example `checked=2026-11-01T01:30:00-04:00` from `date -Iseconds`, or `checked=2026-11-01T05:30:00Z`. Other ISO 8601 spellings that Python's `datetime.fromisoformat` reads are accepted when they carry an offset. The older form `checked=YYYY-MM-DD HH:MM` in local time still works, but it is ambiguous in the hour that repeats when clocks go back, and a fresh file then shows `~` for that hour.
 - `todoist = "Overdue infrastructure"` shows `t2` for two distinct tasks matching that saved Todoist filter. Use an existing filter restricted to the project and overdue tasks. Requires an authenticated `td`.
 - `issues = "owner/repo"` shows `i3` for three open issues assigned to you in that repository. Requires an authenticated `gh`.
 
-The watcher checks local files about every 30 seconds and polls remote trackers every ten minutes. The prompt reads only the atomically replaced `.cache/quire/counts` using Bash builtins. It never starts a CLI or waits for a refresh.
+The watcher checks local files about every 30 seconds and polls remote trackers every ten minutes. The prompt reads only the atomically replaced `counts` in the cache directory using Bash builtins. It never starts a CLI or waits for a refresh.
 
 To keep each prompt quick, the reader stops after 64 lines of each `counts` file and at any line of 8192 characters or more. That covers 64 badges per `quire.toml` and any path Linux or macOS accepts. A journal behind a symlink has two paths on its line. If both would not fit, the worker leaves the resolved one out and the badge matches the configured path only. Later sections show no badge, so split a larger configuration across journals. A last line without a newline is ignored.
 
-`inbox:2` means two items await triage. `t?` means no usable Todoist count yet. `t2~` means the last successful count was two and the latest check failed. The worker keeps the last successful count in `.cache/quire/`, so a restarted worker that cannot reach the tracker shows `t2~` instead of `t?`. It drops a stored count that is more than a day old or that belongs to a different filter, repository or journal path. Asana data older than 20 minutes also gets a tilde. A separate `~` marks a quire whose prompt cache is over 90 seconds old.
+`inbox:2` means two items await triage. `t?` means no usable Todoist count yet. `t2~` means the last successful count was two and the latest check failed. The worker keeps the last successful count in the cache directory, so a restarted worker that cannot reach the tracker shows `t2~` instead of `t?`. It drops a stored count that is more than a day old or that belongs to a different filter, repository or journal path. Asana data older than 20 minutes also gets a tilde. A separate `~` marks a quire whose prompt cache is over 90 seconds old.
 
 Run `~/.venv/default/bin/python -B prompt/test_prompt.py` from `~/src/quire` for offline checks.

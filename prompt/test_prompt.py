@@ -4,11 +4,13 @@ from contextlib import ExitStack, contextmanager, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 import fcntl
+import hashlib
 import io
 import itertools
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,9 @@ HERE = Path(__file__).resolve().parent
 # Badge colours are the caller's own choice for their prompt. Drop it so the
 # expected prompts below hold whatever the shell running the tests has set.
 os.environ.pop("QUIRE_PROMPT_COLOR", None)
+# Each test names a cache home of its own. Nothing can be created under this
+# one, so a test that reached it would fail before touching the real cache.
+os.environ["XDG_CACHE_HOME"] = os.devnull + "/quire tests"
 
 
 @contextmanager
@@ -48,8 +53,14 @@ class PromptTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="prompt test ")
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
-        self.cache = self.base / ".cache/quire"
-        self.cache.mkdir(parents=True)
+        # The worker and every shell started here keep their caches in this
+        # directory, outside the journals.
+        caches = tempfile.TemporaryDirectory(prefix="prompt caches ")
+        self.addCleanup(caches.cleanup)
+        self.cache_home = Path(caches.name)
+        self.enterContext(patch.dict(os.environ, XDG_CACHE_HOME=caches.name))
+        self.cache = self.cache_of(self.base)
+        self.cache.mkdir(mode=0o700, parents=True)
         self.config = self.base / "quire.toml"
         self.counts = self.cache / "counts"
         self.query = self.enterContext(patch.object(refresh, "query", side_effect=AssertionError))
@@ -67,6 +78,27 @@ class PromptTests(unittest.TestCase):
             raise ValueError(invalid)
         return [refresh.Tracker(w) for w in quires]
 
+    def digest_only_path(self):
+        """Make a PATH that holds the command that names a cache and nothing else."""
+        tools = self.base / "digest tools"
+        tools.mkdir(exist_ok=True)
+        for name in ("sha256sum", "shasum"):
+            found = shutil.which(name)
+            if found and not (tools / name).exists():
+                (tools / name).symlink_to(found)
+        return str(tools)
+
+    def cache_of(self, root):
+        """Name the cache directory of the journal at root, from the documented layout."""
+        digest = hashlib.sha256(os.fsencode(os.path.realpath(root))).hexdigest()
+        return self.cache_home / "quire" / digest
+
+    def asana_file(self, name):
+        """Name the Asana file of the journal `name` and make its directory."""
+        cache = self.cache_of(self.base / name)
+        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return cache / "asana"
+
     def test_journal_configs_and_custom_position(self):
         install = HERE / "install"
         for name, label in [("context", "ctx"), ("infra", "inf"), ("garden", "gdn")]:
@@ -75,7 +107,9 @@ class PromptTests(unittest.TestCase):
             self.assertEqual({f.name for f in quire.iterdir()}, {"quire.toml", "projects", "inbox.md"})
             if name != "context":  # no cache yet
                 subprocess.run([sys.executable, "-B", HERE / "refresh.py", quire], check=True)
-                self.assertTrue((quire / ".cache/quire/counts").is_file())
+                self.assertTrue((self.cache_of(quire) / "counts").is_file())
+                # A refresh writes nothing into the journal.
+                self.assertEqual({f.name for f in quire.iterdir()}, {"quire.toml", "projects", "inbox.md"})
         # Reinstallation must not replace the user's config.
         retry = subprocess.run([install, self.base / "garden", "oops"], capture_output=True)
         self.assertNotEqual(retry.returncode, 0)
@@ -99,6 +133,12 @@ class PromptTests(unittest.TestCase):
             quire_prompt_update
             printf '%s' "${PS1@P}"
         """
+        # The cache is named after the path, so a renamed journal starts
+        # with none and shows no badge until its next refresh.
+        output = subprocess.check_output(
+            ["bash", "--norc", "-c", script, "test", HERE, "my garden"], cwd=self.base, text=True)
+        self.assertEqual(output, "git > ")
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", self.base / "my garden"], check=True)
         for names, expected in [
             (["my garden"], "[gdn 1]"),
             (["infra", "my garden", "infra"], "[inf 1] [gdn 1]"),
@@ -121,9 +161,9 @@ class PromptTests(unittest.TestCase):
                 for hook in "${PROMPT_COMMAND[@]}"; do eval "$hook"; done
                 printf '%s\n' "${PS1@P}"
             }
-            PATH=/nonexistent
             PROMPT_COMMAND='PS1="rebuilt> "'
             quire_prompt_enable "$2"
+            PATH=/nonexistent
             draw
             draw
             # The user's own placement wins, with or without braces.
@@ -158,10 +198,10 @@ class PromptTests(unittest.TestCase):
             cd -- "$2/$3"
             PS1='> '
             PROMPT_COMMAND='existing_hook'
-            PATH=/nonexistent
             quire_prompt_enable "$2"
             quire_prompt_enable "$2"
             [[ ${PROMPT_COMMAND[*]} == 'existing_hook quire_prompt_update' ]]
+            PATH=/nonexistent
             quire_prompt_update
             printf '%s' "${PS1@P}"
         """
@@ -223,8 +263,8 @@ class PromptTests(unittest.TestCase):
         script = r"""
             set -eu
             source "$1/prompt.sh"
-            PATH=/nonexistent
             quire_prompt_enable "$2"
+            PATH=/nonexistent
             cd -- "$3"
             quire_prompt_update
             printf '%s' "$QUIRE_PROMPT"
@@ -241,7 +281,7 @@ class PromptTests(unittest.TestCase):
         link.symlink_to(real)
         other.symlink_to(real)
         (real / "quire.toml").write_text('[inf]\nvisibility="local"\n')
-        counts = real / ".cache/quire/counts"
+        counts = self.cache_of(real) / "counts"
         forms = {"link": link, "real": real}
         for refreshed, registered, entered in itertools.product(forms, repeat=3):
             with self.subTest(refresh=refreshed, register=registered, enter=entered):
@@ -317,10 +357,10 @@ class PromptTests(unittest.TestCase):
         script = r"""
             set -eu
             source "$1/prompt.sh"
-            PATH=/nonexistent
             quire_prompt_enable "to infra"
             quire_prompt_enable garden
             quire_prompt_enable "to context"
+            PATH=/nonexistent
             for directory in "to infra" "to garden" "to context" infra garden context .; do
                 builtin cd -- "$2/$directory/projects" 2>/dev/null || builtin cd -- "$2"
                 quire_prompt_update
@@ -403,7 +443,7 @@ class PromptTests(unittest.TestCase):
             self.assertNotIn("cannot load", result.stderr)
             self.assertIn("bad: unsupported path", result.stderr)
             self.assertNotIn("Configuration valid", result.stdout)
-            rows = [line.split("\t") for line in (root / ".cache/quire/counts").read_text().splitlines()]
+            rows = [line.split("\t") for line in (self.cache_of(root) / "counts").read_text().splitlines()]
             self.assertEqual([row[2:5] for row in rows], [["good", "1", "0"]])
         # A running worker keeps refreshing the other row after the edit.
         self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
@@ -445,7 +485,7 @@ class PromptTests(unittest.TestCase):
         text = '[good]\nvisibility="always"\n' + "".join(
             f"[{label}]\n{settings}\n" for label, (settings, _) in bad.items())
         (root / "quire.toml").write_text(text)
-        counts = root / ".cache/quire/counts"
+        counts = self.cache_of(root) / "counts"
 
         def run(*mode):
             return subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
@@ -474,7 +514,7 @@ class PromptTests(unittest.TestCase):
         self.assertIn("Cache writable. No refresh is running.", result.stdout)
         self.assertFalse(counts.exists())
         # A held lock hides neither the sections nor the status.
-        with open(root / ".cache/quire/registration", "a") as held:
+        with open(self.cache_of(root) / "registration", "a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             for mode in ((), ("--diagnose",)):
                 result = run(*mode)
@@ -511,7 +551,7 @@ class PromptTests(unittest.TestCase):
 
     def test_errors_outside_one_section_fail_the_whole_file(self):
         root = self.base / "infra"
-        counts = root / ".cache/quire/counts"
+        counts = self.cache_of(root) / "counts"
         good = '[good]\nvisibility="always"\n'
         files = {
             # Not TOML, as a half-typed line is.
@@ -644,7 +684,7 @@ class PromptTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root],
                                 env=env, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        rows = [line.split(b"\t") for line in (root / ".cache/quire/counts").read_bytes().splitlines()]
+        rows = [line.split(b"\t") for line in (self.cache_of(root) / "counts").read_bytes().splitlines()]
         self.assertEqual([row[2:5] for row in rows], [[b"inf", b"1", b"0"]])
         result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, "--diagnose"],
                                 env=env, capture_output=True)
@@ -653,7 +693,7 @@ class PromptTests(unittest.TestCase):
         self.assertNotIn(b"inf: ", result.stdout)
         self.assertTrue(result.stdout.isascii())
         # A watcher holding the lock must not hide the entry.
-        with open(root / ".cache/quire/registration", "a") as held:
+        with open(self.cache_of(root) / "registration", "a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, "--diagnose"],
                                     env=env, capture_output=True)
@@ -681,7 +721,7 @@ class PromptTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root],
                                 env=env, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        with open(root + b"/.cache/quire/counts", "rb") as counts:
+        with open(self.cache_of(os.fsdecode(root)) / "counts", "rb") as counts:
             rows = [line.split(b"\t") for line in counts.read().splitlines()]
         self.assertEqual([row[2:5] for row in rows], [[b"inf", b"1", b"0"]])
         self.assertEqual(rows[0][0], os.fsencode(self.base / "infra"))
@@ -691,6 +731,40 @@ class PromptTests(unittest.TestCase):
         self.assertIn(b"bad: ", result.stdout)
         self.assertIn(rb"caf\udce9", result.stdout)
         self.assertNotIn(b"inf: ", result.stdout)
+
+    def test_relative_refresh_names_the_cache_the_shell_names(self):
+        # `refresh.py .` must spell the directory as the shell does. The
+        # name on disk resolves a symlink and, where the file system
+        # ignores case, can differ in case from the one that was typed.
+        base = Path(os.path.realpath(self.base))
+        real = base / "Journal"
+        shutil.copytree(base / "infra", real)
+        (real / "quire.toml").write_text('[inf]\nvisibility="always"\n')
+        (base / "shortcut").symlink_to(real)
+        spellings = ["Journal", "shortcut"]
+        if (base / "JOURNAL").exists():
+            spellings.append("JOURNAL")
+        script = r"""
+            source "$1"
+            cd -- "$2" || exit
+            "$3" -B "${1%/*}/refresh.py" . || exit
+            quire_prompt_enable .
+            printf '%s' "$QUIRE_PROMPT"
+        """
+        for spelling in spellings:
+            with self.subTest(spelling=spelling):
+                self.assertEqual(self.bash(script, base / spelling, sys.executable), (0, "[inf 1] ", ""))
+                counts = self.cache_of(base / spelling) / "counts"
+                self.assertEqual(counts.read_text().split("\t")[0], str(base / spelling))
+                counts.unlink()
+        # A PWD that does not name the working directory is not used.
+        for pwd in (str(base / "garden"), "Journal", "", str(base / "absent")):
+            with patch.dict(os.environ, PWD=pwd), patch.object(refresh.os, "getcwd", return_value="/somewhere"):
+                self.assertEqual(refresh.logical("a/../b"), Path("/somewhere/b"))
+        with patch.dict(os.environ, PWD=str(base / "absent")):
+            self.assertEqual(refresh.logical("/x/y/../z"), Path("/x/z"))
+        if len(spellings) < 3:
+            self.skipTest("this file system tells names apart by case")
 
     def test_symlinked_journal_keeps_its_logical_path(self):
         shortcut = self.base / "my journal"
@@ -802,9 +876,10 @@ PY
                     quire_add "$journal" --watch
                 done
                 for journal in "$@"; do
-                    until [[ -s $journal/.cache/quire/counts ]]; do sleep 0.03; done
+                    cache=$(quire_prompt_cache "$journal")
+                    until [[ -s $cache/counts ]]; do sleep 0.03; done
                     if [[ $EXIT_MARKER == first ]]; then
-                        markers=("$journal/.cache/quire/shell-$BASHPID-"*)
+                        markers=("$cache/shell-$BASHPID-"*)
                         [[ -f ${markers[0]} ]]
                     fi
                 done
@@ -831,15 +906,15 @@ PY
             self.assertIn("already running", (root / "second.log").read_text())
             self.assertTrue((root / "first.running").exists())
 
-        (garden / ".cache/quire/stop").touch()
+        (self.cache_of(garden) / "stop").touch()
         wait_for((garden / "first").exists, "garden to stop")
         self.assertEqual((garden / "first.log").read_text(), "")
         for root in infra, garden:
             (root / "inbox.md").write_text("- new\n")
-        counts = infra / ".cache/quire/counts"
+        counts = self.cache_of(infra) / "counts"
         wait_for(lambda: "\tinfra\t1\t1\t" in counts.read_text(), "infra to refresh")
         self.assertTrue((infra / "first.running").exists())
-        counts = garden / ".cache/quire/counts"
+        counts = self.cache_of(garden) / "counts"
         self.assertIn("\tgarden\t1\t0\t", counts.read_text())
         register("restart", garden)
         wait_for(lambda: "\tgarden\t1\t1\t" in counts.read_text(), "garden to restart")
@@ -848,7 +923,7 @@ PY
     def test_watcher_stops_in_its_own_cache(self):
         root = self.base / "garden"
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
-        cache = root / ".cache/quire"
+        cache = self.cache_of(root)
 
         def signal_stop(interval):
             self.assertFalse((cache / "stop").exists())
@@ -871,7 +946,7 @@ PY
             if steps:
                 steps.pop(0)()
             else:
-                (root / ".cache/quire/stop").touch()
+                (self.cache_of(root) / "stop").touch()
 
         with patch.object(sys, "argv", ["refresh.py", str(root), "--watch"]), \
                 worker_clock(sleep=step):
@@ -941,7 +1016,7 @@ PY
 
         def remove_cache():
             self.assertTrue(self.counts.exists())
-            shutil.rmtree(self.base / ".cache")
+            shutil.rmtree(self.cache)
 
         def recreated():
             self.assertIn("\tinf\t1\t0\t", self.counts.read_text())
@@ -951,8 +1026,8 @@ PY
             with (self.cache / "lock").open() as lock, self.assertRaises(BlockingIOError):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             # A successor that wins the lock is the only worker left.
-            shutil.rmtree(self.base / ".cache")
-            self.cache.mkdir(parents=True)
+            shutil.rmtree(self.cache)
+            self.cache.mkdir(mode=0o700)
             successor = self.enterContext((self.cache / "lock").open("a"))
             fcntl.flock(successor, fcntl.LOCK_EX)
 
@@ -964,7 +1039,7 @@ PY
     def test_cache_removal_leaves_one_detached_worker(self):
         root = self.base / "garden"
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
-        cache = root / ".cache/quire"
+        cache = self.cache_of(root)
         program = ("import signal, sys; signal.alarm(30); sys.path.insert(0, sys.argv.pop(1)); "
                    "import refresh; refresh.LOCAL_SECONDS = 0.1; refresh.main()")
         workers = []
@@ -990,7 +1065,7 @@ PY
         self.addCleanup(stop_workers)
         start()
         wait_for((cache / "counts").exists, "the first refresh")
-        shutil.rmtree(root / ".cache")
+        shutil.rmtree(cache)
         start()
         wait_for(lambda: sum(worker.poll() is None for worker in workers) == 1, "one worker to exit")
         (root / "inbox.md").write_text("- new\n")
@@ -1098,49 +1173,491 @@ PY
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
         target = self.base / "target"
         target.mkdir()
+        cache, quire = self.cache_of(root), self.cache_home / "quire"
+        aside, home_aside = self.cache_home / "aside", self.base / "caches aside"
 
         def link_cache():
-            (root / ".cache").symlink_to(target)
+            cache.symlink_to(target)
+            return cache.unlink
 
         def link_quire():
-            (root / ".cache").mkdir()
-            (root / ".cache/quire").symlink_to(target)
+            quire.rename(aside)
+            quire.symlink_to(target)
+
+            def restore():
+                quire.unlink()
+                aside.rename(quire)
+            return restore
 
         def dangling():
-            (root / ".cache").mkdir()
-            (root / ".cache/quire").symlink_to(target / "absent")
+            cache.symlink_to(target / "absent")
+            return cache.unlink
 
         def plain_file():
-            (root / ".cache").write_text("")
+            cache.write_text("")
+            return cache.unlink
 
-        for arrange in (link_cache, link_quire, dangling, plain_file):
-            arrange()
-            for mode in ([], ["--watch"], ["--watch", "--detach"], ["--diagnose"]):
-                with self.subTest(arrange=arrange.__name__, mode=mode):
-                    result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
-                                            capture_output=True, text=True, timeout=5)
-                    self.assertEqual(result.returncode, 2)
-                    self.assertIn("refusing to use", result.stderr)
-                    self.assertIn(".cache", result.stderr)
-                    self.assertEqual(list(target.iterdir()), [])
-            cache = root / ".cache"
-            if cache.is_dir() and not cache.is_symlink():
-                shutil.rmtree(cache)
-            else:
-                cache.unlink()
+        def group_writable():
+            cache.mkdir(mode=0o700)
+            cache.chmod(0o770)
+            return cache.rmdir
 
-        # A directory owned by someone else is refused too.
+        def world_writable_quire():
+            quire.chmod(0o707)
+            return lambda: quire.chmod(0o700)
+
+        def cache_home_is_a_file():
+            self.cache_home.rename(home_aside)
+            self.cache_home.write_text("")
+
+            def restore():
+                self.cache_home.unlink()
+                home_aside.rename(self.cache_home)
+            return restore
+
+        for arrange in (link_cache, link_quire, dangling, plain_file, group_writable, world_writable_quire,
+                        cache_home_is_a_file):
+            restore = arrange()
+            try:
+                for mode in ([], ["--watch"], ["--watch", "--detach"], ["--diagnose"]):
+                    with self.subTest(arrange=arrange.__name__, mode=mode):
+                        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
+                                                capture_output=True, text=True, timeout=5)
+                        self.assertEqual(result.returncode, 2)
+                        self.assertIn("cannot use the cache", result.stderr)
+                        if arrange is not cache_home_is_a_file:
+                            self.assertIn("refusing to use", result.stderr)
+                        self.assertIn(str(self.cache_home), result.stderr)
+                        self.assertEqual(list(target.iterdir()), [])
+                        self.assertNotIn("Cache directory", result.stdout)
+            finally:
+                restore()
+
+        # A directory owned by someone else is refused too, at each level:
+        # the cache home, a shared one such as /tmp included, Quire's
+        # directory in it and the journal's own.
         with patch.object(refresh.os, "geteuid", return_value=os.geteuid() + 1), \
-                self.assertRaises(refresh.CacheError):
+                self.assertRaises(refresh.CacheError) as refused:
             refresh.prepare_cache(root)
+        self.assertIn(f"refusing to use {self.cache_home}:", str(refused.exception))
+        real_stat, real_lstat = os.stat, os.lstat
+
+        def foreign(path):
+            status = list(real_lstat(path))
+            status[stat.ST_UID] += 1
+            return os.stat_result(status)
+
+        for path in (quire, cache):
+            with patch.object(refresh.os, "lstat", side_effect=lambda p: foreign(p) if p == path else real_lstat(p)), \
+                    self.assertRaises(refresh.CacheError) as refused:
+                refresh.prepare_cache(root)
+            self.assertIn(f"refusing to use {path}:", str(refused.exception))
+        self.assertIs(os.stat, real_stat)
+        # The cache home itself may be a symlink, to another disk for example.
+        linked = self.base / "linked caches"
+        linked.symlink_to(self.cache_home)
+        with patch.dict(os.environ, XDG_CACHE_HOME=str(linked)):
+            self.assertEqual(refresh.prepare_cache(root), linked / "quire" / cache.name)
+        # What the worker creates is for this user alone.
+        self.assertEqual([path.stat().st_mode & 0o777 for path in (quire, cache)], [0o700, 0o700])
+        fresh = self.base / "fresh caches"
+        with patch.dict(os.environ, XDG_CACHE_HOME=str(fresh / "deeper")):
+            made = refresh.prepare_cache(root)
+        self.assertEqual([path.stat().st_mode & 0o777 for path in (made, made.parent, made.parent.parent)],
+                         [0o700] * 3)
+        # Nothing is created under a directory that belongs to someone else,
+        # as a root shell that keeps the user's HOME would otherwise do.
+        absent = self.base / "absent caches"
+        with patch.dict(os.environ, XDG_CACHE_HOME=str(absent / "deeper")), \
+                patch.object(refresh.os, "geteuid", return_value=os.geteuid() + 1), \
+                self.assertRaises(refresh.CacheError) as refused:
+            refresh.prepare_cache(root)
+        self.assertIn(f"{self.base} is not a directory you own", str(refused.exception))
+        self.assertFalse(absent.exists())
+        # A program that makes the directory first, for the Asana file, has
+        # to keep the group out of the ones above it. The guide's command
+        # does, whatever the umask, and plain `mkdir -p -m 700` does not.
+        for recipe, accepted in (('(umask 077; mkdir -p "$1")', True), ('mkdir -p -m 700 "$1"', False)):
+            home = self.base / f"made first {accepted}"
+            made = home / "quire" / cache.name
+            subprocess.run(["bash", "--norc", "-c", "umask 002; " + recipe, "test", made], check=True)
+            result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root], capture_output=True,
+                                    text=True, timeout=5, env=dict(os.environ, XDG_CACHE_HOME=str(home)))
+            self.assertEqual(result.returncode, 0 if accepted else 2, result.stderr)
+            self.assertEqual((made / "counts").exists(), accepted)
+            self.assertEqual(f"refusing to use {home / 'quire'}:" in result.stderr, not accepted)
         # A symlink at a lock path is not followed.
-        refresh.prepare_cache(root)
-        (root / ".cache/quire/lock").symlink_to(target / "lock")
+        (cache / "lock").symlink_to(target / "lock")
         result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root],
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 2)
         self.assertIn("cannot open the cache locks", result.stderr)
         self.assertEqual(list(target.iterdir()), [])
+
+    def bash(self, script, *args, env=None):
+        """Run a script with prompt.sh as $1 and return its status, output and messages."""
+        result = subprocess.run(["bash", "--norc", "-c", script, "test", HERE / "prompt.sh", *args],
+                                cwd=self.base, env=env, capture_output=True, timeout=8)
+        return result.returncode, result.stdout.decode(errors="surrogateescape"), result.stderr.decode()
+
+    def test_cache_inside_the_journal_is_never_read_or_written(self):
+        # A cloned journal can commit what an earlier version kept in it,
+        # and a journal watched by that version still holds its files.
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\nasana=true\ntodoist="home"\n'
+                                         .replace('todoist="home"\n', ""))
+        old = root / ".cache/quire"
+        old.mkdir(parents=True)
+        (old / "counts").write_text(f"{root}\talways\tfake\t99\t9\tt9\t9999999999\n")
+        (old / "stop").touch()
+        (old / "tracker-gdn").write_text(f"1\t{refresh.tracker_key(refresh.load(root / 'quire.toml')[0][0])}"
+                                         f"\t8\t{int(time.time())}\n")
+        (root / ".cache/asana").write_text(f"overdue=7\nchecked={int(time.time())}\n")
+
+        def journal():
+            return {str(path.relative_to(root)): path.read_bytes() if path.is_file() else None
+                    for path in root.rglob("*")}
+
+        before = journal()
+        show = r"""
+            source "$1"
+            quire_prompt_enable "$2" || exit
+            PATH=/nonexistent
+            quire_prompt_update
+            printf '%s' "$QUIRE_PROMPT"
+        """
+        self.assertEqual(self.bash(show, root), (0, "", ""))
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", root], check=True, timeout=5)
+        # Neither the committed Asana file nor the stored count is used.
+        self.assertEqual(self.bash(show, root), (0, "[gdn 1 a?] ", ""))
+        # The stop file of the old location does not stop a worker.
+        cycles = []
+        self.watch_cycles(root, lambda: cycles.append((self.cache_of(root) / "counts").read_text()))
+        self.assertIn("\tgdn\t1\t0\ta?\t", cycles[0])
+        self.assertEqual(journal(), before)
+        # A shell that an earlier prompt.sh registered knows no cache for
+        # the journal. It shows nothing until the journal is registered again.
+        status, output, errors = self.bash(r"""
+            source "$1"
+            _QUIRE_PROMPT_DIRS=("$2")
+            _QUIRE_PROMPT_REAL=("$2")
+            PROMPT_COMMAND=(quire_prompt_update)
+            quire_prompt_update
+            printf '%s|' "$QUIRE_PROMPT"
+            quire_prompt_enable "$2"
+            printf '%s|%s|%s' "$QUIRE_PROMPT" "${#_QUIRE_PROMPT_DIRS[@]}" "${PROMPT_COMMAND[*]}"
+        """, root)
+        self.assertEqual((status, output, errors), (0, "|[gdn 1 a?] |1|quire_prompt_update", ""))
+        # The diagnostic check says where the cache is and what is left over.
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, "--diagnose"],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Cache directory: {self.cache_of(root)}\n", result.stdout)
+        self.assertIn(f"gdn: the Asana count is read from {self.cache_of(root) / 'asana'}\n", result.stdout)
+        self.assertIn("left from an earlier version", result.stdout)
+        with (self.cache_of(root) / "registration").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            busy = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, "--diagnose"],
+                                  capture_output=True, text=True, timeout=5)
+        self.assertIn("already running", busy.stderr)
+        self.assertIn(f"Cache directory: {self.cache_of(root)}\n", busy.stdout)
+        shutil.rmtree(root / ".cache")
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, "--diagnose"],
+                                capture_output=True, text=True, timeout=5)
+        self.assertNotIn("earlier version", result.stdout)
+        self.assertEqual(journal(), {name: data for name, data in before.items() if not name.startswith(".cache")})
+
+    def test_worker_from_the_old_cache_ends_when_it_restarts(self):
+        # A worker started by an earlier version restarts into this code
+        # with the lock it holds in the journal's own .cache/quire.
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        old = root / ".cache/quire"
+        old.mkdir(parents=True)
+        for name in ("registration", "lock", "counts", f"shell-{os.getpid()}-1"):
+            (old / name).write_text("old\n" if name == "counts" else "")
+        cache = self.cache_of(root)
+        with (old / "lock").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result = subprocess.run(
+                [sys.executable, "-B", HERE / "refresh.py", root, "--watch", "--resume",
+                 str(held.fileno()), "None", "digest"],
+                pass_fds=[held.fileno()], capture_output=True, text=True, timeout=5)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertIn("exit: this worker held the lock of another cache directory", (cache / "log").read_text())
+        self.assertFalse((cache / "counts").exists())
+        self.assertFalse(list(cache.glob("shell-*")))
+        # Nothing holds the new lock, so the next shell to register starts a worker.
+        with (cache / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(sorted(path.name for path in old.iterdir()),
+                         ["counts", "lock", "registration", f"shell-{os.getpid()}-1"])
+        self.assertEqual((old / "counts").read_text(), "old\n")
+
+    def test_bash_and_the_worker_name_the_same_cache(self):
+        base = Path(os.path.realpath(self.base))
+        names = ["plain", "two words", "-rf", "--", "new\nline", "tab\there", "star*", "jour[n]al",
+                 "quo'te\"s", "$(touch injected)", "`touch injected`", "caf\u00e9", "x" * 200,
+                 "/".join(["d" * 100] * 6)]
+        roots = [base / name for name in names]
+        for root in roots:
+            root.mkdir(parents=True)
+        try:
+            os.mkdir(os.fsencode(base) + b"/caf\xe9")
+            roots.append(Path(os.fsdecode(os.fsencode(base) + b"/caf\xe9")))
+        except OSError:
+            pass  # this file system refuses a name that is not UTF-8
+        (base / "link").symlink_to(base / "two words")
+        script = r"""
+            source "$1"
+            shift
+            PATH=$DIGEST_PATH
+            for directory in "$@"; do
+                quire_prompt_cache "$directory" || exit
+                builtin printf '\0'
+            done
+        """
+        for locale_name in ("C", "en_US.UTF-8"):
+            env = dict(os.environ, LC_ALL=locale_name, DIGEST_PATH=self.digest_only_path())
+            status, output, errors = self.bash(script, *map(os.fsencode, roots), env=env)
+            self.assertEqual((status, errors), (0, ""))
+            named = output.split("\n\0")[:-1]
+            self.assertEqual(named, [str(self.cache_of(root)) for root in roots])
+            self.assertEqual(named, [str(refresh.cache_dir(root)) for root in roots])
+        # One directory name each, whatever the path holds, and no two alike.
+        self.assertEqual(len(set(named)), len(roots))
+        for name in named:
+            self.assertRegex(name, rf"\A{self.cache_home}/quire/[0-9a-f]{{64}}\Z")
+        self.assertFalse(list(base.rglob("injected")))
+        # Either command alone gives the same names. The second is used
+        # only where the first is missing.
+        for tool in ("sha256sum", "shasum"):
+            found = shutil.which(tool)
+            if found:
+                only = self.base / f"only {tool}"
+                only.mkdir()
+                (only / tool).symlink_to(found)
+                with self.subTest(tool=tool):
+                    status, output, errors = self.bash(script, *map(os.fsencode, roots),
+                                                       env=dict(env, DIGEST_PATH=str(only)))
+                    self.assertEqual((status, errors, output.split("\n\0")[:-1]), (0, "", named))
+        # A symlink, a trailing slash and a relative name reach the same cache.
+        for spelling in (base / "link", f"{base}/two words/", "two words", "./two words/../link", "link/."):
+            with self.subTest(spelling=spelling):
+                self.assertEqual(self.bash(script, spelling, env=env)[1], named[1] + "\n\0")
+                self.assertEqual(str(refresh.cache_dir(self.base / spelling)), named[1])
+        # `..` comes off the name before symlinks are resolved, as it does
+        # for the worker and at registration, so all three name one cache.
+        (base / "outer/inner").mkdir(parents=True)
+        (base / "into").symlink_to(base / "outer/inner")
+        self.assertEqual(self.bash(script, "into/..", env=env)[1], str(self.cache_of(base)) + "\n\0")
+        self.assertNotEqual(self.cache_of(base), self.cache_of(base / "outer"))
+        (base / "quire.toml").write_text('[inf]\npath="infra"\nvisibility="always"\n')
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", "into/.."], cwd=base, check=True, timeout=5)
+        status, output, errors = self.bash(r"""
+            source "$1"
+            quire_prompt_enable into/..
+            printf '%s|%s|%s' "$QUIRE_PROMPT" "${_QUIRE_PROMPT_DIRS[0]}" "${_QUIRE_PROMPT_CACHE[0]}"
+        """, env=dict(env, PWD=str(base)))
+        self.assertEqual((status, output, errors), (0, f"[inf 1] |{base}|{self.cache_of(base)}", ""))
+        self.assertTrue((self.cache_of(base) / "counts").is_file())
+        # A newline that ends a name is part of it.
+        (base / "ends\n").mkdir()
+        self.assertEqual(self.bash(script, base / "ends\n", env=env)[1],
+                         str(self.cache_of(base / "ends\n")) + "\n\0")
+        self.assertNotEqual(self.cache_of(base / "ends\n"), self.cache_of(base / "ends"))
+        # A sha256sum that fails, or prints something that is no digest,
+        # leaves the name to shasum. Functions named like the builtins and
+        # the commands change nothing.
+        if shutil.which("shasum"):
+            for number, stub in enumerate(("exit 1", "echo 'usage: sha256sum'", "shasum -a 256 | tr a-f A-F")):
+                tools = self.base / f"stub {number}"
+                tools.mkdir()
+                (tools / "sha256sum").write_text(f"#!/bin/sh\n{stub}\n")
+                (tools / "sha256sum").chmod(0o700)
+                with self.subTest(stub=stub):
+                    path = f"{tools}{os.pathsep}{os.environ['PATH']}"
+                    self.assertEqual(self.bash(script, base / "plain", env=dict(env, DIGEST_PATH=path)),
+                                     (0, named[0] + "\n\0", ""))
+        wrapped = r"""
+            printf() { echo wrapped; }
+            sha256sum() { echo wrapped; }
+            shasum() { echo wrapped; }
+        """ + script
+        self.assertEqual(self.bash(wrapped, base / "plain", env=env), (0, named[0] + "\n\0", ""))
+        # The name is taken from the bytes of the path, valid text or not.
+        raw = b"/caf\xe9/\xff\n-x "
+        status, output, errors = self.bash(r"""source "$1"; _quire_prompt_cache "$2" """, raw)
+        self.assertEqual((status, output, errors),
+                         (0, f"{self.cache_home}/quire/{hashlib.sha256(raw).hexdigest()}\n", ""))
+        with patch.object(refresh.os.path, "realpath", return_value=os.fsdecode(raw)):
+            self.assertEqual(refresh.cache_dir("/any").name, hashlib.sha256(raw).hexdigest())
+        # A shell with neither command registers nothing and starts no worker.
+        self.install_test_python()
+        (base / "plain/quire.toml").write_text('[inf]\nvisibility="always"\n')
+        status, output, errors = self.bash(r"""
+            source "$1"
+            unset PROMPT_COMMAND
+            PATH=/nonexistent
+            quire_prompt_cache "$2"; echo "cache=$?"
+            for mode in '' --watch; do
+                quire_prompt_enable "$2" $mode; echo "enable=$? hooks=${PROMPT_COMMAND[*]-} badges=${_QUIRE_PROMPT_DIRS[*]-}"
+            done
+        """, base / "plain", env=dict(os.environ, HOME=str(self.base)))
+        self.assertEqual(output, "cache=1\nenable=1 hooks= badges=\nenable=1 hooks= badges=\n")
+        self.assertEqual(errors, "Naming the prompt cache needs sha256sum or shasum.\n" * 3)
+        self.assertFalse(list((base / "plain").glob("*.running")))
+        for bad in ("", "-"):
+            self.assertEqual(self.bash('source "$1"; quire_prompt_cache "$2"', bad)[0], 2)
+        self.assertEqual(self.bash('source "$1"; quire_prompt_cache "$2" extra', base)[0], 2)
+        self.assertEqual(self.bash('source "$1"; quire_prompt_cache "$2" 2>/dev/null', base / "absent")[0], 1)
+
+    def test_journals_refreshed_together_keep_separate_caches(self):
+        base = Path(os.path.realpath(self.base))
+        roots = [base / name for name in ("infra", "garden", "context")]
+        # One journal's name is the start of another's, and one sits inside another.
+        roots += [base / "infra2", base / "infra/projects"]
+        for root in roots[3:]:
+            shutil.copytree(base / "garden", root, dirs_exist_ok=True)
+        for number, root in enumerate(roots):
+            (root / "quire.toml").write_text(f'[j{number}]\nvisibility="always"\n')
+            subprocess.run([sys.executable, "-B", HERE / "refresh.py", root], check=True, timeout=5)
+        caches = [self.cache_of(root) for root in roots]
+        self.assertEqual(len(set(caches)), len(roots))
+        for number, (root, cache) in enumerate(zip(roots, caches)):
+            self.assertEqual((cache / "counts").read_text().split("\t")[:3], [str(root), "always", f"j{number}"])
+        self.assertEqual(sorted(path.name for path in (self.cache_home / "quire").iterdir()),
+                         sorted(cache.name for cache in [self.cache, *caches]))
+
+    def test_cache_home_follows_xdg_then_home(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        home, other = self.base / "home dir", self.base / "other caches"
+        home.mkdir()
+        name = self.cache_of(root).name
+        show = r"""
+            source "$1"
+            quire_prompt_cache "$2"
+            quire_prompt_enable "$2" || exit
+            printf '%s' "$QUIRE_PROMPT"
+        """
+        bare = {key: value for key, value in os.environ.items() if key not in ("XDG_CACHE_HOME", "HOME")}
+        for setting, expected in [
+            ({"XDG_CACHE_HOME": str(other)}, other),
+            ({"XDG_CACHE_HOME": f"{other}/"}, other),
+            ({}, home / ".cache"),
+            ({"XDG_CACHE_HOME": ""}, home / ".cache"),
+            # A relative value is not a cache home, as the XDG specification has it.
+            ({"XDG_CACHE_HOME": "relative caches"}, home / ".cache"),
+            ({"XDG_CACHE_HOME": "~/caches"}, home / ".cache"),
+            ({"XDG_CACHE_HOME": "./caches"}, home / ".cache"),
+        ]:
+            with self.subTest(setting=setting):
+                env = dict(bare, HOME=str(home), **setting)
+                cache = expected / "quire" / name
+                result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root], cwd=self.base, env=env,
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertTrue((cache / "counts").is_file())
+                status, output, errors = self.bash(show, root, env=env)
+                self.assertEqual((status, errors), (0, ""))
+                self.assertEqual(output.replace("//", "/"), f"{cache}\n[gdn 1] ")
+                (cache / "counts").unlink()
+        self.assertEqual(sorted(path.name for path in self.base.iterdir() if "caches" in path.name), ["other caches"])
+        self.assertFalse((home / "caches").exists())
+        # With no absolute HOME either there is nowhere to keep a cache.
+        for setting in ({}, {"HOME": ""}, {"HOME": "home dir"}, {"HOME": "home dir", "XDG_CACHE_HOME": "caches"}):
+            with self.subTest(setting=setting):
+                env = dict(bare, **setting)
+                for mode in ([], ["--watch"], ["--diagnose"]):
+                    result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode], cwd=self.base,
+                                            env=env, capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("cannot use the cache", result.stderr)
+                    self.assertIn("set HOME or XDG_CACHE_HOME to an absolute path", result.stderr)
+                status, output, errors = self.bash(r"""
+                    source "$1"
+                    unset PROMPT_COMMAND
+                    quire_prompt_cache "$2"; echo "cache=$?"
+                    quire_prompt_enable "$2"
+                    echo "enable=$? hooks=${PROMPT_COMMAND[*]-} badges=${_QUIRE_PROMPT_DIRS[*]-}"
+                """, root, env=env)
+                self.assertEqual(output, "cache=1\nenable=1 hooks= badges=\n")
+                self.assertEqual(errors.count("set HOME or XDG_CACHE_HOME to an absolute path"), 2)
+        self.assertFalse((self.base / "home dir/.cache/quire" / name / "counts").exists())
+        self.assertFalse((self.base / "caches").exists())
+
+    def test_shell_reads_the_cache_home_it_registered_with(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        other = self.base / "other caches"
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", root], check=True, timeout=5)
+        script = r"""
+            source "$1"
+            quire_prompt_enable "$2"
+            printf '%s|' "$QUIRE_PROMPT"
+            # The directory was named at registration. The hook does not name it again.
+            XDG_CACHE_HOME=$3
+            quire_prompt_update
+            printf '%s|' "$QUIRE_PROMPT"
+            quire_prompt_enable "$2"
+            printf '%s' "$QUIRE_PROMPT"
+        """
+        # A refresh under another cache home writes where this shell does not look.
+        self.assertEqual(self.bash(script, root, other)[1], "[gdn 1] |[gdn 1] |")
+        env = dict(os.environ, XDG_CACHE_HOME=str(other))
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", root], check=True, timeout=5, env=env)
+        (root / "inbox.md").write_text("- new\n")
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", root], check=True, timeout=5)
+        self.assertEqual(self.bash(script, root, other)[1], "[gdn 1 inbox:1] |[gdn 1 inbox:1] |[gdn 1] ")
+
+    def test_reader_ignores_a_cache_behind_a_symlink(self):
+        self.config.write_text('[inf]\nvisibility="always"\n')
+        self.counts.write_text("/\talways\tinf\t1\t0\t-\t9999999999\n")
+        self.assertEqual(self.render(), "[inf 1] > ")
+        # A file the worker replaced is a regular file in a real directory.
+        elsewhere = self.cache_home / "quire/elsewhere"
+        self.counts.rename(self.cache / "kept")
+        self.counts.symlink_to(self.cache / "kept")
+        self.assertEqual(self.render(), "> ")
+        self.counts.unlink()
+        (self.cache / "kept").rename(self.counts)
+        self.cache.rename(elsewhere)
+        self.cache.symlink_to(elsewhere)
+        self.assertEqual(self.render(), "> ")
+        self.cache.unlink()
+        elsewhere.rename(self.cache)
+        self.assertEqual(self.render(), "[inf 1] > ")
+        # Nor is Quire's own directory above it, which the worker refuses too.
+        quire, moved = self.cache_home / "quire", self.cache_home / "moved"
+        quire.rename(moved)
+        quire.symlink_to(moved)
+        self.assertEqual(self.render(), "> ")
+        quire.unlink()
+        moved.rename(quire)
+        self.assertEqual(self.render(), "[inf 1] > ")
+        self.counts.chmod(0)
+        if os.geteuid():
+            self.assertEqual(self.render(), "> ")
+
+    def test_watcher_exits_when_its_journal_resolves_elsewhere(self):
+        link = self.base / "link"
+        for name in ("infra", "garden"):
+            (self.base / name / "quire.toml").write_text(f'[{name}]\nvisibility="always"\n')
+        link.symlink_to(self.base / "infra")
+
+        def repoint():
+            link.unlink()
+            link.symlink_to(self.base / "garden")
+
+        self.watch_cycles(link, repoint)
+        infra, garden = self.cache_of(self.base / "infra"), self.cache_of(self.base / "garden")
+        self.assertIn("\tinfra\t", (infra / "counts").read_text())
+        self.assertIn("exit: the journal's resolved path changed", (infra / "log").read_text())
+        self.assertFalse((infra / "stop").exists())
+        # The other journal's cache is left to a worker of its own, and is
+        # not even created.
+        self.assertFalse(garden.exists())
 
     def test_watcher_exits_when_its_cache_becomes_a_symlink(self):
         self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
@@ -1406,8 +1923,8 @@ PY
 import os
 from pathlib import Path
 Path('upgraded').write_text(str(os.getpid()))
-Path('.cache/quire/stop').touch()
-""" + source)
+Path(%r).touch()
+""" % str(self.cache / "stop") + source)
                 self.assertEqual(worker.wait(timeout=8), 0)
                 self.assertEqual((self.base / "upgraded").read_text(), str(worker.pid))
             finally:
@@ -1440,13 +1957,13 @@ Path('latest.py').replace('refresh.py')
                 (self.base / "latest.py").write_text("""
 import fcntl, os
 from pathlib import Path
-with open('.cache/quire/lock') as probe:
+with open(%r) as probe:
     try:
         fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         Path('upgraded').write_text(str(os.getpid()))
-Path('.cache/quire/stop').touch()
-""" + source)
+Path(%r).touch()
+""" % (str(self.cache / "lock"), str(self.cache / "stop")) + source)
                 updated.replace(script)
                 fcntl.flock(registration, fcntl.LOCK_UN)
                 self.assertEqual(worker.wait(timeout=5), 0)
@@ -1485,7 +2002,7 @@ Path('.cache/quire/stop').touch()
                         self.assertEqual(refresh.active_shells(self.cache), [marker.name])
                 finally:
                     time.tzset()
-                self.assertFalse(refresh.active_shells(self.base / "garden"))
+                self.assertFalse(refresh.active_shells(self.cache_of(self.base / "garden")))
             finally:
                 shell.terminate()
         self.assertFalse(refresh.active_shells(self.cache))
@@ -1510,11 +2027,11 @@ Path('.cache/quire/stop').touch()
     def test_two_shells_share_a_worker_until_the_last_one_leaves(self):
         root = self.base / "garden"
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
-        cache = root / ".cache/quire"
+        cache = self.cache_of(root)
         self.install_test_python()
         script = r"""
             source "$1/prompt.sh"
-            PATH=/nonexistent
+            PATH=$DIGEST_PATH
             quire_prompt_enable "$2" --watch || exit 1
             read -r _ || true
         """
@@ -1525,7 +2042,7 @@ Path('.cache/quire/stop').touch()
                 ["bash", "--norc", "-c", script, "test", HERE, root], cwd=self.base,
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                 env=dict(os.environ, HOME=str(self.base), TEST_PYTHON=sys.executable, EXIT_MARKER=name,
-                         TEST_LOCAL_SECONDS="0.1", TEST_IDLE_SECONDS="0.6"))
+                         TEST_LOCAL_SECONDS="0.1", TEST_IDLE_SECONDS="0.6", DIGEST_PATH=self.digest_only_path()))
             self.wait_for(lambda: list(cache.glob(f"shell-{shells[name].pid}-*")), f"shell {name} to register")
 
         def close_shell(name):
@@ -1598,7 +2115,7 @@ Path('.cache/quire/stop').touch()
             pid = None
         try:
             if pid:
-                (root / ".cache/quire/stop").touch()
+                (self.cache_of(root) / "stop").touch()
             self.wait_for(lambda: not list(root.glob("*.running")), "the worker to stop")
         except (OSError, AssertionError):
             # Only a worker that is still the one recorded here is ours to kill.
@@ -1617,14 +2134,14 @@ Path('.cache/quire/stop').touch()
     def test_launcher_reports_a_watcher_that_cannot_start(self):
         root = self.base / "garden"
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
-        cache = root / ".cache/quire"
+        cache = self.cache_of(root)
         self.install_test_python()
         target = self.base / "target"
         target.mkdir()
 
         def symlinked():
-            (root / ".cache").symlink_to(target)
-            return lambda: (root / ".cache").unlink()
+            cache.symlink_to(target)
+            return cache.unlink
 
         def read_only():
             # The lock files exist, so nothing is written until the shell registers.
@@ -1655,7 +2172,7 @@ Path('.cache/quire/stop').touch()
                     result = self.launch(enable, root)
                     self.assertEqual(result.stdout, "status=1 hooks=existing badges= PS1=> \n")
                     self.assertIn("cannot use the cache", result.stderr)
-                    self.assertIn(".cache", result.stderr)
+                    self.assertIn(str(cache), result.stderr)
                     result = self.launch(add, root)
                     self.assertEqual(result.stdout, "status=3 command=function\n")
                     self.assertIn("cannot use the cache", result.stderr)
@@ -1671,7 +2188,7 @@ Path('.cache/quire/stop').touch()
     def test_launcher_reports_bad_config_and_the_worker_waits_for_a_repair(self):
         root = self.base / "garden"
         (root / "quire.toml").write_text("[bad\nvisibility=")
-        cache = root / ".cache/quire"
+        cache = self.cache_of(root)
         self.install_test_python()
         self.addCleanup(self.stop_test_worker, root)
         script = r"""
@@ -1680,7 +2197,7 @@ Path('.cache/quire/stop').touch()
             quire_prompt_enable "$2" --watch
             echo "status=$? hooks=${PROMPT_COMMAND[*]}"
             until [[ -s $2/first.running ]]; do sleep 0.03; done
-            markers=("$2/.cache/quire/shell-$BASHPID-"*)
+            markers=("$(quire_prompt_cache "$2")/shell-$BASHPID-"*)
             [[ -f ${markers[0]} ]] && echo registered
         """
         result = self.launch(script, root)
@@ -1703,7 +2220,7 @@ Path('.cache/quire/stop').touch()
         root = self.base / "garden"
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n[one]\nvisibility="x"\n'
                                          '[two]\nvisibility="always"\ncolour="red"\n')
-        cache = root / ".cache/quire"
+        cache = self.cache_of(root)
         self.install_test_python()
         self.addCleanup(self.stop_test_worker, root)
         script = r"""
@@ -1833,10 +2350,8 @@ Path('.cache/quire/stop').touch()
 
     def test_changed_tracker_settings_discard_the_stored_count(self):
         todoist = '[inf]\npath="infra"\nvisibility="always"\ntodoist="home"\n'
-        (self.base / "infra/.cache").mkdir()
-        (self.base / "garden/.cache").mkdir()
         asana = f"overdue=4\nchecked={int(time.time())}\n"
-        (self.base / "infra/.cache/asana").write_text(asana)
+        self.asana_file("infra").write_text(asana)
         down = FileNotFoundError()
         for first, changed, unknown in [
             (todoist, todoist.replace("home", "work"), "t?"),
@@ -1853,9 +2368,9 @@ Path('.cache/quire/stop').touch()
                 self.restart([unknown])
                 # The stored count still belongs to the first setting.
                 self.config.write_text(first)
-                (self.base / "infra/.cache/asana").unlink()
+                self.asana_file("infra").unlink()
                 self.restart([badge + "~"])
-                (self.base / "infra/.cache/asana").write_text(asana)
+                self.asana_file("infra").write_text(asana)
                 (self.cache / "tracker-inf").unlink()
 
         # A running worker drops the count as well when the setting changes.
@@ -1868,8 +2383,7 @@ Path('.cache/quire/stop').touch()
 
     def test_tracker_state_is_written_sparingly_and_read_late(self):
         self.config.write_text('[ctx]\npath="context"\nvisibility="always"\nasana=true\n')
-        (self.base / "context/.cache").mkdir()
-        asana = self.base / "context/.cache/asana"
+        asana = self.asana_file("context")
         state = self.cache / "tracker-ctx"
         start = 1_800_000_000
         now = start
@@ -2014,9 +2528,8 @@ Path('.cache/quire/stop').touch()
             issues = "owner/skip"
         """)
         self.assertEqual(self.render(), "> ")
-        (self.base / "context/.cache").mkdir()
         checked = time.strftime("%Y-%m-%d %H:%M")
-        (self.base / "context/.cache/asana").write_text(f"open=11\noverdue=4\nchecked={checked}\n")
+        self.asana_file("context").write_text(f"open=11\noverdue=4\nchecked={checked}\n")
         self.query.side_effect = [
             {"sections": [{"results": [{"id": "1"}]}, {"results": [{"id": "1"}, {"id": "2"}]}]},
             {"incomplete_results": False, "total_count": 3},
@@ -2036,7 +2549,7 @@ Path('.cache/quire/stop').touch()
         result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root],
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
-        return (root / ".cache/quire/counts").read_text().split("\t")[3:5]
+        return (self.cache_of(root) / "counts").read_text().split("\t")[3:5]
 
     def test_counts_split_on_newlines_like_the_commands(self):
         root = self.base / "garden"
@@ -2106,8 +2619,7 @@ Path('.cache/quire/stop').touch()
         self.assertEqual(result.returncode, 2)
         self.assertIn("quire.toml", result.stderr)
         trackers = self.configure('[ctx]\npath="context"\nvisibility="always"\nasana=true')
-        (self.base / "context/.cache").mkdir()
-        os.mkfifo(self.base / "context/.cache/asana")
+        os.mkfifo(self.asana_file("context"))
         refresh.refresh(trackers, self.cache)
         self.assertIn("\ta?\t", self.counts.read_text())
 
@@ -2122,10 +2634,9 @@ Path('.cache/quire/stop').touch()
                 self.skipTest("no zone data for America/New_York")
         self.config.write_text('[ctx]\npath="context"\nvisibility="always"\nasana=true')
         ((quire,), _) = refresh.load(self.config)
-        (self.base / "context/.cache").mkdir()
 
         def badge(checked, now):
-            (self.base / "context/.cache/asana").write_text(f"overdue=4\nchecked={checked}\n")
+            self.asana_file("context").write_text(f"overdue=4\nchecked={checked}\n")
             with worker_clock(time=lambda: now):
                 return refresh.Tracker(quire).read()
 
@@ -2201,26 +2712,24 @@ Path('.cache/quire/stop').touch()
         with self.assertRaises(ValueError):
             self.configure('[inf]\nvisibility="always"\ngit="false"')
 
-    def test_cache_hides_itself_from_git_status(self):
+    def test_refresh_leaves_the_journal_as_git_has_it(self):
         root = self.base / "garden"
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
         self.journal_command(root, "git", "init", "-q")
         self.journal_command(root, "git", "add", ".")
         self.journal_command(root, "git", "commit", "-qm", "Journal")
-        self.assertFalse((root / ".gitignore").exists())
+        before = sorted(path.name for path in root.iterdir())
         for _ in range(2):
             subprocess.run([sys.executable, "-B", HERE / "refresh.py", root], check=True, timeout=5)
-            self.assertEqual((root / ".cache/quire/counts").read_text().rstrip("\n").split("\t")[8], "0")
-        self.assertEqual((root / ".cache/quire/.gitignore").read_text(), "*\n")
-        self.assertFalse((root / ".gitignore").exists())
+            self.assertEqual((self.cache_of(root) / "counts").read_text().rstrip("\n").split("\t")[8], "0")
+        # The cache is outside the journal, so there is nothing to ignore.
+        self.assertEqual(sorted(path.name for path in root.iterdir()), before)
+        self.assertEqual(sorted(path.name for path in self.cache_of(root).iterdir()),
+                         ["counts", "lock", "registration"])
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         status = subprocess.check_output(
-            ["git", "status", "--porcelain", "--untracked-files=all"], cwd=root, env=env, text=True)
+            ["git", "status", "--porcelain", "--untracked-files=all", "--ignored"], cwd=root, env=env, text=True)
         self.assertEqual(status, "")
-        # Other files under .cache stay visible. Only Quire's directory is hidden.
-        (root / ".cache/asana").write_text("overdue=1\n")
-        status = subprocess.check_output(["git", "status", "--porcelain"], cwd=root, env=env, text=True)
-        self.assertEqual(status, "?? .cache/\n")
 
     def test_git_requires_a_committed_journal_root(self):
         trackers = self.configure('[inf]\npath="infra"\nvisibility="always"')
@@ -2775,6 +3284,7 @@ Path('.cache/quire/stop').touch()
         script = """
             source "$1/prompt.sh"
             _QUIRE_PROMPT_DIRS=("$2")
+            _QUIRE_PROMPT_CACHE=("$5")
             PS1='${QUIRE_PROMPT}'
             for name in $4; do
                 case $3 in
@@ -2784,7 +3294,7 @@ Path('.cache/quire/stop').touch()
                 esac
             done
             QUIRE_PROMPT=
-            _quire_prompt_read "$2/.cache/quire/counts" ""
+            _quire_prompt_read "$5/counts" ""
             printf '%s|' "$QUIRE_PROMPT"
             quire_prompt_update 31 32 33
             printf '%s|' "$QUIRE_PROMPT"
@@ -2795,8 +3305,8 @@ Path('.cache/quire/stop').touch()
         expected = (coloured("2", "[inf 3]") + coloured("33", "[inf 3 inbox:2]") + coloured("31", "[inf 3 ~]"))
         for kind in ("plain", "readonly", "integer"):
             with self.subTest(kind=kind):
-                result = subprocess.run(["bash", "--norc", "-c", script, "test", HERE, self.base, kind, names],
-                                        capture_output=True, text=True, check=True)
+                result = subprocess.run(["bash", "--norc", "-c", script, "test", HERE, self.base, kind, names,
+                                         self.cache], capture_output=True, text=True, check=True)
                 self.assertEqual((result.stdout, result.stderr), (f"{plain}|{plain}|{expected}", ""))
 
     def test_invalid_cache_data(self):

@@ -24,7 +24,7 @@ A journal holds the user's notes, local instructions and optional prompt configu
 
 ## Optional prompt
 
-- Pick a unique label such as `gdn`. Run `~/src/quire/prompt/install ~/garden gdn` with the actual directory and label. This creates only `quire.toml` at the journal root. Preserve existing settings and ensure `.cache/` is ignored.
+- Pick a unique label such as `gdn`. Run `~/src/quire/prompt/install ~/garden gdn` with the actual directory and label. This creates only `quire.toml` at the journal root. Preserve existing settings. The badge cache is kept outside the journal.
 - Follow the [prompt guide](../prompt/README.md) for visibility and tracker settings. Default to local counts. Keep external access and watcher startup opt-in.
 - Add `--prompt` to the chosen registration for cached badges or `--watch` for automatic refreshes. For badges alone, use `quire_prompt_enable ~/garden`. A loop can register multiple directories in display order.
 
