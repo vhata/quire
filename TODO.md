@@ -114,19 +114,3 @@ written, and that journal's badges never refresh.
 Reproduce it on Linux first. Then skip or report the entry the way an
 unencodable resolved path is handled, and name it in `--diagnose`. Test that
 the other journals in the same worker still refresh.
-
-### Q40 — A long private key block with no blank line can pass the secret scan
-
-Security, low. Reported in the review of the two-run scan (Q33) and not
-reproduced since. [scan](bin/scan) feeds Gitleaks the whole input and then
-overlapping parts of at most 24,000 bytes. Gitleaks' own private key rule
-needs the header and the end of the block in one piece, and it cuts its
-input about 25,000 bytes after the last blank line. A key block longer than
-that with no blank line inside it can therefore fit neither run. Ordinary
-RSA and Ed25519 keys are far shorter, so this needs an unusual or padded
-file.
-
-Add a rule to [the journal Gitleaks configuration](journal-hooks/gitleaks.toml) that matches
-the `BEGIN ... PRIVATE KEY` header alone, so the length of the block stops
-mattering. Test with a block of 60,000 bytes and check that the header in
-documentation examples is allowlisted or reworded.
