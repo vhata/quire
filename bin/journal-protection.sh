@@ -26,10 +26,19 @@ journal_protection() {
         return $(( protected ? 1 : 3 ))
     fi
     (( protected )) || return 0
+    expected=$(< "$bin/journal-hook")
     if [[ ! $used -ef $own ]]; then
-        echo 'Warning: the Quire hooks in this journal do not run, so commits are not checked for secrets.'
-        printf 'Git reads hooks from %s\n' "$used"
-        printf 'Run "%s protect". It repairs the setting or names the one to remove.\n' "$name"
+        # A copied journal still names the hooks of the one it came from.
+        if [[ -x $used/pre-commit && -x $used/commit-msg && $(< "$used/pre-commit") == "$expected" &&
+              $(< "$used/commit-msg") == "$expected" ]]; then
+            echo 'Warning: this journal borrows the Quire hooks of another directory, so commits are checked only while those exist.'
+            printf 'Git reads hooks from %s\n' "$used"
+            printf 'Run "%s protect" to give this journal its own.\n' "$name"
+        else
+            echo 'Warning: the Quire hooks in this journal do not run, so commits are not checked for secrets.'
+            printf 'Git reads hooks from %s\n' "$used"
+            printf 'Run "%s protect". It repairs the setting or names the one to remove.\n' "$name"
+        fi
         return 1
     fi
     # Git looks for a relative path in whatever it takes for the working
@@ -41,7 +50,6 @@ journal_protection() {
         printf 'Run "%s protect" to repair it.\n' "$name"
         return 1
     fi
-    expected=$(< "$bin/journal-hook")
     for hook in pre-commit commit-msg; do
         if [[ ! -f $own/$hook || ! -x $own/$hook || $(< "$own/$hook") != "$expected" ]]; then
             printf 'Warning: the Quire %s hook in this journal is missing or changed, so commits are not fully checked.\n' "$hook"

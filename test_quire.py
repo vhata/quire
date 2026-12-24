@@ -869,7 +869,13 @@ exec '{real}' "$@"
         # A copy still names the original's hooks, which run while they exist.
         copy = self.base / "copy"
         shutil.copytree(root, copy)
-        self.assert_unprotected(copy, "the Quire hooks in this journal do not run")
+        self.assert_unprotected(copy, "this journal borrows the Quire hooks of another directory",
+                                f"Git reads hooks from {(root / '.git/hooks').resolve()}",
+                                'to give this journal its own')
+        self.assertNotIn("do not run", self.run_quire(TOOLKIT, copy, "todo").stderr)
+        self.stage(copy, "note.md", token + "\n")
+        self.assert_commit_blocked(copy, token)
+        self.command(copy, "git", "reset", "-q", "--hard")
         self.assertIn("Enabled secret checks", self.run_quire(TOOLKIT, copy, "protect").stdout)
         self.assertEqual(self.run_quire(TOOLKIT, copy, "todo").stderr, "")
         # Another repository's hooks directory without Quire's hooks is left alone.
@@ -919,6 +925,12 @@ exec '{real}' "$@"
         failed = self.run_quire(TOOLKIT, root, "protect")
         self.assertEqual((failed.returncode, failed.stdout), (1, ""))
         self.assertIn(f"Git still reads hooks from {self.base}/shared hooks", failed.stderr)
+
+        # A relative path to the right directory is not enough either.
+        self.command(root, "git", "config", "--worktree", "core.hooksPath", ".git/hooks")
+        failed = self.run_quire(TOOLKIT, root, "protect")
+        self.assertEqual((failed.returncode, failed.stdout), (1, ""))
+        self.assertIn("Git still reads hooks from .git/hooks,", failed.stderr)
 
     def test_protect_is_idempotent_and_repairs_its_own_hooks(self):
         root = self.first
@@ -1011,6 +1023,11 @@ exec '{real}' "$@"
         self.assertEqual(shown.returncode, 0)
         self.assertIn("Visit custom", shown.stdout)
         self.assertIn("Correct or unset it", shown.stderr)
+        # protect has not been run here, so a capture still scans its line and commits.
+        captured = self.run_quire(TOOLKIT, root, "dump", "still captured")
+        self.assertEqual(captured.returncode, 0, captured.stderr)
+        self.assertIn("Correct or unset it", captured.stderr)
+        self.assertEqual(self.command(root, "git", "log", "-1", "--format=%s"), "Inbox: still captured\n")
         refused = self.run_quire(TOOLKIT, root, "protect")
         self.assertEqual(refused.returncode, 1)
         self.assertIn("configured Git hooks path", refused.stderr)
