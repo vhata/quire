@@ -67,13 +67,13 @@ badge configured through a symlink to it, no mark.
 ### Q44 — A badge left out for its path does not change the exit status
 
 Low. Found while fixing Q41. A one-time refresh and `--diagnose` in
-[refresh.py](prompt/refresh.py) exit with 1 when a section of `quire.toml`
+[refresh.py](prompt/refresh.py) exit with 3 when a section of `quire.toml`
 is invalid, but with 0 when an entry is left out because the cache file
 cannot encode its path. In both cases a configured badge is missing, and
 a script that checks the status hears of only one. `--diagnose` also
 prints the invalid sections on standard error and the unencodable entries
 on standard output.
 
-Decide whether an unencodable path should return 1 as well and go to
+Decide whether an unencodable path should return 3 as well and go to
 standard error. If so, change both commands, the tests that expect 0 in
 [test_prompt.py](prompt/test_prompt.py) and the two guides.

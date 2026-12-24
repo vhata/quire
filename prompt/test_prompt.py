@@ -399,7 +399,7 @@ class PromptTests(unittest.TestCase):
         for mode in ((), ("--diagnose",)):
             result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
                                     capture_output=True, text=True)
-            self.assertEqual(result.returncode, 1, mode)
+            self.assertEqual(result.returncode, 3, mode)
             self.assertNotIn("cannot load", result.stderr)
             self.assertIn("bad: unsupported path", result.stderr)
             self.assertNotIn("Configuration valid", result.stdout)
@@ -458,17 +458,17 @@ class PromptTests(unittest.TestCase):
             self.assertNotIn("good:", result.stderr)
             self.assertNotIn("cannot load", result.stderr)
 
-        # A one-time refresh writes the valid row and returns 1.
+        # A one-time refresh writes the valid row and returns 3.
         result = run()
-        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.returncode, 3, result.stderr)
         named(result)
         rows = [line.split("\t") for line in counts.read_text().splitlines()]
         self.assertEqual([row[2:5] for row in rows], [["good", "1", "0"]])
         # The diagnostic check names them, goes on to check the cache and
-        # returns 1 without refreshing.
+        # returns 3 without refreshing.
         counts.unlink()
         result = run("--diagnose")
-        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.returncode, 3, result.stderr)
         named(result)
         self.assertNotIn("Configuration valid", result.stdout)
         self.assertIn("Cache writable. No refresh is running.", result.stdout)
@@ -478,7 +478,7 @@ class PromptTests(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX)
             for mode in ((), ("--diagnose",)):
                 result = run(*mode)
-                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.returncode, 3, result.stderr)
                 named(result)
                 self.assertIn("already running", result.stderr)
         self.assertFalse(counts.exists())
@@ -486,7 +486,7 @@ class PromptTests(unittest.TestCase):
         counts.write_text("planted\n")
         (root / "quire.toml").write_text('[a]\nvisibility="never"\n[b]\nasana="yes"\nvisibility="always"\n')
         result = run()
-        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn("  a: invalid visibility\n", result.stderr)
         self.assertIn("  b: expected asana boolean or todoist filter name\n", result.stderr)
         self.assertEqual(counts.read_text(), "")
@@ -496,6 +496,18 @@ class PromptTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertIn("Configuration valid and cache writable.", result.stdout)
         self.assertEqual((run().returncode, counts.read_text().split("\t")[2]), (0, "good"))
+        # A false or empty value where a tracker goes means no tracker.
+        for value in ("false", "0", "0.0", "[]", "{}", '""'):
+            (root / "quire.toml").write_text(f'[good]\nvisibility="always"\nissues={value}\n')
+            result = run()
+            self.assertEqual((result.returncode, result.stderr), (0, ""), value)
+            self.assertEqual(counts.read_text().split("\t")[2:6], ["good", "1", "0", "-"], value)
+        # A failure that is not about a section has another status.
+        counts.unlink()
+        counts.mkdir()
+        result = run()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("show no badge", result.stderr)
 
     def test_errors_outside_one_section_fail_the_whole_file(self):
         root = self.base / "infra"
@@ -511,6 +523,14 @@ class PromptTests(unittest.TestCase):
             'good2 = [1]\n' + good: "'good2': expected a section",
             good + '[[more]]\nvisibility="always"\n': "'more': expected a section",
         }
+        # A dotted key or an inline table above the first header is a section.
+        for text in ('a.visibility="always"\n', 'a = {visibility="always"}\n'):
+            (root / "quire.toml").write_text(text + good)
+            result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual((result.returncode, result.stderr), (0, ""), text)
+            self.assertEqual([line.split("\t")[2] for line in counts.read_text().splitlines()], ["a", "good"])
+            counts.unlink()
         for text, message in files.items():
             (root / "quire.toml").write_text(text)
             for mode in ((), ("--diagnose",)):
@@ -537,6 +557,36 @@ class PromptTests(unittest.TestCase):
         lines = [line.split(" ", 3)[3] for line in (self.cache / "log").read_text().splitlines()]
         self.assertEqual(lines, ["config: left out bad and 1 section with an invalid label: "
                                  "invalid settings, which --diagnose names"])
+
+    def test_reports_of_invalid_sections_are_bounded(self):
+        # A label of valid form can be as long as the file allows, and a
+        # file under 1 MiB can hold many thousands of sections.
+        long = "a" * 3000
+        many = "".join(f'[s{number}]\nvisibility="x"\n' for number in range(50))
+        self.config.write_text(f'[inf]\npath="infra"\nvisibility="always"\n[{long}]\nvisibility="x"\n'
+                               f'["Not one"]\nvisibility="x"\n["Nor this"]\nvisibility="x"\n' + many)
+        quires, invalid = refresh.load(self.config)
+        self.assertEqual(([quire.label for quire in quires], len(invalid)), (["inf"], 53))
+        lines = refresh.invalid_lines(invalid)
+        self.assertEqual(len(lines), refresh.INVALID_SHOWN + 1)
+        self.assertEqual(lines[0], "a" * 40 + "...: invalid visibility")
+        self.assertEqual(lines[-1], f"and {53 - refresh.INVALID_SHOWN} more")
+        self.assertTrue(all(len(line) < 120 for line in lines), lines)
+        summary = refresh.invalid_summary(invalid)
+        self.assertTrue(summary.startswith("a" * 40 + "... s0 s1 "), summary)
+        self.assertTrue(summary.endswith(f"and {51 - refresh.INVALID_SHOWN} more "
+                                         "and 2 sections with an invalid label"), summary)
+        self.assertLess(len(summary), 300)
+        # The same bounds through the commands and the log.
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", self.base, "--diagnose"],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(len(result.stderr.splitlines()), refresh.INVALID_SHOWN + 2)
+        self.assertLess(len(result.stderr), 2000)
+        self.watch_cycles(self.base, lambda: None)
+        log = (self.cache / "log").read_text()
+        self.assertEqual(len(log.splitlines()), 1)
+        self.assertLess(len(log), 500)
 
     def test_journal_path_that_cannot_be_encoded_keeps_the_other_badges(self):
         # A directory whose name is not valid UTF-8 reaches the worker as a
@@ -1195,6 +1245,33 @@ PY
         left_out = "config: left out gdn: invalid settings, which --diagnose names"
         self.assertEqual([line.split(" at ")[0] for line in lines],
                          [left_out, "config: TOMLDecodeError", left_out])
+
+    def test_removed_or_hidden_section_is_asked_again_when_it_returns(self):
+        # Only an invalid section keeps its tracker. One that is taken out
+        # of the file or switched off is forgotten, as it always was.
+        inf = '[inf]\npath="infra"\nvisibility="always"\ntodoist="home"\n'
+        gdn = '[gdn]\npath="garden"\nvisibility="always"\n'
+        self.query.side_effect = lambda *args: [{"id": "1"}]
+        self.config.write_text(inf + gdn)
+
+        def cycle(labels, calls, text):
+            def step():
+                rows = [line.split("\t") for line in self.counts.read_text().splitlines()]
+                self.assertEqual([row[2] for row in rows], labels)
+                self.assertEqual(self.query.call_count, calls)
+                self.config.write_text(text)
+            return step
+
+        self.watch_cycles(
+            self.base,
+            cycle(["inf", "gdn"], 1, gdn),
+            cycle(["gdn"], 1, inf + gdn),
+            cycle(["inf", "gdn"], 2, inf.replace("always", "off") + gdn),
+            cycle(["gdn"], 2, inf + gdn),
+            cycle(["inf", "gdn"], 3, inf + gdn),
+            cycle(["inf", "gdn"], 3, inf + gdn),
+        )
+        self.assertFalse((self.cache / "log").exists())
 
     def test_upgrade_retries_incomplete_edits_and_failed_exec(self):
         script = self.base / "refresh.py"

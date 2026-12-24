@@ -331,20 +331,27 @@ superseded run. Local pushes never wait for these checks.
   tab, one the cache file cannot encode and one that would reach the line
   limit counted in bytes. A configured path with a NUL must make its
   section invalid: named by a one-time refresh and by `--diagnose`, which
-  return 1, logged once by a running worker and never written, while the
+  return 3, logged once by a running worker and never written, while the
   other row is refreshed. Nine kinds of invalid section in one file must
   each be listed with its reason by a one-time refresh and by
-  `--diagnose`, with and without the lock held, with status 1 and only
+  `--diagnose`, with and without the lock held, with status 3 and only
   the valid row written. A file whose sections are all invalid must be
   written empty. A line that is not TOML, a label defined twice, and a
   setting or an array outside a section must each fail the whole file
-  with status 2 and write nothing. An in-process watcher with a mocked
+  with status 2 and write nothing, while a dotted key and an inline table
+  above the first header must load as sections. A false or empty `issues`
+  of six types must load with no tracker, and a `counts` path that is a
+  directory must give status 1, not 3. A file with 53 invalid sections,
+  one under a 3,000-character label, must be reported in 21 short lines
+  and one short log line. An in-process watcher with a mocked
   Todoist follows one section through an edit: a second tracker beside
   the first, a line that is not TOML, an invalid filter name, the
   original text and a changed filter. The section must lose its row and
   cause no call while invalid, the other row must stay fresh, the
   unfinished line must pause both, the original text must bring the row
-  back without a call, and the changed filter must be asked once. The
+  back without a call, and the changed filter must be asked once. In
+  a second watcher, a section removed from the file or switched off, and
+  then put back, must be asked again. The
   log must hold one line for each change. A label that is not valid is
   shown in ASCII, cut short, and counted in the log instead of named. No
   test covers a `~user` path for a user that does not exist. An entry

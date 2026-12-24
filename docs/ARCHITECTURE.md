@@ -262,18 +262,22 @@ among them, end a line there.
 Configuration errors come in two kinds, and `load` decides which.
 
 - The file fails whole when it cannot be read as a set of sections: it is
-  unreadable, over 1 MiB, not UTF-8, not valid TOML, or holds a setting
-  or an array outside every section. The worker then polls nothing,
+  unreadable, over 1 MiB, not UTF-8, not valid TOML, or holds a top-level
+  value that is not a table: a plain setting or an array. The worker then
+  polls nothing,
   writes nothing and leaves its last rows to age to `~`. A line that is
   still being typed is rarely valid TOML, so an edit in progress stops
   every tracker call, including one to a tracker the user is removing. A
-  setting above the first header is what a deleted header leaves behind.
-  It belongs to no label, so there is no section to leave out. TOML
+  plain setting above the first header is what a deleted header leaves
+  behind. It belongs to no label, so there is no section to leave out. A
+  dotted key or an inline table there (`a.visibility = "always"`) is a
+  table like any other and loads as section `a`. TOML
   refuses a label defined twice, so two sections never share a label and
   no rule of Quire's is needed for that.
 - Any other error belongs to one section: a label, `visibility`, `path`
   or tracker setting that is not accepted, a missing `visibility`, or a
-  setting Quire does not know. That section is invalid. No row is written
+  setting Quire does not know. A false or empty `issues` of any type means
+  no tracker and is accepted. That section is invalid. No row is written
   for it and nothing is read or asked on its behalf: no journal file, no
   Git command, no commit check and no tracker. The other sections are
   refreshed as usual. A section with `visibility = "off"` is checked like
@@ -296,15 +300,23 @@ watcher writes one line to its log when the set of invalid sections
 changes. The log line gives valid labels only, counts the sections whose
 label is itself invalid and leaves the reasons out, because a label and a
 setting name are text from the file. The terminal shows such text in
-ASCII and cut to 40 characters.
+ASCII. Every report is bounded: a label or setting name is cut to 40
+characters, and the first 20 sections are named and the rest counted. A
+label of valid form has no length limit of its own, and a file under
+1 MiB can hold many thousands of sections, which the launcher would
+otherwise print in every new shell.
 
 A one-time refresh and `--diagnose` exit with 0 when every section is
-valid, 1 when at least one section is invalid and 2 when the file fails
-whole, the cache is unusable or the arguments are wrong. Status 1 from a
-one-time refresh means the rows of the valid sections were written,
-unless another refresh held the lock. Status 1 is also returned when the
-lock is held, so a script learns of invalid sections whether or not a
-watcher is running. The launcher returns 0 in all three cases.
+valid, 3 when at least one section is invalid and 2 when the file fails
+whole, the cache is unusable or the arguments are wrong. Status 1 is
+left to failures nobody planned for: Python exits with it after an
+uncaught exception, such as a `counts` path that cannot be replaced, so
+a status of their own keeps invalid sections apart from those. Status 3
+from a one-time refresh means the rows of the valid sections were
+written, unless another refresh held the lock. It is also returned when
+the lock is held, so a script learns of invalid sections whether or not
+a watcher is running. The launcher returns 0 for a valid file, for
+invalid sections and for a file that fails whole.
 
 Each enabled entry produces one tab-separated row with these fields in
 order, except an entry whose path cannot be encoded for the cache file.
@@ -566,7 +578,7 @@ checks cache write access. It lists the invalid sections, and the entries
 whose path the cache file cannot encode, before the probe, so a running
 watcher does not hide them. With an invalid section it carries on with
 the lock and cache checks, leaves `Configuration valid` out of its last
-line and exits with 1. It never registers a shell, polls trackers or
+line and exits with 3. It never registers a shell, polls trackers or
 replaces counts.
 
 ## Invariants

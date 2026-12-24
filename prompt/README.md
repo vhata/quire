@@ -81,7 +81,7 @@ Any other value, including `0` and an empty one, leaves the badges plain. Every 
 - The watcher keeps running after a failed cycle and records the failure in `~/garden/.cache/quire/log`. If the cache directory is removed, for example by `git clean -fdx`, the watcher recreates it on its next cycle. If a new watcher has already started there, the old one exits.
 - The worker refuses to run when `.cache` or `.cache/quire` is a symlink or is not a directory you own.
 - To stop early, remove the journal from the loop and run `touch ~/garden/.cache/quire/stop`. The watcher exits after the current refresh and sleep. Other journals continue refreshing.
-- For a one-time refresh, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden`. It exits with 0 after writing every badge, 1 after writing the valid sections and listing the [invalid ones](#invalid-sections), and 2 when it wrote nothing because `quire.toml` does not load or the cache is unusable.
+- For a one-time refresh, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden`. It exits with 0 after writing every badge, 3 after writing the valid sections and listing the [invalid ones](#invalid-sections), and 2 when it wrote nothing because `quire.toml` does not load or the cache is unusable. Status 1 is an unexpected failure, which prints a Python traceback.
 
 When upgrading from a version without automatic reload, stop the old worker once, wait for it to exit, then reload `shell.sh` and register each journal again with `--watch`.
 
@@ -97,7 +97,7 @@ quire_prompt_enable ~/garden --diagnose
 The check runs the worker's interpreter in the foreground, validates `quire.toml` and checks the cache locks. It prints errors in this terminal without starting a watcher, polling trackers or changing your prompt.
 
 - If it reports `cannot load`, correct the indicated configuration error. An existing watcher resumes polling after the fix. The check exits with 2.
-- If it lists [invalid sections](#invalid-sections), correct each one. The other badges keep refreshing meanwhile. The check goes on to the cache and the locks, then exits with 1. This list appears even while a watcher is running.
+- If it lists [invalid sections](#invalid-sections), correct each one. The other badges keep refreshing meanwhile. The check goes on to the cache and the locks, then exits with 3. This list appears even while a watcher is running.
 - If it says that no badge is written for a label because its path cannot be encoded, a directory in that path has a name that is not valid text in your locale. Rename the directory. The other badges are unaffected. This line appears even while a watcher is running, and the watcher notes the label in its log.
 - If it reports `cannot use the cache`, replace the symlink or file at the named path with a directory you own, or remove it and let the worker create one.
 - Read `~/garden/.cache/quire/log` for failures the watcher met while detached. Each line gives the time, the worker PID and the stage. A failure adds the exception type and, for file errors, the path. A badge left out adds its label. A line starting `config: left out` names the invalid sections without the reasons, which `--diagnose` gives.
@@ -109,18 +109,18 @@ The check runs the worker's interpreter in the foreground, validates `quire.toml
 
 Each section of [`quire.toml`](quire.toml.example) defines one badge and requires a `visibility` mode. Labels start with a lowercase letter and can contain lowercase letters and digits. The default `path = "."` reads the journal containing the file. For multiple badges, use a different `path` in each section. Relative paths use the configuration directory. You can also use `~/` or an absolute path. A path cannot hold a tab, newline, carriage return or NUL. Keep credentials out of this file.
 
-### Invalid sections
-
-A section with a label, `visibility`, `path` or tracker setting that Quire does not accept, with no `visibility`, or with a setting it does not know, is invalid. Its badge disappears at the next refresh and nothing is read or polled for it, including its tracker. The other sections keep refreshing. `--diagnose`, a one-time refresh and `--watch` registration each list every invalid section with the reason, and the watcher notes their labels in its log when the list changes. A section restored exactly as it was reuses its last tracker count until the next poll is due.
-
-The whole file fails, and every badge goes stale until it is repaired, when it is not valid TOML or holds a setting above the first section header. TOML does not allow two sections with the same label, so that fails the whole file as well.
-
 | Mode | When it appears |
 | --- | --- |
 | `always` | Every prompt, including zero open actions |
 | `local` | In this quire or its descendants, under a [name Quire knows](#journals-behind-symlinks) |
 | `attention` | Inbox items, a positive tracker count, Git marks, unchecked commits, missing data or stale counts |
 | `off` | Hidden and skipped by the worker |
+
+### Invalid sections
+
+A section with a label, `visibility`, `path` or tracker setting that Quire does not accept, with no `visibility`, or with a setting it does not know, is invalid. Its badge disappears at the next refresh and nothing is read or polled for it, including its tracker. The other sections keep refreshing. `--diagnose`, a one-time refresh and `--watch` registration each list the invalid sections with the reason, and the watcher notes their labels in its log when the list changes. A list names the first 20 and counts the rest, and shows the first 40 characters of a longer label. A false or empty value for `issues` means no tracker, as `asana = false` does. A section restored exactly as it was reuses its last tracker count until the next poll is due.
+
+The whole file fails, and every badge goes stale until it is repaired, when it is not valid TOML or holds a plain setting or an array that is in no section, such as `visibility = "always"` above the first header. A dotted key or inline table there, such as `gdn.visibility = "always"`, is TOML's other spelling of a section and counts as one. TOML does not allow two sections with the same label, so that fails the whole file as well.
 
 ### Journals behind symlinks
 

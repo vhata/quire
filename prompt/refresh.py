@@ -47,6 +47,11 @@ GIT_SECONDS = 5
 CHECK_STEADY = 10
 LABEL = "[a-z][a-z0-9]*"
 SETTINGS = ("path", "visibility", "asana", "todoist", "issues", "git")
+# A report of invalid sections names this many and counts the rest.
+INVALID_SHOWN = 20
+# A one-time refresh and --diagnose exit with this when a section is invalid.
+# An uncaught error exits with 1 and argparse with 2.
+INVALID_STATUS = 3
 
 
 @dataclass
@@ -74,7 +79,8 @@ class Quire:
             raise ValueError("expected asana boolean or todoist filter name")
         if self.todoist.startswith("-"):
             raise ValueError("use a Todoist filter name or id")
-        if not isinstance(self.issues, str) or self.issues and not re.fullmatch(r"[\w.-]+/[\w.-]+", self.issues):
+        # A false or empty value of any type means no tracker, as for asana.
+        if self.issues and not (isinstance(self.issues, str) and re.fullmatch(r"[\w.-]+/[\w.-]+", self.issues)):
             raise ValueError("use owner/repo for issues")
         if sum(map(bool, (self.asana, self.todoist, self.issues))) > 1:
             raise ValueError("choose one tracker")
@@ -123,9 +129,13 @@ def count_lines(path, prefix):
     return count
 
 
+def cut(text):
+    return text if len(text) <= 40 else text[:40] + "..."
+
+
 def quoted(text):
     # Bounded ASCII, because the text comes from the file and goes to a terminal.
-    return ascii(text if len(text) <= 40 else text[:40] + "...")
+    return ascii(cut(text))
 
 
 def load(path):
@@ -163,19 +173,29 @@ def load(path):
 
 
 def invalid_lines(invalid):
-    """Return a line for each invalid section, for a terminal."""
-    return [f"{label if re.fullmatch(LABEL, label) else quoted(label)}: {reason}" for label, reason in invalid]
+    """Return a line for each invalid section, for a terminal.
+
+    A label of valid form has no length limit and a file can hold many
+    thousands of sections, so both the lines and their number are bounded.
+    """
+    lines = [f"{cut(label) if re.fullmatch(LABEL, label) else quoted(label)}: {reason}"
+             for label, reason in invalid[:INVALID_SHOWN]]
+    if len(invalid) > INVALID_SHOWN:
+        lines.append(f"and {len(invalid) - INVALID_SHOWN} more")
+    return lines
 
 
 def invalid_summary(invalid):
     """Name the invalid sections for the log, or return an empty string.
 
-    A valid label is written as it is, like those of other entries. Any
-    other label is counted and the reasons are left out, because both can
-    quote the file.
+    A valid label is written as it is, like those of other entries, up to
+    the bounds of invalid_lines(). Any other label is counted and the
+    reasons are left out, because both can quote the file.
     """
-    names = [label for label, _ in invalid if re.fullmatch(LABEL, label)]
+    names = [cut(label) for label, _ in invalid if re.fullmatch(LABEL, label)]
     unnamed = len(invalid) - len(names)
+    if len(names) > INVALID_SHOWN:
+        names[INVALID_SHOWN:] = [f"and {len(names) - INVALID_SHOWN} more"]
     if unnamed:
         names += ["and"] * bool(names) + [f"{unnamed} section{'s' * (unnamed > 1)} with an invalid label"]
     return " ".join(names)
@@ -896,7 +916,7 @@ def main():
     config = root / "quire.toml"
     if not config.is_file():
         parser.error(f"cannot find {config}")
-    # Set by a one-time refresh and by --diagnose, which return 1 for them.
+    # Set by a one-time refresh and by --diagnose, which return INVALID_STATUS for them.
     invalid = []
 
     def report(sections):
@@ -977,7 +997,7 @@ def main():
                     marker.touch()
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            parser.exit(1 if invalid else 0, "Prompt refresh is already running.\n")
+            parser.exit(INVALID_STATUS if invalid else 0, "Prompt refresh is already running.\n")
         if args.diagnose:
             # Check write access even if the lock files already existed.
             with tempfile.TemporaryFile(dir=cache):
@@ -993,7 +1013,7 @@ def main():
             for line in check_reports(trackers):
                 print(f"{parser.prog}: {line}", file=sys.stderr)
         if invalid:
-            parser.exit(1)
+            parser.exit(INVALID_STATUS)
 
 
 if __name__ == "__main__":
