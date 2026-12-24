@@ -91,8 +91,8 @@ Captures go through [scan](../bin/scan) before the helper creates a
 temporary file. The pre-commit hook scans the proposed
 index, including Git's temporary index for a path-limited commit. The
 commit-msg hook reads the proposed message. These checks use the bundled
-Gitleaks rules and block on a finding or scanner failure without forwarding
-scanner or Git output. The toolkit's own [hook](../.githooks/pre-commit) runs
+Gitleaks rules and one of Quire's own, and block on a finding or scanner
+failure without forwarding scanner or Git output. The toolkit's own [hook](../.githooks/pre-commit) runs
 a separate development check.
 
 The protect command copies [bin/journal-hook](../bin/journal-hook) into the
@@ -190,6 +190,30 @@ run's environment so that tests can tell them apart. A missing or failing
 `perl`, a run that fails and a run that stops reading before the end of
 its input each count as a scanner failure.
 
+Gitleaks' bundled private key rule matches from the opening line of a key
+block to its closing line, so it needs the whole block in one piece. A
+block longer than 8,000 bytes can be split in both runs. Measured with
+synthetic blocks in text with no blank line, a block of 60,000 bytes after
+60 kB of notes and one of 20,000 bytes after 90 kB each passed in six
+runs of six. The
+[journal configuration](../journal-hooks/gitleaks.toml) therefore adds the
+rule `private-key-opening-line`, which matches the line that opens a
+private key block and nothing after it. That line is far shorter than what
+the parts share, so the second run always reports it, whatever the length
+of the block. It covers the same opening lines as the bundled rule: the
+bare form and any words before `PRIVATE KEY`, such as RSA, EC, DSA,
+OPENSSH, ENCRYPTED and the PGP form ending in `BLOCK`. A short key is
+reported by both rules. The exit status is the same for one finding or
+several.
+
+The opening line blocks wherever it appears, including a sentence or a
+code sample that only quotes it. The checks cannot tell a quoted line from
+the start of a key whose body was cut away, a journal has no way to allow
+a finding, and the cost of a false block is rewording one line. Gitleaks
+also decodes base64, hexadecimal and percent-encoded text before applying
+its rules, so an encoded opening line blocks as well. Public keys,
+certificates and the closing line of a block pass.
+
 The staged check reads the index and never a rendered diff.
 `git diff-index --cached` lists the entries the commit adds or changes
 against `HEAD`, or against the empty tree for a first commit, and
@@ -228,8 +252,25 @@ the first refresh. Other files under `.cache/` are not hidden.
 
 The worker reads `quire.toml` each cycle. It holds a per-journal lock and
 atomically replaces `.cache/quire/counts`. A failed write removes its
-temporary file. Each enabled entry produces one
-tab-separated row with these fields in order.
+temporary file. An entry whose `path` holds a tab, newline, carriage
+return or NUL is invalid, and the file then does not load, like one with
+any other invalid entry. The reader ends a field at a tab and a row at a
+newline, and Bash's `read` drops a NUL, so a row with one of those would
+name another directory. A carriage return would pass the reader and
+is refused as well. Tools that read text by lines, Python's `splitlines`
+among them, end a line there.
+
+Each enabled entry produces one tab-separated row with these fields in
+order, except an entry whose path cannot be encoded for the cache file.
+That happens when a directory name is not valid text in the worker's
+locale, usually the registered directory itself, since `quire.toml` can
+only hold valid text. Its row is left out so that the other rows are still
+written, and its tracker is not polled. `counts` is replaced whole, so a
+badge that was showing for such an entry disappears at the next refresh. It
+does not age to `~` first, as the rows of a file that stops loading do. If
+every entry is left out, `counts` is written empty and no badge shows.
+`--diagnose` names each such entry, whether or not a watcher is running,
+and the watcher writes their labels to its log when the set changes.
 
 1. Logical absolute path used to match Bash's `$PWD`
 2. Visibility mode
@@ -473,8 +514,9 @@ timer runs and it exits after five minutes.
 `quire_prompt_enable DIR --diagnose` runs the interpreter in the foreground
 and shows its errors in the terminal. It validates the current configuration
 before probing both cache locks without blocking. If the locks are free it
-checks cache write access. It never registers a shell, polls trackers or
-replaces counts.
+checks cache write access. It lists the entries whose path the cache file
+cannot encode before the probe, so a running watcher does not hide them.
+It never registers a shell, polls trackers or replaces counts.
 
 ## Invariants
 
@@ -540,9 +582,8 @@ tracker request is waiting on the network.
 - A match longer than 8,000 bytes is only sure to be found when it sits
   in a stretch of at most 25,000 bytes between blank lines. Inside a longer
   stretch, or when it contains a blank line itself, it can fall across two
-  pieces in both scanner runs and go unreported. A
-  very large armored key block pasted into a long export is the likely
-  case. A line longer than 4,000 bytes can be broken mid-line where a part
+  pieces in both scanner runs and go unreported. A private key block is
+  the exception, because its opening line is reported alone. A line longer than 4,000 bytes can be broken mid-line where a part
   starts or ends, and the cut end can read as a shorter credential and
   block a commit that the whole line would not. The part sizes rely on how
   Gitleaks 8.30.1 reads a pipe. Measure again before changing the supported
@@ -556,8 +597,10 @@ tracker request is waiting on the network.
   nothing to the terminal. The [diagnostic check](../prompt/README.md#diagnose-a-missing-or-stale-badge)
   reports current conditions.
 - A `tracker-LABEL` file stays in the cache after its label is removed from
-  `quire.toml`. It is a few bytes and is never read for another label or
-  setting.
+  `quire.toml`, and while its entry is left out because its path cannot be
+  encoded. It is a few bytes and is never read for another label or
+  setting. If the entry is written again within a day, the stored count is
+  used as after any restart.
 - A running worker does not restart into a `refresh.py` without the closing
   marker, such as a checkout of a commit from before the marker existed. It
   keeps running the newer code until it is stopped.

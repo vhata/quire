@@ -678,6 +678,70 @@ exec '{real}' "$@" --report-format json --report-path '{report}'."$QUIRE_SCAN_PA
         for body in bodies:
             self.assertTrue(any(body[0] in finding and body[-1] in finding for finding in findings))
 
+    def key_block(self, size, kind="RSA PRIVATE"):
+        """Return the opening line of a synthetic key block of about size bytes, and the block."""
+        # Assembled here so that no tracked file holds the text of a key.
+        rule = "-" * 5
+        opening = f"{rule}BEGIN {kind} {'KEY'}{rule}"
+        lines = [opening] + [secrets.token_urlsafe(48) for _ in range(max(size // 65, 2))]
+        return opening, "\n".join(lines) + f"\n{rule}END {kind} {'KEY'}{rule}\n"
+
+    def test_scan_blocks_a_long_key_block_by_its_opening_line(self):
+        root = self.first
+        self.protect(root)
+        found = self.reported()
+        # Neither run holds such a block in one piece, so the bundled rule,
+        # which needs both ends of it, reports nothing. No blank line anywhere.
+        note = "Some ordinary words in a note line that is fairly short.\n"
+        for before, size in (60000, 60000), (90000, 20000):
+            with self.subTest(before=before, size=size):
+                opening, block = self.key_block(size)
+                content = note * (before // len(note)) + block + note * 500
+                self.stage(root, "export.md", content)
+                self.assert_commit_blocked(root, opening)
+                self.assertIn(opening, found("parts"))
+                self.assertIn(opening, found("whole"))
+                self.command(root, "git", "reset", "-q")
+                blocked = self.scan_bytes("message", content.encode())
+                self.assertEqual(blocked.returncode, 1)
+                self.assertEqual(blocked.stdout, b"")
+                self.assertTrue(blocked.stderr.startswith(b"Blocked commit message."), blocked.stderr)
+
+    def test_scan_blocks_every_form_of_key_opening_line(self):
+        rule = "-" * 5
+        for kind in ("RSA PRIVATE", "EC PRIVATE", "DSA PRIVATE", "OPENSSH PRIVATE", "ENCRYPTED PRIVATE",
+                     "PRIVATE", "PGP PRIVATE KEY BLOCK"):
+            with self.subTest(kind=kind):
+                opening = f"{rule}BEGIN {kind.removesuffix(' KEY BLOCK')} {'KEY'}"
+                opening += " BLOCK" * kind.endswith("BLOCK") + rule
+                # Alone, in a sentence, and in the one-line form of a JSON key file.
+                # The bundled rule ignores case, so lower and mixed case block as well.
+                for text in (opening, f"The file starts with `{opening}` and", f'"key": "{opening}\\nMIIE',
+                             opening.lower(), opening.title()):
+                    blocked = self.scan_bytes("capture", text.encode() + b"\n")
+                    self.assertEqual(blocked.returncode, 1)
+                    self.assertEqual(blocked.stdout, b"")
+                    self.assertTrue(blocked.stderr.startswith(b"Blocked capture."), blocked.stderr)
+        # Public material and plain words pass.
+        for text in (f"{rule}BEGIN PUBLIC {'KEY'}{rule}", f"{rule}BEGIN CERTIFICATE{rule}",
+                     f"{rule}BEGIN PGP PUBLIC {'KEY'} BLOCK{rule}", f"{rule}END RSA PRIVATE {'KEY'}{rule}",
+                     "It should begin RSA PRIVATE " + "KEY and then the body"):
+            with self.subTest(text=text):
+                self.assertEqual(self.scan_bytes("capture", text.encode() + b"\n").returncode, 0)
+
+    def test_scan_still_reports_a_short_key_whole(self):
+        root = self.first
+        self.protect(root)
+        found = self.reported()
+        opening, block = self.key_block(1600, "OPENSSH PRIVATE")
+        body = block.splitlines()[1:-1]
+        self.stage(root, "NOW.md", "A note.\n\n" + block + "\nMore of the note.\n")
+        self.assert_commit_blocked(root, body[0])
+        for run in "whole", "parts":
+            findings = found(run)
+            self.assertIn(opening, findings)
+            self.assertTrue(any(body[0] in finding and body[-1] in finding for finding in findings))
+
     def test_staged_scan_checks_what_a_commit_adds_or_changes(self):
         root = self.first
         token = "ghp_" + secrets.token_hex(18)

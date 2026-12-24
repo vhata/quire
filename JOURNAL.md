@@ -5,7 +5,9 @@ Read the journal's `NOW.md` first. For the project at hand, read its README and 
 Record credential names, rotation tasks and password manager references only.
 Never request or repeat a secret value in chat, a command, a note or a commit
 message. If a check blocks a secret, explain where the user should replace
-it with a reference. Keep the value out of diagnostics and leave checks enabled.
+it with a reference. The opening line of a private key block is blocked
+even when a note only quotes it, so describe that line in words. Keep the
+value out of diagnostics and leave checks enabled.
 
 ## Keep the notes small
 
