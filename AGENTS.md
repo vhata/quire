@@ -41,6 +41,13 @@ then put the pinned Python tools where `./check` looks for them:
 
 An older `ruff` elsewhere on `PATH` fails with an invalid `py314` target.
 
+The scripts must run with the BSD tools on macOS as well as GNU ones. BSD
+`sed` takes no `--` before its file. `git rev-parse --git-path hooks`
+answers with the configured `core.hooksPath`, so use `--git-common-dir`
+for a repository's own hooks directory. To test for a closed standard
+input use `[[ -e /dev/fd/0 ]]`. The probe `{ : <&0; } 2> /dev/null`
+succeeds on a closed descriptor (Bash 5.3 on macOS).
+
 ## Before a pull request is ready
 
 - Work on one branch in its own worktree and open changes as draft pull

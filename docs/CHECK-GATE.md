@@ -122,9 +122,35 @@ superseded run. Local pushes never wait for these checks.
   refused on a detached HEAD, during a merge, rebase, cherry-pick or revert,
   and for a symlinked or read-only inbox. The tests also check the inbox
   file mode, today's heading below a later date and CRLF inboxes.
+  Captures on standard input keep shell syntax literal and are refused
+  when empty, blank, longer than one line or holding a carriage return or
+  NUL byte. A line at the length limit is captured, and longer input,
+  including 3 MB with no newline, is refused within the test's timeout. A
+  closed standard input gets a usage refusal. A pseudo-terminal checks the
+  usage message. One test runs the
+  capture command from `JOURNAL.md` as written, with a thought full of
+  shell syntax.
   Synthetic tokens exercise capture rejection, partial commits, staged
   changes and commit messages. The tests also check hook conflicts,
-  inherited Git paths and scanner failures. They try to switch the checks
+  inherited Git paths and scanner failures. A copy of the toolkit is
+  protected with, then renamed and later stripped of its hooks. Commits
+  must be blocked each time, the dispatcher must warn and still run, and
+  protect from the new location must restore the checks. Journals set up
+  through `core.hooksPath` are taken over from this toolkit, another
+  checkout and a missing one. Hook paths that are not Quire's, or are set
+  outside the journal, are refused, as are a symlinked hook, a value from
+  an included configuration file and a stand-in Git that rejects
+  `--show-scope`. A repeated protect must change no file. After protect, a
+  hooks path and a toolkit path in the user's configuration must leave
+  commits blocked. So must Git run with only `GIT_DIR` from another
+  directory, with another work tree, from inside `.git`, from a
+  subdirectory and in a linked working tree. A moved journal, a copied
+  one, a relative or unset hooks path, a working tree's own hooks path, a
+  later `include`, and edited, non-executable or deleted copies must each
+  be reported by the dispatcher and refused by a capture, then repaired or
+  refused by protect. A stand-in Git that hides a setting checks that
+  protect fails when Git still uses other hooks. A plain folder inside a
+  journal must not be checked as that journal. They try to switch the checks
   off with a journal's `.gitleaksignore`, `.gitleaks.toml` and
   `gitleaks:allow` comments, and to hide a token behind a binary file
   signature, colour settings, `-diff` and `binary` attributes, NUL bytes
@@ -216,9 +242,12 @@ The interactive test reads a startup file written for it, with `TERM=dumb`
 and `--prompt`. It does not read your own startup files or anything they
 load, such as a prompt theme, and it does not start a watcher. A Bash
 built to read a system-wide file such as `/etc/bash.bashrc` reads it before
-the test's file. Each system runs only its own way of reading a process
-start time, so the pull request run on Linux never reaches the macOS code
-and a local run on macOS never reaches `/proc`. On Linux no test
+the test's file. No test has an agent read `JOURNAL.md` and choose the
+capture command itself. The suite runs with the installed Git only, so the
+Git 2.26 requirement of protect is tested with a stand-in and not with an
+older Git. Each system runs only its own way of reading a process start
+time, so the pull request run on Linux never reaches the macOS code and a
+local run on macOS never reaches `/proc`. On Linux no test
 runs the shell helpers under a real Bash older than 5.1. The secret tests
 use one token format and the installed Gitleaks. They do not show that a
 token is found at every position in a long file without blank lines.

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Quire journal hook. Installed by protect, which also repairs and updates it.
+# protect copies this file into a journal as .git/hooks/pre-commit and
+# .git/hooks/commit-msg. Each copy runs the hook of the same name in the Quire
+# checkout recorded in the journal's Git configuration. Git skips a missing
+# hooks directory without a word, so the copy lives in the journal and blocks
+# the commit when the checkout has moved or no longer carries the hooks.
+set -eu
+name=${0##*/}
+if ! hooks=$(git config --local --get quire.journalHooks) || [[ ! -x $hooks/$name ]]; then
+    {
+        printf 'Blocked commit. Cannot run the Quire secret checks from %s\n' "${hooks:-an unrecorded Quire checkout}"
+        echo 'If the Quire checkout moved or changed, run its bin/quire with this journal'
+        echo 'and protect, for example: ~/src/quire/bin/quire . protect'
+    } >&2
+    exit 1
+fi
+exec "$hooks/$name" "$@"

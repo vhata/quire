@@ -19,7 +19,15 @@ it with a reference. Keep the value out of diagnostics and leave checks enabled.
 
 ## Requests
 
-- **dump** — Capture the thought in the user's words with `~/src/quire/bin/quire . dump` from the journal root. Keep one `- ` line per thought, newest first under `## YYYY-MM-DD` in `inbox.md`. Confirm briefly and leave sorting for later.
+- **dump** — Capture the thought in the user's words, as one line. Before building the command, check the thought for line breaks. If it has any, join it into one line or split it into separate thoughts, and never put more than one line between the markers. A second line would be run by the shell as a command if a line of the thought equalled `QUIRE_THOUGHT`. Then run this from the journal root, replacing only the middle line with the thought.
+
+  ```bash
+  ~/src/quire/bin/quire . dump <<'QUIRE_THOUGHT'
+  The thought, on one line, exactly as the user said it
+  QUIRE_THOUGHT
+  ```
+
+  Keep the quotes around the first `QUIRE_THOUGHT`. They stop the shell from expanding `$`, backticks, quotes and backslashes in the thought, so type it as it is with no escaping. Start the thought and the closing `QUIRE_THOUGHT` at the left margin of the command. Never pass the thought as an argument after `dump`, where the shell would expand it. The command takes one line, so capture several thoughts with one command each. It keeps one `- ` line per thought, newest first under `## YYYY-MM-DD` in `inbox.md`. Confirm briefly and leave sorting for later.
 - **triage** — Propose a project action, note or dismissal for each inbox item. Wait for agreement before moving or removing it.
 - **morning** — Read each active project's status and actions. Check relevant local sources and read-only diagnostics. Refresh facts, tasks and Up next together. Report changes, anything unverifiable and the next actions. Leave external changes and inbox triage out of this routine.
 

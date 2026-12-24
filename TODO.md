@@ -32,6 +32,30 @@ installed agent to run it and confirm the results.
 
 ## Ready
 
+### Q36 — Show a mark on the prompt badge when a journal's commit checks are off
+
+Left over from Q19. [protect](bin/protect) installs hooks in the journal
+that block commits when the Quire checkout is gone, and sets the journal's
+`core.hooksPath` to their absolute path. Some changes still keep Git from
+reaching those hooks, and a plain `git commit` then runs no checks and
+prints nothing:
+
+- the journal is moved or renamed, so the hooks path names the old place;
+- the installed copies are deleted, edited or made non-executable;
+- a working tree's own configuration sets `core.hooksPath`;
+- a file included from `.git/config` after the local value sets it;
+- a journal set up through `core.hooksPath` by an earlier version has lost
+  the directory it names.
+
+[bin/quire](bin/quire) warns about each on the next Quire command in that
+journal and [dump](bin/dump) refuses to commit, but a journal nobody opens
+with a Quire command shows nothing.
+
+Have the refresh worker call or mirror `journal_protection` in
+[bin/journal-protection.sh](bin/journal-protection.sh) and write a flag the
+badge can render, without adding external commands to the renderer. Test
+each case above and document the mark in the prompt guide.
+
 ## Bugs and security
 
 ### Q33 — A secret on a Gitleaks read boundary is missed
@@ -51,26 +75,6 @@ before they reach the scanner. Either way a single line longer than 25 kB
 stays exposed, so say so in the architecture guide. Test with a token at each
 offset across one cut in a file with no blank lines.
 
-### Q19 — Journal hooks stop without warning when the checkout moves
-
-Security, low. [protect](bin/protect) stores an absolute `core.hooksPath`. Git
-runs no hooks and prints nothing when that directory is missing, so renaming
-the Quire checkout, or checking out an older commit in it, turns off the
-commit checks in every protected journal. `dump` still scans.
-
-Have `bin/quire` or the refresh worker warn when the configured hooks path is
-missing, or install small stub hooks in the journal that fail closed without
-the toolkit. Say in the README that the failure is silent.
-
-### Q31 — Agents are told to pass captured text as a shell argument
-
-Security, low. Reasoned from the text, not reproduced. [JOURNAL.md](JOURNAL.md)
-tells agents to run `quire . dump` with the user's words and says nothing
-about quoting. A thought containing `$(...)`, backticks or quotes can be
-expanded by the agent's shell.
-
-Let `dump` read the line from stdin when it has no arguments and point the
-conventions at that form, or add explicit single-quoting guidance.
 
 ### Q34 — A committed cache renders invented badges
 

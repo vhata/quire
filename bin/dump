@@ -1,9 +1,46 @@
 #!/usr/bin/env bash
 # Capture one literal line and commit only the inbox in this quire.
 set -euo pipefail
-if [[ ! $* =~ [^[:space:]] || $* == *$'\n'* || $* == *$'\r'* ]]; then
+usage() {
+    [[ -z ${1-} ]] || printf 'Nothing captured. %s\n' "$1" >&2
     echo 'usage: dump <one line of text>' >&2
+    echo '       dump < file holding that one line (no arguments)' >&2
     exit 2
+}
+
+# With no arguments, take the line from standard input unless it is a
+# terminal. A shell never expands what arrives there. Accept one line with
+# at most one newline, at its end, and refuse anything else whole.
+limit=16384
+if (( $# )); then
+    message="$*"
+elif [[ -t 0 ]]; then
+    usage
+elif [[ ! -e /dev/fd/0 ]]; then
+    # Bash checks the descriptor itself here. Duplicating it as a probe,
+    # with `: <&0` inside a redirected group, succeeds on a closed one.
+    usage 'Standard input is closed.'
+else
+    # Bash drops NUL bytes when it reads. Stop at the first one instead.
+    # Stop as well one character past the longest line with its newline, so
+    # the checks below never work on more than that.
+    message=''
+    if IFS= read -r -d '' -n $(( limit + 2 )) message 2> /dev/null; then
+        if (( ${#message} > limit + 1 )); then
+            usage "Standard input is longer than $limit characters."
+        fi
+        usage 'Standard input contains a NUL byte.'
+    fi
+    message=${message%$'\n'}
+    if (( ${#message} > limit )); then
+        usage "Standard input is longer than $limit characters."
+    fi
+    if [[ $message == *$'\n'* ]]; then
+        usage 'Standard input must hold exactly one line.'
+    fi
+fi
+if [[ ! $message =~ [^[:space:]] || $message == *$'\n'* || $message == *$'\r'* ]]; then
+    usage
 fi
 
 refuse() {
@@ -24,6 +61,16 @@ if [[ -L inbox.md || ! -f inbox.md ]]; then
     refuse 'inbox.md is a symbolic link or not a regular file. Make it a regular file in the journal first.'
 fi
 [[ -w inbox.md ]] || refuse 'inbox.md is read-only.'
+
+# The commit below must not go unchecked in a journal where protect has
+# been run. Git would skip the hooks without a word.
+# shellcheck source=bin/journal-protection.sh
+source "$bin/journal-protection.sh"
+protection=0
+journal_protection "$bin" "${QUIRE_COMMAND:-${PWD##*/}}" > /dev/null 2>&1 || protection=$?
+if (( protection == 1 )); then
+    refuse "The secret checks set up for this journal would not run on the commit. Run protect in this journal first."
+fi
 
 # A partial commit cannot succeed during these, or lands where a branch
 # switch drops it.
@@ -46,7 +93,6 @@ if [[ -n $status ]]; then
     refuse 'Review and commit the existing inbox.md changes first.'
 fi
 
-message="$*"
 printf '%s\n' "$message" | "$bin/scan" capture
 
 # From here until the commit lands, $previous holds the committed inbox.
