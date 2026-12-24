@@ -111,6 +111,15 @@ superseded run. Local pushes never wait for these checks.
   The suite simulates idle expiry, configuration edits and recovery.
   A disposable worker replaces its own process to test source upgrades,
   lock continuity and a stop request during startup.
+  A watcher meets a failing row and a failed cache write, then recovers,
+  and the log is checked for the exception type without its message.
+  Removing the cache is tested in one process, where the watcher recreates
+  it and later yields to a lock holder, and with two detached workers, of
+  which one must remain. Symlinked, foreign and non-directory cache paths
+  are refused in every mode. A FIFO, a device and an oversized file each
+  give `?` within a timeout, and form feeds, carriage returns and U+2028 do
+  not split lines. A committed Git journal with no `.gitignore` stays clean
+  from the first refresh.
 
 ## What the gate cannot see
 

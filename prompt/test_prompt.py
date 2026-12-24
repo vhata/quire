@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import fcntl
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,9 @@ def worker_clock(**effects):
     has a timeout, so patching the module would also run these effects for
     Git calls and the tests' own helper commands.
     """
-    clock = SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=time.sleep)
+    # Carry every public name, so the worker can use the rest of the module.
+    clock = SimpleNamespace(**{name: getattr(time, name) for name in dir(time)
+                               if not name.startswith("_")})
     for name, effect in effects.items():
         setattr(clock, name, Mock(side_effect=effect))
     with patch.object(refresh, "time", clock):
@@ -334,6 +337,147 @@ PY
         clock.sleep.assert_called_once()
         self.assertFalse(self.counts.exists())
 
+    def watch_cycles(self, root, *steps):
+        """Run the watcher in this process, calling one step per sleep."""
+        steps = list(steps)
+
+        def step(interval):
+            if steps:
+                steps.pop(0)()
+            else:
+                (root / ".cache/quire/stop").touch()
+
+        with patch.object(sys, "argv", ["refresh.py", str(root), "--watch"]), \
+                worker_clock(sleep=step):
+            refresh.main()
+        self.assertFalse(steps)
+
+    def test_watcher_survives_a_failed_cycle_and_logs_it(self):
+        self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
+        real_row, real_replace = refresh.row, os.replace
+        seen = []
+
+        def fail_once(tracker):
+            if not seen:
+                seen.append("row")
+                raise RuntimeError("- [ ] private task text")
+            return real_row(tracker)
+
+        def full_disk(source, target):
+            if Path(target).name == "counts" and "disk" not in seen:
+                seen.append("disk")
+                raise OSError(28, "No space left on device", str(target))
+            return real_replace(source, target)
+
+        def after_failure():
+            self.assertFalse(self.counts.exists())
+
+        def after_full_disk():
+            self.assertFalse(self.counts.exists())
+            self.assertFalse(list(self.cache.glob("tmp*")))
+
+        def recovered():
+            self.assertIn("\tinf\t1\t0\t", self.counts.read_text())
+
+        with patch.object(refresh, "row", side_effect=fail_once), \
+                patch.object(refresh.os, "replace", side_effect=full_disk):
+            self.watch_cycles(self.base, after_failure, after_full_disk, recovered)
+        self.assertEqual(seen, ["row", "disk"])
+        log = (self.cache / "log").read_text()
+        self.assertIn("refresh: RuntimeError at refresh.py:", log)
+        self.assertIn("refresh: OSError at refresh.py:", log)
+        self.assertIn("ENOSPC", log)
+        self.assertNotIn("task text", log)
+
+    def test_watcher_log_is_bounded_and_skips_repeats(self):
+        log = refresh.Log(self.cache)
+        with patch.object(refresh, "LOG_BYTES", 200):
+            for number in range(50):
+                log.write(f"entry {number}")
+                log.write(f"entry {number}")
+        sizes = [path.stat().st_size for path in self.cache.glob("log*")]
+        self.assertEqual(len(sizes), 2)
+        self.assertLess(max(sizes), 300)
+        self.assertEqual((self.cache / "log").read_text().count("entry 49\n"), 1)
+
+    def test_watcher_exits_propagate_through_the_cycle_guard(self):
+        self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
+        for exit_type in (KeyboardInterrupt, SystemExit):
+            with patch.object(refresh, "row", side_effect=exit_type), \
+                    self.assertRaises(exit_type):
+                self.watch_cycles(self.base)
+        self.assertFalse(list(self.cache.glob("tmp*")))
+
+    def test_watcher_recreates_a_removed_cache(self):
+        self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
+        self.enterContext(patch.object(refresh, "shell_marker",
+                                       side_effect=lambda cache, pid: cache / f"shell-{pid}-1"))
+        marker = self.cache / f"shell-{os.getpid()}-1"
+        marker.touch()
+
+        def remove_cache():
+            self.assertTrue(self.counts.exists())
+            shutil.rmtree(self.base / ".cache")
+
+        def recreated():
+            self.assertIn("\tinf\t1\t0\t", self.counts.read_text())
+            self.assertTrue(marker.exists())
+            self.assertIn("took the locks again", (self.cache / "log").read_text())
+            # The worker now holds the lock a new shell would contend for.
+            with (self.cache / "lock").open() as lock, self.assertRaises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # A successor that wins the lock is the only worker left.
+            shutil.rmtree(self.base / ".cache")
+            self.cache.mkdir(parents=True)
+            successor = self.enterContext((self.cache / "lock").open("a"))
+            fcntl.flock(successor, fcntl.LOCK_EX)
+
+        self.watch_cycles(self.base, remove_cache, recreated)
+        self.assertFalse(self.counts.exists())
+        self.assertFalse((self.cache / "stop").exists())
+        self.assertIn("another process holds the worker lock", (self.cache / "log").read_text())
+
+    def test_cache_removal_leaves_one_detached_worker(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        cache = root / ".cache/quire"
+        program = ("import signal, sys; signal.alarm(30); sys.path.insert(0, sys.argv.pop(1)); "
+                   "import refresh; refresh.LOCAL_SECONDS = 0.1; refresh.main()")
+        workers = []
+
+        def start():
+            workers.append(subprocess.Popen(
+                [sys.executable, "-B", "-c", program, str(HERE), str(root), "--watch"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+
+        def wait_for(condition, description):
+            deadline = time.monotonic() + 8
+            while not condition():
+                if time.monotonic() >= deadline:
+                    self.fail(f"Timed out waiting for {description}")
+                time.sleep(0.03)
+
+        def stop_workers():
+            for worker in workers:
+                if worker.poll() is None:
+                    worker.kill()
+                worker.wait(timeout=5)
+
+        self.addCleanup(stop_workers)
+        start()
+        wait_for((cache / "counts").exists, "the first refresh")
+        shutil.rmtree(root / ".cache")
+        start()
+        wait_for(lambda: sum(worker.poll() is None for worker in workers) == 1, "one worker to exit")
+        (root / "inbox.md").write_text("- new\n")
+        wait_for(lambda: (cache / "counts").exists() and "\tgdn\t1\t1\t" in (cache / "counts").read_text(),
+                 "the remaining worker to refresh")
+        time.sleep(0.5)
+        self.assertEqual(sum(worker.poll() is None for worker in workers), 1)
+        (cache / "stop").touch()
+        wait_for(lambda: all(worker.poll() is not None for worker in workers), "the worker to stop")
+        self.assertEqual([worker.returncode for worker in workers], [0, 0])
+
     def test_watch_expires_after_last_shell_leaves(self):
         self.configure('[inf]\nvisibility="always"')
         # Exercise registration with a stable identity even without Linux /proc.
@@ -430,6 +574,69 @@ PY
         self.assertEqual(result.returncode, 2)
         self.assertIn("quire.toml", result.stderr)
         self.assertFalse(missing.exists())
+
+    def test_symlinked_or_foreign_cache_is_refused(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        target = self.base / "target"
+        target.mkdir()
+
+        def link_cache():
+            (root / ".cache").symlink_to(target)
+
+        def link_quire():
+            (root / ".cache").mkdir()
+            (root / ".cache/quire").symlink_to(target)
+
+        def dangling():
+            (root / ".cache").mkdir()
+            (root / ".cache/quire").symlink_to(target / "absent")
+
+        def plain_file():
+            (root / ".cache").write_text("")
+
+        for arrange in (link_cache, link_quire, dangling, plain_file):
+            arrange()
+            for mode in ([], ["--watch"], ["--diagnose"]):
+                with self.subTest(arrange=arrange.__name__, mode=mode):
+                    result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("refusing to use", result.stderr)
+                    self.assertIn(".cache", result.stderr)
+                    self.assertEqual(list(target.iterdir()), [])
+            cache = root / ".cache"
+            if cache.is_dir() and not cache.is_symlink():
+                shutil.rmtree(cache)
+            else:
+                cache.unlink()
+
+        # A directory owned by someone else is refused too.
+        with patch.object(refresh.os, "geteuid", return_value=os.geteuid() + 1), \
+                self.assertRaises(refresh.CacheError):
+            refresh.prepare_cache(root)
+        # A symlink at a lock path is not followed.
+        refresh.prepare_cache(root)
+        (root / ".cache/quire/lock").symlink_to(target / "lock")
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("cannot open the cache locks", result.stderr)
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_watcher_exits_when_its_cache_becomes_a_symlink(self):
+        self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
+        target = self.base / "target"
+        target.mkdir()
+
+        def swap():
+            shutil.rmtree(self.cache)
+            self.cache.symlink_to(target)
+
+        with patch.object(sys, "stderr") as stderr:
+            self.watch_cycles(self.base, swap)
+        self.assertIn("refusing to use", str(stderr.mock_calls))
+        self.assertEqual(list(target.iterdir()), [])
 
     def test_watch_reloads_config_without_repolling_unchanged_trackers(self):
         initial = '[inf]\nvisibility="always"\ntodoist="home"\n'
@@ -602,6 +809,85 @@ Path('.cache/quire/stop').touch()
         self.assertEqual(self.query.call_count, 2)
         self.assertEqual(self.render(), "[inf 0 t2] [gdn 1 i3] > ")
 
+    def counted(self, root):
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return (root / ".cache/quire/counts").read_text().split("\t")[3:5]
+
+    def test_counts_split_on_newlines_like_the_commands(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        todo = root / "projects/test/TODO.md"
+        todo.write_bytes("- [ ] one\f- [ ] two\r- [ ] three\u2028- [ ] four\x1c- [ ] five\n".encode()
+                         + b"- [ ] not UTF-8 \xff\n- [ ] last")
+        (root / "inbox.md").write_text("# Inbox\n- one\v- two\x85- three\n\n- four")
+        self.assertEqual(self.counted(root), ["3", "2"])
+        grep = subprocess.run(["grep", "-c", "^- ", root / "inbox.md"], capture_output=True, text=True,
+                              env=dict(os.environ, LC_ALL="C"))
+        self.assertEqual(grep.stdout, "2\n")
+        # The commands follow a symlink to a regular file, so the count does too.
+        shared = self.base / "shared.md"
+        todo.rename(shared)
+        todo.symlink_to(shared)
+        self.assertEqual(self.counted(root), ["3", "2"])
+
+    def test_unreadable_journal_files_show_unknown_counts(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        todo = root / "projects/test/TODO.md"
+        big = self.base / "big.md"
+        with big.open("wb") as file:
+            file.write(b"- [ ] one\n")
+            file.truncate(refresh.MAX_FILE_BYTES + 1)
+
+        def fifo(path):
+            os.mkfifo(path)
+
+        def oversized_link(path):
+            path.symlink_to(big)
+
+        def device_link(path):
+            path.symlink_to(os.devnull)
+
+        for arrange in (fifo, oversized_link, device_link, Path.mkdir):
+            for path in (todo, root / "inbox.md"):
+                with self.subTest(arrange=arrange.__name__, path=path.name):
+                    saved = path.read_bytes()
+                    path.unlink()
+                    arrange(path)
+                    try:
+                        self.assertEqual(self.counted(root), ["?", "?"])
+                    finally:
+                        if path.is_dir() and not path.is_symlink():
+                            path.rmdir()
+                        else:
+                            path.unlink()
+                        path.write_bytes(saved)
+        self.assertEqual(self.counted(root), ["1", "0"])
+        # A file at the limit is counted. One that grows past it while being read is not.
+        big.write_bytes(b"- [ ] one\n" + b"x" * (refresh.MAX_FILE_BYTES - 10))
+        self.assertEqual(refresh.count_lines(big, b"- [ ] "), 1)
+        big.write_bytes(b"x" * (refresh.MAX_FILE_BYTES + 1))
+        empty = self.base / "empty"
+        empty.touch()
+        with patch.object(refresh.os, "fstat", return_value=empty.stat()), \
+                self.assertRaisesRegex(ValueError, "larger than"):
+            refresh.count_lines(big, b"- [ ] ")
+
+    def test_config_and_asana_reads_are_bounded(self):
+        root = self.base / "garden"
+        os.mkfifo(root / "quire.toml")
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("quire.toml", result.stderr)
+        trackers = self.configure('[ctx]\npath="context"\nvisibility="always"\nasana=true')
+        (self.base / "context/.cache").mkdir()
+        os.mkfifo(self.base / "context/.cache/asana")
+        refresh.refresh(trackers, self.cache)
+        self.assertIn("\ta?\t", self.counts.read_text())
+
     def test_attention_and_stale_cache(self):
         trackers = self.configure('[inf]\npath="infra"\nvisibility="attention"')
         refresh.refresh(trackers, self.cache)
@@ -654,6 +940,27 @@ Path('.cache/quire/stop').touch()
         self.assertEqual(self.render(), "> ")
         with self.assertRaises(ValueError):
             self.configure('[inf]\nvisibility="always"\ngit="false"')
+
+    def test_cache_hides_itself_from_git_status(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        self.journal_command(root, "git", "init", "-q")
+        self.journal_command(root, "git", "add", ".")
+        self.journal_command(root, "git", "commit", "-qm", "Journal")
+        self.assertFalse((root / ".gitignore").exists())
+        for _ in range(2):
+            subprocess.run([sys.executable, "-B", HERE / "refresh.py", root], check=True, timeout=5)
+            self.assertEqual((root / ".cache/quire/counts").read_text().split()[-1], "0")
+        self.assertEqual((root / ".cache/quire/.gitignore").read_text(), "*\n")
+        self.assertFalse((root / ".gitignore").exists())
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=all"], cwd=root, env=env, text=True)
+        self.assertEqual(status, "")
+        # Other files under .cache stay visible. Only Quire's directory is hidden.
+        (root / ".cache/asana").write_text("overdue=1\n")
+        status = subprocess.check_output(["git", "status", "--porcelain"], cwd=root, env=env, text=True)
+        self.assertEqual(status, "?? .cache/\n")
 
     def test_git_requires_a_committed_journal_root(self):
         trackers = self.configure('[inf]\npath="infra"\nvisibility="always"')

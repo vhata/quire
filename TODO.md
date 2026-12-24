@@ -107,34 +107,6 @@ before they reach the scanner. Either way a single line longer than 25 kB
 stays exposed, so say so in the architecture guide. Test with a token at each
 offset across one cut in a file with no blank lines.
 
-### Q20 — The watcher dies without a trace, and a second one can start
-
-Bug, medium. Any unexpected exception ends the worker, and its output goes to
-`/dev/null`. Removing the journal's `.cache` while it runs (`git clean -fdx`
-does this), a full disk or a permission error all do it. Open shells then show
-`~` until some shell registers again. Separately, the worker lock is a file in
-that cache, so after the directory is removed a new worker takes a new lock
-while the old one still holds the unlinked file, and both write counts and
-poll trackers.
-
-In [refresh.py](prompt/refresh.py), catch failures around each cycle, recreate
-the cache directory, remove the temporary file when a write fails and log to a
-file in the cache. Each cycle, exit if the held lock is no longer the file at
-the lock path. Test cache removal with one and with two workers.
-
-### Q22 — The worker reads journal files without limits
-
-Security, low; bug, medium. `row()` in [refresh.py](prompt/refresh.py) calls
-`read_text()` on every `projects/*/TODO.md` and on `inbox.md`, following
-symlinks, with no type or size check. A FIFO blocks the worker for good while
-it holds the lock, so the stop file and idle exit are never seen. A symlink to
-a large file fills memory: a 300 MB sparse file gave a 651 MB peak. A cloned
-journal can ship either. `splitlines()` also splits on form feed and U+2028,
-so the count can differ from what `todo` and `pick` see.
-
-Require regular files, cap the size, read line by line and split on newlines
-only. Test a FIFO, an oversized file and a line containing a form feed.
-
 ### Q19 — Journal hooks stop without warning when the checkout moves
 
 Security, low. [protect](bin/protect) stores an absolute `core.hooksPath`. Git
@@ -145,27 +117,6 @@ commit checks in every protected journal. `dump` still scans.
 Have `bin/quire` or the refresh worker warn when the configured hooks path is
 missing, or install small stub hooks in the journal that fail closed without
 the toolkit. Say in the README that the failure is silent.
-
-### Q23 — A symlinked `.cache/quire` sends worker writes elsewhere
-
-Security, low. A cloned journal can commit `.cache/quire` as a symlink. The
-worker then creates `lock` and `registration`, replaces `counts` and unlinks
-`stop` and shell markers in the target directory. A committed
-`.cache/quire/counts` also renders badges, validated but invented, without any
-refresh.
-
-Refuse a cache path that is a symlink or is not owned by the user. Consider
-keeping the cache outside the journal, keyed by its path. Test the symlink.
-
-### Q26 — The cache marks its own journal as changed
-
-Bug, low. When a journal's `.gitignore` lacks `.cache/`, the worker's cache
-shows up as untracked, the badge carries `!` permanently and an agent
-following the commit rules could commit cache files. [install](prompt/install)
-does not check.
-
-Have the worker write `.cache/quire/.gitignore` containing `*`, or have
-`install` add or verify the ignore. Test a journal with no `.gitignore`.
 
 ### Q27 — A truncated `refresh.py` makes the worker exit silently
 
@@ -204,3 +155,16 @@ run. No builtin reports a file's size, so the reader cannot refuse the file.
 The worker never writes NUL bytes, so this needs a damaged or hostile cache.
 Either accept and document it, or have the worker check and replace an
 oversized `counts` file each cycle. Test with a sparse file.
+
+### Q34 — A committed cache renders invented badges
+
+Security, low. Left over from Q23. The worker now refuses a symlinked or
+foreign `.cache/quire`, but [prompt.sh](prompt/prompt.sh) still renders any
+valid `counts` file it finds there, so a cloned journal that commits
+`.cache/quire/counts` shows badges nobody computed until the first refresh.
+The worker's check and its writes are also separate system calls.
+
+Keep the cache outside the journal, keyed by the journal path, for example
+under `${XDG_CACHE_HOME:-~/.cache}/quire/`. Change the writer, the reader,
+the stop file path in the guides and the Asana file location together. Test
+that a committed `counts` file is ignored.
