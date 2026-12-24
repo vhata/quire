@@ -73,13 +73,20 @@ superseded run. Local pushes never wait for these checks.
   file mode, today's heading below a later date and CRLF inboxes.
   Synthetic tokens exercise capture rejection, partial commits, staged
   changes and commit messages. The tests also check hook conflicts,
-  inherited Git paths and scanner failures. Registration tests cover
-  taken and unsafe names, a `--watch` with `setsid` missing from `PATH`
-  and `cd` and `pwd` wrapped by functions or aliases. Where `/bin/bash`
-  is older than 5.1, as on macOS, one test sources both shell helpers
-  with it and expects a refusal that defines nothing. It skips elsewhere.
-  Another runs each file's version check against stand-in version
-  numbers on any Bash.
+  inherited Git paths and scanner failures. They try to switch the checks
+  off with a journal's `.gitleaksignore`, `.gitleaks.toml` and
+  `gitleaks:allow` comments, and to hide a token behind a binary file
+  signature, colour settings, `-diff` and `binary` attributes, NUL bytes
+  and paths on Gitleaks' default allowlist. They place tokens in file names
+  and symlink targets, and cover a first commit, deletions, renames, files
+  with an older match, several hundred staged files, neighbouring files and
+  a staged object that cannot be read.
+  Registration tests cover taken and unsafe names, a `--watch` with
+  `setsid` missing from `PATH` and `cd` and `pwd` wrapped by functions or
+  aliases. Where `/bin/bash` is older than 5.1, as on macOS, one test
+  sources both shell helpers with it and expects a refusal that defines
+  nothing. It skips elsewhere. Another runs each file's version check
+  against stand-in version numbers on any Bash.
   Project directories named like options, awk assignments and backslash
   escapes must list and pick under their own names without running
   anything. That test repeats with `gsed` and `gawk` where the default
@@ -111,7 +118,9 @@ The suites use a stub agent and simulated tracker data. They cannot confirm
 live authentication, tracker permissions or an interactive agent's behavior.
 The watcher test shortens the refresh interval and uses local counts only.
 It does not exercise a live terminal's startup files. On Linux no test
-runs the shell helpers under a real Bash older than 5.1.
+runs the shell helpers under a real Bash older than 5.1. The secret tests
+use one token format and the installed Gitleaks. They do not show that a
+token is found at every position in a long file without blank lines.
 
 Use disposable journals for additional checks. For example, after changing
 watcher startup, try the [registration loop](../README.md#choose-which-badges-to-show)

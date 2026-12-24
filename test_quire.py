@@ -299,6 +299,175 @@ class QuireTests(unittest.TestCase):
                          "Inbox: Rotate the API key\nSeed inbox\n")
         self.command(root, "git", "commit", "-qm", "Add a note")
 
+    def protect(self, root):
+        self.command(self.base, TOOLKIT / "bin/quire", root, "protect")
+
+    def stage(self, root, path, content="clean\n"):
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content.encode() if isinstance(content, str) else content)
+        self.command(root, "git", "add", "--", path)
+
+    def assert_blocked(self, source, token, root, *args):
+        with self.assertRaises(subprocess.CalledProcessError) as blocked:
+            self.command(root, *args)
+        self.assertIn("Blocked " + source, blocked.exception.stderr)
+        self.assertNotIn(token, blocked.exception.stdout + blocked.exception.stderr)
+
+    def assert_commit_blocked(self, root, token):
+        before = self.command(root, "git", "rev-list", "--all")
+        self.assert_blocked("staged changes", token, root, "git", "commit", "-qm", "Add a note")
+        self.assertEqual(self.command(root, "git", "rev-list", "--all"), before)
+
+    def test_journal_files_cannot_switch_the_checks_off(self):
+        root = self.first
+        token = "ghp_" + secrets.token_hex(18)
+        dump = (TOOLKIT / "bin/quire", root, "dump")
+        self.protect(root)
+        # Gitleaks reads both names from the directory it runs in.
+        (root / ".gitleaksignore").write_text(":github-pat:1\nNOW.md:github-pat:1\n")
+        (root / ".gitleaks.toml").write_text('title = "no rules"\n')
+        self.assert_blocked("capture", token, self.base, *dump, token)
+        self.assert_blocked("capture", token, self.base, *dump, token + " gitleaks:allow")
+        self.assertEqual((root / "inbox.md").read_text(), "# Inbox\n")
+        self.stage(root, "NOW.md", token + " # gitleaks:allow\n")
+        self.assert_commit_blocked(root, token)
+        self.command(root, "git", "reset", "-q")
+        self.assert_blocked("commit message", token, root,
+                            "git", "commit", "--allow-empty", "-qm", token)
+        self.assertEqual(self.command(root, "git", "log", "--format=%s"), "Seed inbox\n")
+
+    def test_binary_file_signatures_do_not_skip_the_checks(self):
+        root = self.first
+        token = "ghp_" + secrets.token_hex(18)
+        self.protect(root)
+        # Gitleaks skips input that starts like an executable, a PDF or an archive.
+        for start in "MZ ", "%PDF-1.7 ", "PK\x03\x04 ", "a" * 257 + "ustar ":
+            with self.subTest(start=start):
+                self.assert_blocked("capture", token, self.base,
+                                    TOOLKIT / "bin/quire", root, "dump", start + token)
+                self.assert_blocked("commit message", token, root,
+                                    "git", "commit", "--allow-empty", "-qm", start + token)
+                self.stage(root, "NOW.md", start + token + "\n")
+                self.assert_commit_blocked(root, token)
+                self.command(root, "git", "reset", "-q")
+        self.assertEqual((root / "inbox.md").read_text(), "# Inbox\n")
+
+    def test_staged_scan_ignores_git_diff_settings_and_attributes(self):
+        root = self.first
+        token = "ghp_" + secrets.token_hex(18)
+        self.protect(root)
+        for setting in "color.ui", "color.diff":
+            with self.subTest(setting=setting):
+                self.command(root, "git", "config", setting, "always")
+                self.stage(root, "NOW.md", token + "\n")
+                self.assert_commit_blocked(root, token)
+                self.command(root, "git", "reset", "-q")
+                self.command(root, "git", "config", "--unset", setting)
+
+        self.stage(root, ".gitattributes", "*.dat -diff\n")
+        self.command(root, "git", "commit", "-qm", "Mark data files")
+        self.stage(root, "export.dat", token + "\n")
+        self.assert_commit_blocked(root, token)
+        self.command(root, "git", "reset", "-q")
+
+        # The attribute and the file it hides arrive in one commit.
+        self.stage(root, ".gitattributes", "*.dat -diff\nNOW.md binary\n")
+        self.stage(root, "NOW.md", token + "\n")
+        self.assert_commit_blocked(root, token)
+
+    def test_staged_scan_reads_binary_content_and_every_path(self):
+        root = self.first
+        token = "ghp_" + secrets.token_hex(18)
+        self.protect(root)
+        self.stage(root, "NOW.md", b"\0\0" + token.encode() + b"\0\n")
+        self.assert_commit_blocked(root, token)
+        self.command(root, "git", "reset", "-q")
+
+        # Gitleaks' bundled rules allow these paths when it scans files.
+        for path in ("node_modules/pkg/index.js", "go.sum", "package-lock.json",
+                     "projects/one/plan.png", "sketch.svg", "paper.pdf"):
+            with self.subTest(path=path):
+                self.stage(root, path, token + "\n")
+                self.assert_commit_blocked(root, token)
+                self.command(root, "git", "reset", "-q")
+
+        for path in token + ".md", f"projects/{token}/TODO.md":
+            with self.subTest(path="name"):
+                self.stage(root, path)
+                self.assert_commit_blocked(root, token)
+                self.command(root, "git", "reset", "-q")
+
+    def test_staged_scan_covers_the_first_commit_symlinks_and_large_sets(self):
+        token = "ghp_" + secrets.token_hex(18)
+        root = self.base / "fresh"
+        (root / "projects").mkdir(parents=True)
+        (root / "inbox.md").write_text("# Inbox\n")
+        self.command(root, "git", "init", "-q")
+        self.protect(root)
+        self.stage(root, "inbox.md", "# Inbox\n- " + token + "\n")
+        self.assert_blocked("staged changes", token, root, "git", "commit", "-qm", "Seed inbox")
+        self.stage(root, "inbox.md", "# Inbox\n")
+        self.command(root, "git", "commit", "-qm", "Seed inbox")
+
+        (root / "link").symlink_to("notes/" + token)
+        (root / "NOW.md").symlink_to("inbox.md")
+        self.command(root, "git", "add", "NOW.md")
+        self.command(root, "git", "commit", "-qm", "Link the current note")
+        self.command(root, "git", "add", "link")
+        self.assert_commit_blocked(root, token)
+        self.command(root, "git", "reset", "-q")
+
+        # One blank-line-free file longer than a scanner read, among many small ones.
+        for number in range(600):
+            (root / f"projects/note {number}.md").write_text(f"- [ ] Task {number}\n")
+        long = "".join(f"line {number} of a long export\n" for number in range(12000))
+        (root / "projects/export.csv").write_text(long + token + "\n" + long)
+        self.command(root, "git", "add", "projects")
+        self.assert_commit_blocked(root, token)
+        (root / "projects/export.csv").write_text(long + long)
+        self.command(root, "git", "add", "projects")
+        self.command(root, "git", "commit", "-qm", "Add many notes")
+        self.assertEqual(self.command(root, "git", "status", "--porcelain", "--", "projects"), "")
+
+    def test_staged_scan_checks_what_a_commit_adds_or_changes(self):
+        root = self.first
+        token = "ghp_" + secrets.token_hex(18)
+        # History from before the checks were enabled.
+        self.stage(root, "old.md", "- " + token + "\n")
+        self.stage(root, token + ".txt")
+        self.stage(root, "NOW.md", "garden\n")
+        self.command(root, "git", "commit", "-qm", "Add old notes")
+        self.protect(root)
+
+        self.command(root, "git", "mv", "NOW.md", "projects/one/NOW.md")
+        self.command(root, "git", "commit", "-qm", "Move the current note")
+        self.stage(root, "projects/one/NOW.md", "garden\n- [ ] Rotate the API key\n")
+        self.command(root, "git", "commit", "-qm", "Plan a rotation")
+
+        # A changed or renamed file is read whole, so an old match still blocks.
+        self.stage(root, "old.md", "- " + token + "\n- another line\n")
+        self.assert_commit_blocked(root, token)
+        self.command(root, "git", "reset", "-q", "--hard")
+        self.command(root, "git", "mv", "old.md", "older.md")
+        self.assert_commit_blocked(root, token)
+        self.command(root, "git", "reset", "-q", "--hard")
+
+        self.command(root, "git", "rm", "-q", "old.md", token + ".txt")
+        self.command(root, "git", "commit", "-qm", "Remove old notes")
+        self.assertEqual(self.command(root, "git", "status", "--porcelain", "-uno"), "")
+
+    def test_staged_scan_keeps_neighbouring_files_apart(self):
+        root = self.first
+        self.protect(root)
+        # Read together, a label and the name or file after it would look like a credential.
+        self.stage(root, "API key:")
+        self.stage(root, "f" + secrets.token_hex(20))
+        self.stage(root, "x.md", "api token:\n")
+        self.stage(root, "y.md", secrets.token_hex(20) + "\n")
+        self.command(root, "git", "commit", "-qm", "Add labels and digests")
+        self.assertEqual(self.command(root, "git", "status", "--porcelain", "-uno"), "")
+
     def test_protect_and_dump_ignore_another_repository_in_the_environment(self):
         self.shell("""
             quire_add "my trips" --as travel
@@ -348,6 +517,15 @@ class QuireTests(unittest.TestCase):
             self.assertIn("Cannot check", failed.exception.stderr)
             self.assertNotIn("private-diagnostic", failed.exception.stdout + failed.exception.stderr)
         self.assertEqual((self.first / "inbox.md").read_text(), "# Inbox\n")
+
+    def test_unreadable_staged_content_blocks_the_commit(self):
+        root = self.first
+        self.protect(root)
+        self.command(root, "git", "update-index", "--add", "--cacheinfo",
+                     "100644," + secrets.token_hex(20) + ",ghost.md")
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            self.command(root, "git", "commit", "-qm", "Add a note")
+        self.assertIn("Cannot check staged changes", failed.exception.stderr)
 
     def test_existing_commands_and_unsafe_names(self):
         output = self.shell("""
