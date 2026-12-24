@@ -1,9 +1,32 @@
 #!/usr/bin/env bash
 # Capture one literal line and commit only the inbox in this quire.
 set -euo pipefail
-if [[ ! $* =~ [^[:space:]] || $* == *$'\n'* || $* == *$'\r'* ]]; then
+usage() {
+    [[ -z ${1-} ]] || printf 'Nothing captured. %s\n' "$1" >&2
     echo 'usage: dump <one line of text>' >&2
+    echo '       dump < file holding that one line (no arguments)' >&2
     exit 2
+}
+
+# With no arguments, take the line from standard input unless it is a
+# terminal. A shell never expands what arrives there. Accept one line with
+# at most one newline, at its end, and refuse anything else whole.
+if (( $# )); then
+    message="$*"
+elif [[ -t 0 ]]; then
+    usage
+else
+    # Bash drops NUL bytes when it reads. Stop at the first one instead.
+    if IFS= read -r -d '' message; then
+        usage 'Standard input contains a NUL byte.'
+    fi
+    message=${message%$'\n'}
+    if [[ $message == *$'\n'* ]]; then
+        usage 'Standard input must hold exactly one line.'
+    fi
+fi
+if [[ ! $message =~ [^[:space:]] || $message == *$'\n'* || $message == *$'\r'* ]]; then
+    usage
 fi
 
 refuse() {
@@ -46,7 +69,6 @@ if [[ -n $status ]]; then
     refuse 'Review and commit the existing inbox.md changes first.'
 fi
 
-message="$*"
 printf '%s\n' "$message" | "$bin/scan" capture
 
 # From here until the commit lands, $previous holds the committed inbox.

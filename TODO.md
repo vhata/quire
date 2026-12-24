@@ -88,6 +88,20 @@ in the whitespace walk and the Gitleaks scan, and name it in the
 [review guide](docs/REVIEW.md) and the [check gate guide](docs/CHECK-GATE.md).
 Test that a bad file there does not fail the gate.
 
+### Q36 — Show a mark on the prompt badge when a journal's commit checks are off
+
+Left over from Q19. [protect](bin/protect) now installs hooks that block
+commits when the Quire checkout is gone, and [bin/quire](bin/quire) warns
+about a `core.hooksPath` that names a missing directory. A journal still set
+up through `core.hooksPath` by an earlier version, and never opened with a
+Quire command since the checkout moved, runs no checks on a plain
+`git commit` and shows nothing.
+
+Have the refresh worker make the same two checks as the dispatcher and write
+a flag the badge can render, without adding external commands to the
+renderer. Test with a missing hooks path and with a missing
+`quire.journalHooks` directory, and document the mark in the prompt guide.
+
 ## Bugs and security
 
 ### Q33 — A secret on a Gitleaks read boundary is missed
@@ -107,17 +121,6 @@ before they reach the scanner. Either way a single line longer than 25 kB
 stays exposed, so say so in the architecture guide. Test with a token at each
 offset across one cut in a file with no blank lines.
 
-### Q19 — Journal hooks stop without warning when the checkout moves
-
-Security, low. [protect](bin/protect) stores an absolute `core.hooksPath`. Git
-runs no hooks and prints nothing when that directory is missing, so renaming
-the Quire checkout, or checking out an older commit in it, turns off the
-commit checks in every protected journal. `dump` still scans.
-
-Have `bin/quire` or the refresh worker warn when the configured hooks path is
-missing, or install small stub hooks in the journal that fail closed without
-the toolkit. Say in the README that the failure is silent.
-
 ### Q27 — A truncated `refresh.py` makes the worker exit silently
 
 Bug, low. `upgrade()` re-executes the script when it changes, is non-empty and
@@ -134,16 +137,6 @@ repeated hour a fresh file reads as an hour old and the badge shows `~`.
 
 Accept an epoch or an offset timestamp as well, and document it in the prompt
 guide. Test with `TZ=America/New_York` at 2026-11-01 01:30.
-
-### Q31 — Agents are told to pass captured text as a shell argument
-
-Security, low. Reasoned from the text, not reproduced. [JOURNAL.md](JOURNAL.md)
-tells agents to run `quire . dump` with the user's words and says nothing
-about quoting. A thought containing `$(...)`, backticks or quotes can be
-expanded by the agent's shell.
-
-Let `dump` read the line from stdin when it has no arguments and point the
-conventions at that form, or add explicit single-quoting guidance.
 
 ### Q32 — NUL bytes in a cache file still stall the prompt
 

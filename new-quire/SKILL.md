@@ -20,7 +20,7 @@ A journal holds the user's notes, local instructions and optional prompt configu
 3. Create `projects/<slug>/README.md`, `TODO.md` and `notes.md` per project. Track empty `projects/` and `archive/` directories with `.gitkeep`.
 4. Use `assets/instructions.md` for `CLAUDE.md` with Claude Code or `AGENTS.md` with Codex. Keep the reference to the shared conventions and add the user's domain-specific instructions. For both agents, keep shared instructions in `AGENTS.md` and import them with an `@AGENTS.md` line in `CLAUDE.md`.
 5. Write a concise README with the purpose, project links and command examples. Show `source ~/src/quire/shell.sh` followed by the chosen registration, such as `quire_add ~/garden --agent claude` for Claude Code or `quire_add ~/garden` for Codex. Document now, todo, pick, dump, morning and triage. Leave the user's shell startup files unchanged.
-6. Include the optional prompt only when requested. Keep all scripts, helper links and prompt workers out of the journal. Run `~/src/quire/bin/quire ~/garden protect` with the actual journal path before staging files. If setup fails, preserve existing hooks and report the blocker without committing. Review and commit just the setup files locally, including `inbox.md`, before using dump. Don't add a remote or push.
+6. Include the optional prompt only when requested. Keep all scripts, helper links and prompt workers out of the journal. Run `~/src/quire/bin/quire ~/garden protect` with the actual journal path before staging files. It installs `pre-commit` and `commit-msg` hooks in the journal's `.git/hooks` that run the checks from the Quire checkout and block commits when that checkout cannot be found. If setup fails, preserve existing hooks and any configured `core.hooksPath`, and report the blocker without committing. Tell the user to run protect again if the Quire checkout ever moves. Review and commit just the setup files locally, including `inbox.md`, before using dump. Don't add a remote or push.
 
 ## Optional prompt
 
@@ -31,6 +31,6 @@ A journal holds the user's notes, local instructions and optional prompt configu
 ## Verify
 
 - Check links and priority text. From another directory in a temporary Bash session, register the journal and check that `help` names the chosen launcher. Run now, todo, a project filter and pick. An empty journal should show no tasks.
-- In a disposable Git copy with a tracked inbox, stage another file, capture two thoughts and verify two inbox-only commits, newest first under one date, with the other file still staged.
+- In a disposable Git copy with a tracked inbox, stage another file, capture two thoughts and verify two inbox-only commits, newest first under one date, with the other file still staged. Capture one of them with the heredoc command from the journal conventions, using text that contains `$(date)`, and check that the inbox holds it unchanged.
 - For a prompt with local counts, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden` with the chosen directory. Confirm the label and count in a disposable shell with `--prompt`. Repeated registration should show each badge once.
 - Check final status and report the path, command, setup commit and any missing dependencies or unverified behavior.

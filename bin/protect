@@ -9,25 +9,66 @@ bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 # shellcheck source=bin/journal-git.sh
 source "$bin/journal-git.sh"
 hooks=$(CDPATH='' cd -- "$bin/../journal-hooks" && pwd -P)
-if [[ ! -x $hooks/pre-commit || ! -x $hooks/commit-msg ]]; then
+stub=$bin/journal-hook
+if [[ ! -x $hooks/pre-commit || ! -x $hooks/commit-msg || ! -f $stub ]]; then
     echo 'Cannot find executable Quire journal hooks.' >&2
     exit 1
 fi
+marker=$(sed -n 2p "$stub")
 "$bin/scan" capture </dev/null
-if configured=$(git config --get core.hooksPath); then
-    if [[ $configured == "$hooks" ]]; then
-        echo 'Quire journal hooks are already enabled.'
-        exit 0
+
+# Earlier versions pointed core.hooksPath at the toolkit. Take over a local
+# setting that names a Quire checkout, or the place one used to be. Any other
+# hooks path belongs to someone else, and while it is set Git would never run
+# the hooks installed below.
+migrate=0
+while IFS= read -r -d '' scope && IFS= read -r -d '' configured; do
+    if [[ $scope != local ]]; then
+        echo "Refusing to replace the configured Git hooks path ($scope configuration)." >&2
+        exit 1
     fi
-    echo 'Refusing to replace the configured Git hooks path.' >&2
-    exit 1
-fi
-directory=$(git rev-parse --git-path hooks)
-for hook in "$directory"/*; do
-    if [[ -f $hook && -x $hook && $hook != *.sample ]]; then
-        echo 'Refusing to disable existing Git hooks.' >&2
+    if [[ $configured != "$hooks" ]] &&
+       [[ $configured != /*/journal-hooks || ( -e $configured && ! -x $configured/../bin/scan ) ]]; then
+        echo 'Refusing to replace the configured Git hooks path.' >&2
+        exit 1
+    fi
+    migrate=1
+done < <(git config --show-scope -z --get-all core.hooksPath || true)
+
+# Ask for the repository's own hooks directory. `--git-path hooks` would
+# answer with the configured hooks path, which may be the toolkit itself.
+directory=$(git rev-parse --git-common-dir)/hooks
+for name in pre-commit commit-msg; do
+    hook=$directory/$name
+    if [[ -L $hook ]] || { [[ -e $hook ]] && ! { [[ -f $hook ]] && grep -qxF -- "$marker" "$hook"; }; }; then
+        echo "Refusing to replace existing Git hooks. $hook is not a Quire hook." >&2
         exit 1
     fi
 done
-git config --local core.hooksPath "$hooks"
-echo 'Enabled secret checks for staged changes and commit messages.'
+
+# Install the hooks before dropping the old path, so there is no moment when
+# neither is in place.
+changed=$migrate
+mkdir -p -- "$directory"
+for name in pre-commit commit-msg; do
+    hook=$directory/$name
+    if [[ ! -x $hook ]] || ! cmp -s -- "$stub" "$hook"; then
+        temp=$(mktemp "$directory/.quire-hook.XXXXXXXX")
+        cat -- "$stub" > "$temp"
+        chmod 755 "$temp"
+        mv -f -- "$temp" "$hook"
+        changed=1
+    fi
+done
+if [[ $(git config --local --get quire.journalHooks || true) != "$hooks" ]]; then
+    git config --local quire.journalHooks "$hooks"
+    changed=1
+fi
+if (( migrate )); then
+    git config --local --unset-all core.hooksPath
+fi
+if (( changed )); then
+    echo 'Enabled secret checks for staged changes and commit messages.'
+else
+    echo 'Quire journal hooks are already enabled.'
+fi

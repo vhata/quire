@@ -122,13 +122,19 @@ $ garden todo plant
 
 Registration checks for `projects/` and `inbox.md`. For `dump`, the journal must be its own Git repository with a committed inbox, on a branch with no merge or rebase in progress. `inbox.md` must be a regular, writable file. Resolve pending inbox edits first. Unrelated staged files stay staged. If the commit fails, `dump` puts the inbox back, reports that nothing was captured and prints your line so you can retry.
 
+Called with no text, `dump` reads the line from standard input, as in `garden dump < thought.txt`. A script or agent can pass text this way without a shell expanding it. The input must be one line, with or without a final newline. `dump` refuses empty input, a second line, a carriage return or a NUL byte and captures nothing. In a terminal, `garden dump` on its own prints the usage.
+
 The folder name becomes the command. If it's already taken or isn't a valid Bash name, use `quire_add "$HOME/my trips" --as travel`. To skip shell registration entirely, run `~/src/quire/bin/quire ~/garden todo`.
 
 ## Keep credentials out of notes
 
 Write “Rotate the API key” or the name of a password manager entry. Never paste the value into a command or chat. Shell history and chat logs can retain it even if Quire blocks the capture.
 
-`dump` checks the full line locally with Gitleaks before writing to the inbox. New journals also check staged changes and commit messages with Git hooks. For an existing journal or a fresh clone, run `garden protect` once after registration. It points this repository's `core.hooksPath` at Quire's [journal hooks](journal-hooks) and refuses to replace existing hooks. Keep the Quire checkout in place.
+`dump` checks the full line locally with Gitleaks before writing to the inbox. New journals also check staged changes and commit messages with Git hooks. For an existing journal or a fresh clone, run `garden protect` once after registration. It installs two small hooks in the journal's `.git/hooks`, `pre-commit` and `commit-msg`, which run Quire's [journal hooks](journal-hooks) from this checkout. It records the checkout's location in the journal's Git configuration as `quire.journalHooks`. It refuses to replace a `pre-commit` or `commit-msg` hook it did not install, or to work around a `core.hooksPath` set elsewhere. Hooks for other events keep running.
+
+Keep the Quire checkout in place. If it moves, or an older commit without the journal hooks is checked out in it, every commit in a protected journal is blocked with a message until you run `protect` again from the checkout's current location, for example `~/src/quire/bin/quire ~/garden protect`. Running `protect` again is safe at any time.
+
+Journals protected by an earlier version of Quire have `core.hooksPath` pointing into the checkout instead. Git runs no hooks and prints nothing when that directory is missing, so moving the checkout turned their checks off without any sign. Run `garden protect` once in each such journal to switch it to the installed hooks. Until then, each `garden` command prints a warning when the path is missing, but a plain `git commit` does not.
 
 The commit check reads every file a commit adds or changes in full, along with its path. File type, location and Git settings make no difference, and a `.gitleaksignore`, `.gitleaks.toml` or `gitleaks:allow` comment in the journal has no effect. A file that already holds a flagged value blocks further edits to it until you replace the value.
 

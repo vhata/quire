@@ -71,9 +71,20 @@ superseded run. Local pushes never wait for these checks.
   refused on a detached HEAD, during a merge, rebase, cherry-pick or revert,
   and for a symlinked or read-only inbox. The tests also check the inbox
   file mode, today's heading below a later date and CRLF inboxes.
+  Captures on standard input keep shell syntax literal and are refused
+  when empty, blank, longer than one line or holding a carriage return or
+  NUL byte. A pseudo-terminal checks the usage message. One test runs the
+  capture command from `JOURNAL.md` as written, with a thought full of
+  shell syntax.
   Synthetic tokens exercise capture rejection, partial commits, staged
   changes and commit messages. The tests also check hook conflicts,
-  inherited Git paths and scanner failures. They try to switch the checks
+  inherited Git paths and scanner failures. A copy of the toolkit is
+  protected with, then renamed and later stripped of its hooks. Commits
+  must be blocked each time, the dispatcher must warn and still run, and
+  protect from the new location must restore the checks. Journals set up
+  through `core.hooksPath` are taken over from this toolkit, another
+  checkout and a missing one. Hook paths that are not Quire's, or are set
+  outside the journal, are refused. A repeated protect must change no file. They try to switch the checks
   off with a journal's `.gitleaksignore`, `.gitleaks.toml` and
   `gitleaks:allow` comments, and to hide a token behind a binary file
   signature, colour settings, `-diff` and `binary` attributes, NUL bytes
@@ -126,7 +137,8 @@ superseded run. Local pushes never wait for these checks.
 The suites use a stub agent and simulated tracker data. They cannot confirm
 live authentication, tracker permissions or an interactive agent's behavior.
 The watcher test shortens the refresh interval and uses local counts only.
-It does not exercise a live terminal's startup files. On Linux no test
+It does not exercise a live terminal's startup files. No test has an
+agent read `JOURNAL.md` and choose the capture command itself. On Linux no test
 runs the shell helpers under a real Bash older than 5.1. The secret tests
 use one token format and the installed Gitleaks. They do not show that a
 token is found at every position in a long file without blank lines.
