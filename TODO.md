@@ -90,37 +90,22 @@ gate cannot see" in the check gate guide.
 
 ## Bugs and security
 
-### Q13 — A `.gitleaksignore` in the journal turns the secret checks off
+### Q33 — A secret on a Gitleaks read boundary is missed
 
-Security, high. [scan](bin/scan) passes `--gitleaks-ignore-path` for the
-toolkit, but Gitleaks also reads `.gitleaksignore` from the directory it
-scans, which is the journal. The file need not be tracked. A line of the form
-`:RULE:1` disables that rule for every capture, and `FILE:RULE:LINE` lets a
-staged secret through the hook. A cloned journal, an agent or a stray file can
-do this.
+Security, low. [scan](bin/scan) pipes captures, messages and staged files to
+`gitleaks stdin`. Gitleaks 8.30.1 reads its input in pieces and extends each
+piece to the next blank line, giving up after 25 kB. In a longer run of text
+with no blank line it cuts wherever the piece ends, and a secret that
+straddles the cut is not reported. Measured with 20,000 synthetic tokens, one
+per line with no blank lines (820 kB): 25 were not reported, spaced about
+28.7 kB apart. Notes with paragraphs are unaffected. A pasted export, log or
+minified file is exposed, and so is `gitleaks dir` in [check](check).
 
-Run Gitleaks where no journal-controlled ignore file is in scope, for example
-from an empty directory with the content on stdin. Test both the capture and
-the staged path with an ignore file present. This shares `bin/scan` with Q14.
-
-### Q14 — The staged scan depends on how Git renders the diff
-
-Security, high. `gitleaks git --pre-commit --staged` parses Git's diff output,
-so anything that changes or hides that output lets a staged secret through
-with no message:
-
-- `color.ui=always` or `color.diff=always` in any Git config;
-- a `-diff` or `binary` attribute, including one staged in the same commit;
-- a file containing a NUL byte;
-- paths on Gitleaks' default allowlist, such as `node_modules/`, `go.sum`,
-  `package-lock.json`, `*.png`, `*.svg` and `*.pdf`;
-- a secret used as a file name.
-
-Read the staged blobs and names directly, with `git diff --cached --name-only -z`
-and `git cat-file`, and feed them to the scanner, so user configuration and
-attributes cannot change what is checked. Decide whether to keep the default
-path allowlist and record the choice in the architecture guide. Test each case
-above in [test_quire.py](test_quire.py).
+Scan a second copy of the staged content with a blank line added after every
+line and require both passes to be clean, or split long runs at line ends
+before they reach the scanner. Either way a single line longer than 25 kB
+stays exposed, so say so in the architecture guide. Test with a token at each
+offset across one cut in a file with no blank lines.
 
 ### Q15 — Project directory names reach `sed` as options
 

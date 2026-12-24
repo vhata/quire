@@ -69,7 +69,14 @@ superseded run. Local pushes never wait for these checks.
   at the journal lock. A rejecting Git hook exercises capture recovery.
   Synthetic tokens exercise capture rejection, partial commits, staged
   changes and commit messages. The tests also check hook conflicts,
-  inherited Git paths and scanner failures.
+  inherited Git paths and scanner failures. They try to switch the checks
+  off with a journal's `.gitleaksignore`, `.gitleaks.toml` and
+  `gitleaks:allow` comments, and to hide a token behind a binary file
+  signature, colour settings, `-diff` and `binary` attributes, NUL bytes
+  and paths on Gitleaks' default allowlist. They place tokens in file names
+  and symlink targets, and cover a first commit, deletions, renames, files
+  with an older match, several hundred staged files, neighbouring files and
+  a staged object that cannot be read.
 - [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,
   badge order and visibility, logical paths, existing prompt hooks, rendering
   without external commands, malformed data and stale tracker counts.
@@ -92,7 +99,9 @@ superseded run. Local pushes never wait for these checks.
 The suites use a stub agent and simulated tracker data. They cannot confirm
 live authentication, tracker permissions or an interactive agent's behavior.
 The watcher test shortens the refresh interval and uses local counts only.
-It does not exercise a live terminal's startup files.
+It does not exercise a live terminal's startup files. The secret tests use
+one token format and the installed Gitleaks. They do not show that a token
+is found at every position in a long file without blank lines.
 
 Use disposable journals for additional checks. For example, after changing
 watcher startup, try the [registration loop](../README.md#choose-which-badges-to-show)

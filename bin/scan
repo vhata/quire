@@ -1,16 +1,67 @@
 #!/usr/bin/env bash
-# Never forward scanner output. Even a diagnostic can contain the input.
-set -eu
+# Never forward scanner or Git output. Even a diagnostic can contain the input.
+set -euo pipefail
 hooks=$(CDPATH='' cd -- "$(dirname -- "$0")/../journal-hooks" && pwd -P)
+
+# Blank lines keep neighbouring names and files from reading as one credential.
+gap=$'\n\n\n\n\n\n\n\n'
+
+# Gitleaks drops the whole input when its first read of up to 100 kB looks
+# like an executable, document or archive. Fill that read with newlines.
+lead() {
+    printf '%*s' 131072 '' | tr ' ' '\n'
+}
+
+# Print the path and full content of every entry the proposed commit adds or
+# changes. Raw index records and object reads bypass diff settings, attributes
+# and filters. A hook's GIT_INDEX_FILE selects the index of a partial commit.
+staged() {
+    local base
+    export GIT_NO_REPLACE_OBJECTS=1
+    base=$(git rev-parse --quiet --verify 'HEAD^{commit}') || base=$(git hash-object -t tree /dev/null)
+    git diff-index --cached --raw -z --no-abbrev --no-renames --ignore-submodules=none \
+        --diff-filter=d "$base" -- | entries
+}
+
+entries() {
+    local record path mode blob kinds names=() blobs=()
+    while IFS= read -r -d '' record; do
+        IFS= read -r -d '' path || return 1
+        read -r _ mode _ blob _ <<< "$record"
+        names+=("$path")
+        # A submodule entry names a commit in another repository.
+        [[ $mode == 160000 ]] || blobs+=("$blob")
+    done
+    if (( ${#names[@]} )); then
+        printf "%s$gap" "${names[@]}"
+    fi
+    if (( ${#blobs[@]} )); then
+        # Stop on a missing object. The content stream would only name it.
+        kinds=$(printf '%s\n' "${blobs[@]}" | git cat-file --batch-check='%(objecttype)' | sort -u)
+        [[ $kinds == blob ]] || return 1
+        printf '%s\n' "${blobs[@]}" | git cat-file --batch="$gap"
+    fi
+}
+
 case ${1-} in
-    capture) source='capture';        scan=(stdin) ;;
-    message) source='commit message'; scan=(stdin) ;;
-    staged)  source='staged changes'; scan=(git --pre-commit --staged) ;;
+    capture) source='capture' ;;
+    message) source='commit message' ;;
+    staged)  source='staged changes' ;;
     *) exit 2 ;;
 esac
-if gitleaks "${scan[@]}" --redact --exit-code 42 --ignore-gitleaks-allow \
-        --config "$hooks/gitleaks.toml" --gitleaks-ignore-path "$hooks/.gitleaksignore" \
-        >/dev/null 2>&1; then
+
+input() {
+    if [[ $source == 'staged changes' ]]; then staged; else cat; fi
+}
+
+# Gitleaks also reads .gitleaksignore from its working directory. Run it in
+# the toolkit so the journal cannot supply one. A failed stage of the pipeline
+# counts as a scanner failure.
+if { { lead; input; } | (
+        CDPATH='' cd -- "$hooks"
+        exec gitleaks stdin --redact --exit-code 42 --ignore-gitleaks-allow \
+            --config "$hooks/gitleaks.toml" --gitleaks-ignore-path "$hooks/.gitleaksignore"
+    ); } >/dev/null 2>&1; then
     exit 0
 elif (( $? == 42 )); then
     echo "Blocked $source. Replace the possible secret with a reference and retry." >&2
