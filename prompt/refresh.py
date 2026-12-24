@@ -49,8 +49,9 @@ LABEL = "[a-z][a-z0-9]*"
 SETTINGS = ("path", "visibility", "asana", "todoist", "issues", "git")
 # A report of invalid sections names this many and counts the rest.
 INVALID_SHOWN = 20
-# A one-time refresh and --diagnose exit with this when a section is invalid.
-# An uncaught error exits with 1 and argparse with 2.
+# A one-time refresh and --diagnose exit with this when a configured badge
+# is missing: a section is invalid, or the cache file cannot encode the path
+# of an entry. An uncaught error exits with 1 and argparse with 2.
 INVALID_STATUS = 3
 
 
@@ -971,8 +972,9 @@ def main():
     config = root / "quire.toml"
     if not config.is_file():
         parser.error(f"cannot find {config}")
-    # Set by a one-time refresh and by --diagnose, which return INVALID_STATUS for them.
-    invalid = []
+    # Set by a one-time refresh and by --diagnose, which return INVALID_STATUS
+    # for either: a configured badge is missing. The message says which.
+    invalid, skipped = [], []
 
     def report(sections):
         print(f"{parser.prog}: invalid sections of {config} show no badge:", file=sys.stderr)
@@ -997,13 +999,18 @@ def main():
         # Before the lock probe too. The valid sections are still refreshed.
         if invalid:
             report(invalid)
-        if args.diagnose:
-            # Before the lock probe, so a running watcher does not hide it.
-            for tracker in unwritable(trackers):
-                # ASCII, because the terminal may not encode the name either.
-                print(f"{tracker.quire.label}: no badge is written, because the path "
-                      f"{str(tracker.quire.root)!a} cannot be encoded as "
-                      f"{locale.getpreferredencoding(False)}.", flush=True)
+        # Before the lock probe, so a running watcher does not hide it.
+        # On standard error like the invalid sections, and bounded like them.
+        skipped = unwritable(trackers)
+        for tracker in skipped[:INVALID_SHOWN]:
+            # ASCII, because the terminal may not encode the name either.
+            print(f"{parser.prog}: {cut(tracker.quire.label)}: no badge is written, because the path "
+                  f"{str(tracker.quire.root)!a} cannot be encoded as "
+                  f"{locale.getpreferredencoding(False)}.", file=sys.stderr)
+        if len(skipped) > INVALID_SHOWN:
+            print(f"{parser.prog}: and {len(skipped) - INVALID_SHOWN} more whose path cannot be encoded.",
+                  file=sys.stderr)
+        sys.stderr.flush()
     try:
         cache = prepare_cache(root)
     except (CacheError, OSError) as exc:
@@ -1073,7 +1080,7 @@ def main():
                     marker.touch()
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            parser.exit(INVALID_STATUS if invalid else 0, "Prompt refresh is already running.\n")
+            parser.exit(INVALID_STATUS if invalid or skipped else 0, "Prompt refresh is already running.\n")
         if args.diagnose:
             # Check write access even if the lock files already existed.
             with tempfile.TemporaryFile(dir=cache):
@@ -1088,7 +1095,7 @@ def main():
             refresh(trackers, cache)
             for line in check_reports(trackers):
                 print(f"{parser.prog}: {line}", file=sys.stderr)
-        if invalid:
+        if invalid or skipped:
             parser.exit(INVALID_STATUS)
 
 

@@ -1,6 +1,6 @@
 """Offline tests. Each test gets a private set of quires and a fresh cache."""
 
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 import fcntl
@@ -640,16 +640,39 @@ class PromptTests(unittest.TestCase):
         rows = [line.split("\t") for line in self.counts.read_text().splitlines()]
         self.assertEqual([row[2:5] for row in rows], [["inf", "1", "0"]])
         self.assertEqual(self.render(), "[inf 1] > ")
-        # The diagnostic check names the entry in ASCII, whatever the terminal.
-        output = io.StringIO()
-        with patch.object(sys, "argv", ["refresh.py", str(self.base), "--diagnose"]), \
-                patch.object(refresh, "load_trackers", return_value=(trackers, [])), \
-                redirect_stdout(output):
+        # Both commands name the entry on standard error, in ASCII whatever
+        # the terminal, and exit with 3 because a configured badge is missing.
+        for mode in ((), ("--diagnose",)):
+            output, errors = io.StringIO(), io.StringIO()
+            with patch.object(sys, "argv", ["refresh.py", str(self.base), *mode]), \
+                    patch.object(refresh, "load_trackers", return_value=(trackers, [])), \
+                    redirect_stdout(output), redirect_stderr(errors), \
+                    self.assertRaises(SystemExit) as stopped:
+                refresh.main()
+            self.assertEqual(stopped.exception.code, 3, mode)
+            self.assertIn(": bad: no badge is written", errors.getvalue())
+            self.assertIn(r"'/gone\udcff/journal'", errors.getvalue())
+            self.assertNotIn("inf: ", errors.getvalue())
+            self.assertNotIn("invalid sections", errors.getvalue())
+            self.assertTrue(errors.getvalue().isascii())
+            self.assertNotIn("bad: ", output.getvalue())
+            # The file itself is valid, and the check says so.
+            self.assertEqual("Configuration valid" in output.getvalue(), bool(mode))
+        rows = [line.split("\t") for line in self.counts.read_text().splitlines()]
+        self.assertEqual([row[2:5] for row in rows], [["inf", "1", "0"]])
+        # The report is bounded like the one for invalid sections.
+        many = [refresh.Tracker(refresh.Quire(f"b{number}", Path("/gone\udcff"), "always"))
+                for number in range(refresh.INVALID_SHOWN + 5)]
+        errors = io.StringIO()
+        with patch.object(sys, "argv", ["refresh.py", str(self.base)]), \
+                patch.object(refresh, "load_trackers", return_value=(many, [])), \
+                redirect_stderr(errors), self.assertRaises(SystemExit) as stopped:
             refresh.main()
-        self.assertIn("bad: ", output.getvalue())
-        self.assertIn(r"'/gone\udcff/journal'", output.getvalue())
-        self.assertNotIn("inf: ", output.getvalue())
-        self.assertTrue(output.getvalue().isascii())
+        self.assertEqual(stopped.exception.code, 3)
+        lines = errors.getvalue().splitlines()
+        self.assertEqual(len(lines), refresh.INVALID_SHOWN + 1)
+        self.assertTrue(lines[-1].endswith("and 5 more whose path cannot be encoded."), lines[-1])
+        self.assertEqual(self.counts.read_text(), "")
         # A running worker notes the entry once and again when the set changes.
         self.config.write_text("")
         loaded = [trackers, trackers, trackers, trackers[1:], trackers]
@@ -681,26 +704,71 @@ class PromptTests(unittest.TestCase):
         (root / "quire.toml").write_text(
             f"[bad]\nvisibility='always'\n[inf]\npath='{self.base / 'infra'}'\nvisibility='always'\n")
         env = dict(os.environ, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        left_out = b"refresh.py: bad: no badge is written, because the path "
         result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root],
                                 env=env, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        # A configured badge is missing, so the status is 3, as for an
+        # invalid section. The message tells the two apart.
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(result.stderr.count(left_out), 1, result.stderr)
+        self.assertNotIn(b"invalid sections", result.stderr)
+        self.assertNotIn(b"inf: ", result.stderr)
+        self.assertTrue(result.stderr.isascii())
         rows = [line.split(b"\t") for line in (self.cache_of(root) / "counts").read_bytes().splitlines()]
         self.assertEqual([row[2:5] for row in rows], [[b"inf", b"1", b"0"]])
         result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, "--diagnose"],
                                 env=env, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(b"bad: ", result.stdout)
-        self.assertNotIn(b"inf: ", result.stdout)
-        self.assertTrue(result.stdout.isascii())
-        # A watcher holding the lock must not hide the entry.
-        with open(self.cache_of(root) / "registration", "a") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, "--diagnose"],
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(result.stderr.count(left_out), 1, result.stderr)
+        self.assertNotIn(b"inf: ", result.stderr)
+        self.assertTrue(result.stderr.isascii())
+        self.assertNotIn(b"bad: ", result.stdout)
+        # The file is valid, so the last line still says so.
+        self.assertIn(b"Configuration valid and cache writable.", result.stdout)
+        # A watcher holding the lock must not hide the entry or the status.
+        for mode in ((), ("--diagnose",)):
+            with open(self.cache_of(root) / "registration", "a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
+                                        env=env, capture_output=True)
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn(b"already running", result.stderr)
+            self.assertNotIn(b"Configuration valid", result.stdout)
+            self.assertEqual(result.stderr.count(left_out), 1, result.stderr)
+
+    def test_invalid_section_and_unencodable_path_are_both_reported(self):
+        # One status for a missing badge of either kind, and both messages.
+        root = self.base / "caf\u00e9"
+        root.mkdir()
+        (root / "quire.toml").write_text(
+            f"[bad]\nvisibility='always'\n[worse]\nvisibility='x'\n"
+            f"[inf]\npath='{self.base / 'infra'}'\nvisibility='always'\n")
+        env = dict(os.environ, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        for mode in ((), ("--diagnose",)):
+            result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
                                     env=env, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(b"already running", result.stderr)
-        self.assertNotIn(b"Configuration valid", result.stdout)
-        self.assertIn(b"bad: ", result.stdout)
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn(b"invalid sections of ", result.stderr)
+            self.assertIn(b"  worse: invalid visibility\n", result.stderr)
+            self.assertIn(b"refresh.py: bad: no badge is written, because the path ", result.stderr)
+            self.assertTrue(result.stderr.isascii())
+            self.assertNotIn(b"bad: ", result.stdout)
+            self.assertNotIn(b"worse", result.stdout)
+            if mode:
+                self.assertIn(b"Cache writable. No refresh is running.", result.stdout)
+                self.assertNotIn(b"Configuration valid", result.stdout)
+            else:
+                self.assertEqual(result.stdout, b"")
+        rows = [line.split(b"\t") for line in (self.cache_of(root) / "counts").read_bytes().splitlines()]
+        self.assertEqual([row[2:5] for row in rows], [[b"inf", b"1", b"0"]])
+        # A file that fails whole still exits with 2, before either report.
+        (root / "quire.toml").write_text("[bad\n")
+        for mode in ((), ("--diagnose",)):
+            result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, *mode],
+                                    env=env, capture_output=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertNotIn(b"no badge is written", result.stderr)
 
     def test_journal_directory_named_in_bytes_keeps_the_other_badges(self):
         # The same case with a real directory, where the file system allows
@@ -720,17 +788,19 @@ class PromptTests(unittest.TestCase):
         env = dict(os.environ, PYTHONUTF8="1")
         result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root],
                                 env=env, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn(rb"caf\udce9", result.stderr)
         with open(self.cache_of(os.fsdecode(root)) / "counts", "rb") as counts:
             rows = [line.split(b"\t") for line in counts.read().splitlines()]
         self.assertEqual([row[2:5] for row in rows], [[b"inf", b"1", b"0"]])
         self.assertEqual(rows[0][0], os.fsencode(self.base / "infra"))
         result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, "--diagnose"],
                                 env=env, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(b"bad: ", result.stdout)
-        self.assertIn(rb"caf\udce9", result.stdout)
-        self.assertNotIn(b"inf: ", result.stdout)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn(b"bad: ", result.stderr)
+        self.assertIn(rb"caf\udce9", result.stderr)
+        self.assertNotIn(b"inf: ", result.stderr)
+        self.assertNotIn(b"bad: ", result.stdout)
 
     def test_relative_refresh_names_the_cache_the_shell_names(self):
         # `refresh.py .` must spell the directory as the shell does. The

@@ -103,16 +103,18 @@ Read each path whole and drop only the one newline Git adds. Test a
 journal whose directory name ends in a newline: `protect` enables the
 checks, `dump` captures, and the badge shows its Git marks.
 
-### Q44 — A badge left out for its path does not change the exit status
+### Q49 — The watcher's log line for unencodable entries is unbounded
 
-Low. Found while fixing Q41. A one-time refresh and `--diagnose` in
-[refresh.py](prompt/refresh.py) exit with 3 when a section of `quire.toml`
-is invalid, but with 0 when an entry is left out because the cache file
-cannot encode its path. In both cases a configured badge is missing, and
-a script that checks the status hears of only one. `--diagnose` also
-prints the invalid sections on standard error and the unencodable entries
-on standard output.
+Low. Found while fixing Q44, by reading the code, not by running it. When
+entries are left out because the cache file cannot encode their path, the
+watcher in [refresh.py](prompt/refresh.py) writes every label on one log
+line, uncut. A label of valid form has no length limit and a file under
+1 MiB can hold many thousands of sections, all of which are left out
+when the registered directory is the one with the unusable name. The
+line for invalid sections, the terminal report of invalid sections and
+the terminal report of unencodable entries all name the first 20 and
+cut a label to 40 characters.
 
-Decide whether an unencodable path should return 3 as well and go to
-standard error. If so, change both commands, the tests that expect 0 in
-[test_prompt.py](prompt/test_prompt.py) and the two guides.
+Bound the log line the same way, and decide whether the launcher should
+name unencodable entries before it detaches, as it does invalid
+sections. It prints nothing about them today.
