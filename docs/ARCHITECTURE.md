@@ -134,8 +134,9 @@ fields are absent, as in seven-field caches, or fail validation renders
 without Git marks. Any other invalid field skips the row.
 
 The worker resolves the tenth field on every refresh. It leaves the field
-out when the path holds a tab, newline or carriage return, or when the line
-would reach the reader's length limit, and the row then matches by its
+out when the path holds a tab, newline or carriage return, cannot be
+resolved or encoded for the cache file, or when the line would reach the
+reader's length limit, and the row then matches by its
 first field alone. The reader accepts a row with no tenth field and skips a
 row whose tenth field is not an absolute path. It ignores any fields after
 the tenth. Tab is whitespace to Bash's `read`, so neighbouring tabs count as

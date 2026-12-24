@@ -359,6 +359,23 @@ class PromptTests(unittest.TestCase):
             line = refresh.row(trackers[1])
         self.assertEqual(line.rstrip("\n").split("\t")[9], wide[:-1])
 
+    def test_resolved_path_that_cannot_be_encoded_is_left_out(self):
+        # A symlink target whose name is not valid UTF-8 resolves to a string
+        # the cache file cannot hold. macOS refuses to create such a name, so
+        # stand in for the resolved path.
+        (self.base / "plain").symlink_to(self.base / "infra")
+        trackers = self.configure('[inf]\npath="plain"\nvisibility="local"')
+        with patch.object(refresh.os.path, "realpath", return_value="/real\udcff"):
+            refresh.refresh(trackers, self.cache)
+        fields = self.counts.read_text().rstrip("\n").split("\t")
+        self.assertEqual(fields[:6], [str(self.base / "plain"), "local", "inf", "1", "0", "-"])
+        self.assertEqual(len(fields), 9)
+        self.assertEqual(self.render("plain"), "[inf 1] > ")
+        # A name outside ASCII that can be encoded is still written.
+        with patch.object(refresh.os.path, "realpath", return_value="/r\u00e9al"):
+            refresh.refresh(trackers, self.cache)
+        self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[9], "/r\u00e9al")
+
     def test_path_that_cannot_be_resolved_keeps_the_other_badges(self):
         # The operating system refuses a path with a NUL before looking at it.
         (self.base / "infra/quire.toml").write_text(

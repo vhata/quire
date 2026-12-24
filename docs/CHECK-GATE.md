@@ -115,7 +115,8 @@ superseded run. Local pushes never wait for these checks.
   registered one that shares the start of its name, registered directories
   named with `*`, `?` and `[`, and three journals registered together with
   two behind symlinks. The worker must leave out a resolved path with a
-  tab, one that would reach the line limit counted in bytes, and one for a
+  tab, one the cache file cannot encode, one that would reach the line
+  limit counted in bytes, and one for a
   configured path with a NUL, whose row must not stop the others. Reader
   tests cover rows with a malformed tenth field or fields after it, paths
   that look like patterns or commands, and the line limit from nine fields
