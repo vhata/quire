@@ -36,6 +36,8 @@ LOG_BYTES = 1 << 16
 READER_LINE = 8192
 CONFIG_ERRORS = (OSError, ValueError, TypeError, AttributeError, RuntimeError)
 SCRIPT = Path(__file__).absolute()
+# Defines journal_protection, which the journal commands also call.
+PROTECTION = SCRIPT.parent.parent / "bin/journal-protection.sh"
 
 
 @dataclass
@@ -310,6 +312,31 @@ def git_state(root):
     return "-", 0
 
 
+def checks_off(root, label):
+    """Say whether a plain `git commit` in this journal would run no checks.
+
+    The answer comes from the function that bin/quire and dump call, so the
+    badge and those commands cannot disagree. It returns 1 when protect has
+    been run but Git no longer reaches its hooks, and 3 when a hooks path
+    from before protect names a missing directory. Status 2 means commits
+    are blocked, which Git reports itself, and anything else, including a
+    missing Bash or a timeout, leaves the badge unmarked.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "BASH_ENV"}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1")
+    script = 'source "$1/journal-protection.sh" || exit 0; journal_protection "$1" "$2"'
+    try:
+        if not (root / ".git").exists() or not PROTECTION.is_file():
+            return False
+        result = subprocess.run(
+            ["bash", "-c", script, "bash", str(PROTECTION.parent), label], cwd=root, env=env,
+            timeout=5, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return result.returncode in (1, 3)
+
+
 def row(tracker):
     w = tracker.quire
     try:
@@ -322,6 +349,7 @@ def row(tracker):
         tasks = inbox = "?"
     badge = tracker.read()
     committed, dirty = git_state(w.root) if w.git else ("-", 0)
+    unchecked = w.git and checks_off(w.root, w.label)
     expires = int(time.time()) + 3 * LOCAL_SECONDS
     line = f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\t{committed}\t{dirty}"
     # Bash cannot resolve its working directory while drawing a prompt, so
@@ -341,6 +369,15 @@ def row(tracker):
     if (physical != str(w.root) and not any(c in physical for c in "\t\n\r")
             and len(os.fsencode(f"{line}\t{physical}")) < READER_LINE):
         line += f"\t{physical}"
+    if unchecked:
+        # The eleventh field marks a journal whose commits are not checked.
+        # The reader takes whatever follows the ninth field as the tenth, so
+        # a row without a resolved path repeats its own path there. No other
+        # field holds a tab. The mark is left out when it would make the
+        # line too long to read.
+        marked = line + (f"\t{w.root}" if line.count("\t") == 8 else "") + "\t1"
+        if len(os.fsencode(marked)) < READER_LINE:
+            line = marked
     return line + "\n"
 
 

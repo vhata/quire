@@ -22,7 +22,7 @@ _quire_prompt_badge() {
 }
 
 _quire_prompt_read() {
-    local root mode label tasks inbox badge expires committed dirty physical later
+    local root mode label tasks inbox badge expires committed dirty physical checks later
     local parts stale marks days named rows=0
     # $2 is the resolved form of the registered directory, or empty. $3 to $5
     # are the colour codes for a quiet badge, one to act on and one that
@@ -34,18 +34,21 @@ _quire_prompt_read() {
     # Bound the work per prompt: at most 64 lines of fewer than 8192 characters
     # from each file. A final line without a newline is never rendered.
     while (( rows++ < 64 )) &&
-            IFS=$'\t' read -r -n 8192 root mode label tasks inbox badge expires committed dirty physical later; do
+            IFS=$'\t' read -r -n 8192 root mode label tasks inbox badge expires committed dirty physical checks later; do
         # A read that hit the limit stopped inside a line, so what follows is
         # not the start of a row. The eight separators are not in the fields,
-        # nor is the one before each of the last two. Only lengths are added
+        # nor is the one before each of the last three. Only lengths are added
         # up here. No field's text reaches arithmetic.
         if (( ${#root} + ${#mode} + ${#label} + ${#tasks} + ${#inbox} + ${#badge} +
               ${#expires} + ${#committed} + ${#dirty} +
-              ${#physical} + (${#physical} > 0) + ${#later} + (${#later} > 0) >= 8184 )); then
+              ${#physical} + (${#physical} > 0) + ${#checks} + (${#checks} > 0) +
+              ${#later} + (${#later} > 0) >= 8184 )); then
             break
         fi
-        # The tenth field is absent or an absolute path. `later` holds any
-        # fields after it and is never used, so a newer cache still renders.
+        # The tenth field is absent or an absolute path. The eleventh is `1`
+        # when commits in the journal are not checked, and any other value
+        # means no mark. `later` holds any fields after it and is never used,
+        # so a newer cache still renders.
         [[ $label =~ ^[a-z][a-z0-9]*$ && $tasks =~ ^([0-9]+|[?])$ &&
            $inbox =~ ^([0-9]+|[?])$ && $badge =~ ^(-|[ati]([?]|[0-9]+[~]?))$ &&
            $expires =~ ^[0-9]{1,12}$ && ( -z $physical || $physical == /* ) ]] || continue
@@ -57,6 +60,7 @@ _quire_prompt_read() {
             if (( days > 0 )); then marks="${days}d"; fi
             if [[ $dirty == 1 ]]; then marks+='!'; fi
         fi
+        if [[ $checks != 1 ]]; then checks=; fi
         stale=
         if (( EPOCHSECONDS > 10#$expires )); then stale=' ~'; fi
         case $mode in
@@ -75,17 +79,19 @@ _quire_prompt_read() {
                 [[ $PWD == "$root" || $PWD == "$root/"* ||
                    $PWD == "$physical" || $PWD == "$physical/"* ||
                    ( $named && ( $PWD == "$named" || $PWD == "$named/"* ) ) ]] || continue ;;
-            attention) [[ $inbox != 0 || $badge != - || $tasks == '?' || $marks || $stale ]] || continue ;;
+            attention) [[ $inbox != 0 || $badge != - || $tasks == '?' || $marks || $checks || $stale ]] || continue ;;
             *) continue ;;
         esac
         parts="$label $tasks"
         if [[ $badge != - ]]; then parts+=" $badge"; fi
         if [[ $marks ]]; then parts+=" $marks"; fi
+        if [[ $checks ]]; then parts+=' unchecked'; fi
         if [[ $inbox != 0 ]]; then parts+=" inbox:$inbox"; fi
-        # Colour by what the badge says. Counts that cannot be trusted come
-        # first, then anything to act on. The chosen code is handed on as an
-        # argument and held in no variable, for the reason given in the hook.
-        if [[ $stale || $tasks == '?' || $inbox == '?' || $badge == *[?~] ]]; then
+        # Colour by what the badge says. Counts that cannot be trusted and
+        # commits that are not checked come first, then anything to act on.
+        # The chosen code is handed on as an argument and held in no
+        # variable, for the reason given in the hook.
+        if [[ $stale || $checks || $tasks == '?' || $inbox == '?' || $badge == *[?~] ]]; then
             _quire_prompt_badge "[$parts$stale]" "${5-}"
         elif [[ $inbox != 0 || $badge != - || $marks ]]; then
             _quire_prompt_badge "[$parts$stale]" "${4-}"

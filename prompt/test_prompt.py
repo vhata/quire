@@ -1876,6 +1876,178 @@ Path('.cache/quire/stop').touch()
                 self.assertEqual(self.render(), "[inf 1 a1 inbox:1] > ")
         self.assertFalse(list(self.base.rglob("injected")))
 
+    def protected(self, name, visibility="attention"):
+        """Make a committed journal, run protect in it and return its real path."""
+        root = Path(os.path.realpath(self.base)) / name
+        self.journal_command(root, "git", "init", "-q")
+        self.journal_command(root, "git", "add", ".")
+        self.journal_command(root, "git", "commit", "-qm", "Journal")
+        self.journal_command(root, HERE.parent / "bin/quire", root, "protect")
+        self.trackers = self.configure(f'[inf]\npath="{root}"\nvisibility="{visibility}"')
+        self.assertEqual(self.checks(root)[0], [])
+        return root
+
+    def checks(self, root):
+        """Refresh, then return the row's fields after the ninth and the prompt."""
+        # The worker drops GIT_ variables, so keep the Git settings of whoever
+        # runs the tests away with an empty home directory instead.
+        home = self.base / "home"
+        home.mkdir(exist_ok=True)
+        with patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home)):
+            refresh.refresh(self.trackers, self.cache)
+        fields = self.counts.read_text().rstrip("\n").split("\t")
+        self.assertEqual(fields[0], str(root))
+        return fields[9:], self.render()
+
+    def assert_unchecked(self, root):
+        # A journal path with no symlink stands in for the resolved path.
+        self.assertEqual(self.checks(root), ([str(root), "1"], "[inf 1 unchecked] > "))
+
+    def test_moved_journal_is_marked_unchecked(self):
+        old = self.protected("infra")
+        root = old.with_name("renamed")
+        old.rename(root)
+        self.trackers = self.configure(f'[inf]\npath="{root}"\nvisibility="attention"')
+        self.assert_unchecked(root)
+        # protect repairs the path and the next refresh drops the mark.
+        self.journal_command(root, HERE.parent / "bin/quire", root, "protect")
+        self.assertEqual(self.checks(root), ([], "> "))
+
+    def test_deleted_edited_or_unrunnable_hook_is_marked_unchecked(self):
+        root = self.protected("infra")
+        for hook in ("pre-commit", "commit-msg"):
+            installed = root / ".git/hooks" / hook
+            original = installed.read_bytes()
+            for change in ("deleted", "edited", "not executable"):
+                with self.subTest(hook=hook, change=change):
+                    if change == "deleted":
+                        installed.unlink()
+                    elif change == "edited":
+                        installed.write_bytes(original + b"exit 0\n")
+                    else:
+                        installed.chmod(0o644)
+                    self.assert_unchecked(root)
+                    installed.write_bytes(original)
+                    installed.chmod(0o755)
+                    self.assertEqual(self.checks(root), ([], "> "))
+
+    def test_hooks_path_in_worktree_configuration_is_marked_unchecked(self):
+        root = self.protected("infra")
+        (self.base / "other hooks").mkdir()
+        self.journal_command(root, "git", "config", "extensions.worktreeConfig", "true")
+        self.journal_command(root, "git", "config", "--worktree", "core.hooksPath", self.base / "other hooks")
+        self.assert_unchecked(root)
+        self.journal_command(root, "git", "config", "--worktree", "--unset", "core.hooksPath")
+        self.assertEqual(self.checks(root), ([], "> "))
+
+    def test_hooks_path_in_an_included_file_is_marked_unchecked(self):
+        root = self.protected("infra")
+        (self.base / "other hooks").mkdir()
+        (root / ".git/extra").write_text(f"[core]\n\thooksPath = {self.base}/other hooks\n")
+        self.journal_command(root, "git", "config", "include.path", "extra")
+        self.assert_unchecked(root)
+        self.journal_command(root, "git", "config", "--unset", "include.path")
+        self.assertEqual(self.checks(root), ([], "> "))
+
+    def test_lost_hooks_directory_of_an_earlier_version_is_marked_unchecked(self):
+        # Earlier versions pointed core.hooksPath at the toolkit and recorded
+        # nothing else, so protect has not been run here in today's sense.
+        root = Path(os.path.realpath(self.base)) / "infra"
+        self.trackers = self.configure(f'[inf]\npath="{root}"\nvisibility="attention"')
+        self.journal_command(root, "git", "init", "-q")
+        self.journal_command(root, "git", "add", ".")
+        self.journal_command(root, "git", "commit", "-qm", "Journal")
+        self.assertEqual(self.checks(root), ([], "> "))
+        (self.base / "toolkit/journal-hooks").mkdir(parents=True)
+        self.journal_command(root, "git", "config", "core.hooksPath", self.base / "toolkit/journal-hooks")
+        self.assertEqual(self.checks(root), ([], "> "))
+        (self.base / "toolkit").rename(self.base / "moved toolkit")
+        self.assert_unchecked(root)
+
+    def test_unchecked_mark_is_left_off_where_it_does_not_apply(self):
+        root = self.protected("infra", "always")
+        # Commits that the journal's hook blocks are checked in effect, and
+        # Git says so itself.
+        self.journal_command(root, "git", "config", "quire.journalHooks", self.base / "gone/journal-hooks")
+        self.assertEqual(self.checks(root), ([], "[inf 1] > "))
+        self.journal_command(root, HERE.parent / "bin/quire", root, "protect")
+        (root / ".git/hooks/pre-commit").unlink()
+        self.assert_unchecked(root)
+        # The mark needs the journal's root, not a directory inside it.
+        self.trackers = self.configure(f'[inf]\npath="{root}/projects"\nvisibility="always"')
+        self.assertEqual(self.checks(root / "projects"), ([], "[inf ? inbox:?] > "))
+        # git = false turns the check off with the other Git reads.
+        self.trackers = self.configure(f'[inf]\npath="{root}"\nvisibility="always"\ngit=false')
+        with patch.object(refresh, "checks_off", side_effect=AssertionError):
+            self.assertEqual(self.checks(root), ([], "[inf 1] > "))
+        # A worker that cannot run the check shows no mark and keeps the badge.
+        self.trackers = self.configure(f'[inf]\npath="{root}"\nvisibility="always"')
+        with patch.object(refresh, "PROTECTION", self.base / "absent.sh"):
+            self.assertFalse(refresh.checks_off(root, "inf"))
+        for failure in (FileNotFoundError, subprocess.TimeoutExpired("bash", 5)):
+            with self.subTest(failure=failure), patch.object(refresh.subprocess, "run", side_effect=failure):
+                self.assertFalse(refresh.checks_off(root, "inf"))
+        self.assertTrue(refresh.checks_off(root, "inf"))
+
+    def test_unchecked_field_follows_the_resolved_path_and_must_fit(self):
+        root = self.protected("infra", "local")
+        (root / ".git/hooks/commit-msg").unlink()
+        link = self.base / "link"
+        link.symlink_to(root)
+        self.trackers = self.configure('[inf]\npath="link"\nvisibility="local"')
+        home = self.base / "home"
+        home.mkdir(exist_ok=True)
+        with patch.dict(os.environ, HOME=str(home)):
+            refresh.refresh(self.trackers, self.cache)
+            line = self.counts.read_text()
+            self.assertEqual(line.rstrip("\n").split("\t")[9:], [str(root), "1"])
+            for directory, shown in (("link", "[inf 1 unchecked] > "), ("infra/projects", "[inf 1 unchecked] > "),
+                                     ("garden", "> ")):
+                self.assertEqual(self.render(directory), shown)
+            # The reader stops at a line of READER_LINE characters, so a mark
+            # that would take the line there is left out. The resolved path
+            # goes first when both are too much.
+            for limit, kept in ((len(line), [str(root), "1"]), (len(line) - 1, [str(root)]),
+                                (len(line) - 2, [str(root)]), (len(line) - 3, [])):
+                with self.subTest(limit=limit), patch.object(refresh, "READER_LINE", limit):
+                    refresh.refresh(self.trackers, self.cache)
+                    self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[9:], kept)
+
+    def test_unchecked_cache_field(self):
+        self.config.write_text('[inf]\nvisibility="always"\n')
+        now = int(time.time())
+        nine = f"/\tattention\tinf\t1\t0\t-\t9999999999\t{now}\t0"
+        for fields, shown in (
+            # Rows from before the field, with and without a resolved path.
+            ("", "> "),
+            ("\t/", "> "),
+            ("\t/\t1", "[inf 1 unchecked] > "),
+            # Fields after the eleventh are ignored.
+            ("\t/\t1\tlater\t$(touch injected)", "[inf 1 unchecked] > "),
+            # Only `1` is a mark. Anything else keeps the row and shows none.
+            ("\t/\t0", "> "),
+            ("\t/\t11", "> "),
+            ("\t/\tunchecked", "> "),
+            ("\t/\t$(touch injected)", "> "),
+            ("\t/\ta[$(touch injected)]", "> "),
+            # Without a tenth field the value is read as one, and is no path.
+            ("\t1", "> "),
+        ):
+            with self.subTest(fields=fields):
+                self.counts.write_text(nine + fields + "\n")
+                self.assertEqual(self.render(), shown)
+                always = nine.replace("attention", "always")
+                self.counts.write_text(always + fields + "\n")
+                marked = shown != "> "
+                self.assertEqual(self.render(), "> " if fields == "\t1" else shown if marked else "[inf 1] > ")
+        self.assertFalse(list(self.base.rglob("injected")))
+        # The mark sits between the Git marks and the inbox, before a stale `~`.
+        self.counts.write_text(f"/\talways\tinf\t1\t2\tt3\t1\t{now - 86400}\t1\t/\t1\n")
+        self.assertEqual(self.render(), "[inf 1 t3 1d! unchecked inbox:2 ~] > ")
+        # Rows without Git fields cannot carry it.
+        self.counts.write_text("/\talways\tinf\t1\t0\t-\t9999999999\t/\t1\n")
+        self.assertEqual(self.render(), "[inf 1] > ")
+
     def test_badge_colours(self):
         self.config.write_text('[inf]\nvisibility="always"\n')
         now = int(time.time())
@@ -1899,6 +2071,10 @@ Path('.cache/quire/stop').touch()
             (f"inf\t3\t0\t-\t{old}\t{now}\t0", "[inf 3 ~]", "problem"),
             # Counts that cannot be trusted outrank something to act on.
             (f"inf\t3\t2\t-\t{old}\t{now}\t1", "[inf 3 ! inbox:2 ~]", "problem"),
+            # So do commits that are not checked, alone or with other marks.
+            (f"inf\t3\t0\t-\t{fresh}\t{now}\t0\t/\t1", "[inf 3 unchecked]", "problem"),
+            (f"inf\t3\t2\t-\t{fresh}\t{now}\t1\t/\t1", "[inf 3 ! unchecked inbox:2]", "problem"),
+            (f"inf\t3\t0\t-\t{fresh}\t{now}\t0\t/\t0", "[inf 3]", "quiet"),
         ]
         defaults = {"quiet": "2", "attention": "33", "problem": "31"}
         chosen = {"quiet": "90", "attention": "1;33", "problem": "38;5;196"}
