@@ -788,7 +788,6 @@ def build_journal(base):
     journal = base / "livecheck"
     for directory in ("home", "xdg/cache", "xdg/state", "xdg/config", "livecheck/projects/sample"):
         (base / directory).mkdir(parents=True)
-    (journal / ".gitignore").write_text(".cache/\n")
     (journal / "inbox.md").write_text("# Inbox\n")
     (journal / "NOW.md").write_text("# Now\n\n## Focus\n\nThe live check\n")
     (journal / "projects/sample/README.md").write_text("# Sample\n")
