@@ -271,12 +271,24 @@ dirty flag, so it shows the badge without Git marks.
 
 For each entry with `git` enabled whose path holds `.git`, the worker runs
 `journal_protection` from [bin/journal-protection.sh](../bin/journal-protection.sh)
-in one Bash process, with the `GIT_` variables and `BASH_ENV` removed and a
-five-second limit. Status 1 or 3 writes the eleventh field: protect has
-been run and a commit would not reach its checks, or a hooks path from
-before protect names a missing directory. Status 2, where the installed
-hook blocks every commit, writes nothing, and neither does a check that
-cannot run or times out. The worker leaves the field out, and the
+in one Bash process, with the `GIT_` variables, `BASH_ENV` and exported
+functions (`BASH_FUNC_`) removed, so nothing in the worker's environment
+can stand in for `git` or `source`. Status 1 or 3 writes the eleventh
+field: protect has been run and a commit would not reach its checks, or
+protect has not been run and the hooks path Git is configured with, at any
+level, names a missing directory. Status 2, where the installed hook
+blocks every commit, writes nothing.
+
+The check and the journal's other Git reads share five seconds, so a
+journal whose Git hangs costs a cycle one limit and not two. The function
+starts Git from a process substitution, where it would outlive a killed
+Bash, so the check runs in a session of its own and the worker kills that
+process group when the time runs out. A check that cannot start, has no
+time left, times out or ends with a status other than 0 to 3 leaves the
+field out. The watcher writes the reason to its log when it changes, and
+again when the check runs, and a one-time refresh prints it on standard
+error. The reason names the label and an exception type or status, never
+a path or output. The worker also leaves the field out, and the
 placeholder with it, when the line would reach the reader's length limit.
 The reader shows `unchecked` after the Git marks for a value of `1` and
 treats any other value as no mark, so a value added later still renders

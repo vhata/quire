@@ -12,6 +12,7 @@ import locale
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import struct
 import subprocess
@@ -38,6 +39,8 @@ CONFIG_ERRORS = (OSError, ValueError, TypeError, AttributeError, RuntimeError)
 SCRIPT = Path(__file__).absolute()
 # Defines journal_protection, which the journal commands also call.
 PROTECTION = SCRIPT.parent.parent / "bin/journal-protection.sh"
+# One journal's Git reads and its commit check share this long.
+CHECK_SECONDS = 5
 
 
 @dataclass
@@ -224,6 +227,9 @@ class Tracker:
         self.state = cache / f"tracker-{quire.label}" if cache else None
         self.stored = None
         self.loaded = False
+        # Why the last commit check could not run, and what the log last said.
+        self.check_failure = None
+        self.check_logged = None
 
     def restore(self):
         # Read here, on the first poll, so the cache has been checked first.
@@ -312,29 +318,55 @@ def git_state(root):
     return "-", 0
 
 
-def checks_off(root, label):
+def checks_off(root, label, limit):
     """Say whether a plain `git commit` in this journal would run no checks.
 
-    The answer comes from the function that bin/quire and dump call, so the
-    badge and those commands cannot disagree. It returns 1 when protect has
-    been run but Git no longer reaches its hooks, and 3 when a hooks path
-    from before protect names a missing directory. Status 2 means commits
-    are blocked, which Git reports itself, and anything else, including a
-    missing Bash or a timeout, leaves the badge unmarked.
+    Return that answer and, when the question could not be put, a short
+    reason for the log, otherwise None. The answer comes from the function
+    that bin/quire and dump call, so the badge and those commands cannot
+    disagree. It returns 1 when protect has been run but Git no longer
+    reaches its hooks, and 3 when protect has not been run and the hooks
+    path Git is configured with, in the journal or for the user, names a
+    missing directory. Status 2 means commits are blocked, which Git
+    reports itself. The reason names no path and quotes no output.
     """
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "BASH_ENV"}
+    # Bash would run a file named by BASH_ENV and define the functions the
+    # caller exported, either of which could stand in for git or source.
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("GIT_", "BASH_FUNC_")) and k != "BASH_ENV"}
     env.update(GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1")
     script = 'source "$1/journal-protection.sh" || exit 0; journal_protection "$1" "$2"'
     try:
-        if not (root / ".git").exists() or not PROTECTION.is_file():
-            return False
-        result = subprocess.run(
+        if not (root / ".git").exists():
+            return False, None
+        if not PROTECTION.is_file():
+            return False, f"cannot find {PROTECTION.name}"
+        if limit <= 0:
+            return False, "the other Git reads left no time"
+        # The function starts Git from a process substitution, where it
+        # outlives a Bash that is killed. A session of its own lets a
+        # check that runs out of time be ended whole.
+        process = subprocess.Popen(
             ["bash", "-c", script, "bash", str(PROTECTION.parent), label], cwd=root, env=env,
-            timeout=5, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
         )
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return False
-    return result.returncode in (1, 3)
+        try:
+            status = process.wait(limit)
+        finally:
+            if process.returncode is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                process.wait()
+    except subprocess.TimeoutExpired:
+        return False, "timed out"
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return False, f"cannot run Bash: {type(exc).__name__}"
+    if status in (1, 3):
+        return True, None
+    return False, None if status in (0, 2) else f"unexpected status {status}"
 
 
 def row(tracker):
@@ -348,8 +380,12 @@ def row(tracker):
     except (OSError, ValueError):
         tasks = inbox = "?"
     badge = tracker.read()
+    # A journal whose Git hangs spends its five seconds once, in git_state.
+    deadline = time.monotonic() + CHECK_SECONDS
     committed, dirty = git_state(w.root) if w.git else ("-", 0)
-    unchecked = w.git and checks_off(w.root, w.label)
+    unchecked, tracker.check_failure = False, None
+    if w.git:
+        unchecked, tracker.check_failure = checks_off(w.root, w.label, deadline - time.monotonic())
     expires = int(time.time()) + 3 * LOCAL_SECONDS
     line = f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\t{committed}\t{dirty}"
     # Bash cannot resolve its working directory while drawing a prompt, so
@@ -474,6 +510,16 @@ class Log:
 
 def refresh(trackers, cache):
     replace_file(cache / "counts", "".join(row(tracker) for tracker in trackers))
+
+
+def check_reports(trackers):
+    """Yield a line for each badge whose commit check stopped or resumed."""
+    for tracker in trackers:
+        if tracker.check_failure != tracker.check_logged:
+            tracker.check_logged = tracker.check_failure
+            yield (f"commit check for {tracker.quire.label}: "
+                   + (f"{tracker.check_failure}, so the badge cannot show unchecked commits"
+                      if tracker.check_failure else "running again"))
 
 
 def darwin_start(pid):
@@ -678,6 +724,8 @@ def watch(root, registration, lock, resume, original):
                     log.error("config", exc)
                 else:
                     refresh(trackers, cache)
+                    for report in check_reports(trackers):
+                        log.write(report)
                     log.last = None
         except Exception as exc:
             log.error("refresh", exc)
@@ -771,6 +819,8 @@ def main():
             watch(root, registration, lock, args.resume, original)
         else:
             refresh(trackers, cache)
+            for report in check_reports(trackers):
+                print(f"{parser.prog}: {report}", file=sys.stderr)
 
 
 if __name__ == "__main__":

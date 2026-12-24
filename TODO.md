@@ -106,3 +106,18 @@ Add a rule to [the journal Gitleaks configuration](journal-hooks/gitleaks.toml) 
 the `BEGIN ... PRIVATE KEY` header alone, so the length of the block stops
 mattering. Test with a block of 60,000 bytes and check that the header in
 documentation examples is allowlisted or reworded.
+
+### Q42 — A journal whose path holds a newline is reported as unchecked
+
+Low. `journal_protection` in [bin/journal-protection.sh](bin/journal-protection.sh)
+reads the two answers of `git rev-parse --git-path hooks --git-common-dir`
+one line each. With a newline in the journal's real path, the second read
+takes the tail of the first answer, so the two directories never match. In
+a protected journal at `a<newline>b`, every Quire command then warns that
+`core.hooksPath` names a missing directory, [dump](bin/dump) refuses to
+capture, and the prompt badge shows `unchecked`, although commits there are
+checked.
+
+Read the two answers apart, for example with two calls or with NUL
+separators where Git offers them, and test a protected journal whose
+directory name holds a newline: no warning, a working `dump` and no mark.

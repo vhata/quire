@@ -1882,18 +1882,28 @@ Path('.cache/quire/stop').touch()
         self.journal_command(root, "git", "init", "-q")
         self.journal_command(root, "git", "add", ".")
         self.journal_command(root, "git", "commit", "-qm", "Journal")
-        self.journal_command(root, HERE.parent / "bin/quire", root, "protect")
+        try:
+            self.journal_command(root, HERE.parent / "bin/quire", root, "protect")
+        except subprocess.CalledProcessError as failed:
+            # protect needs Gitleaks. Show its own words instead of a bare status.
+            self.fail(f"protect failed with status {failed.returncode}: {failed.stderr.decode(errors='replace')}")
         self.trackers = self.configure(f'[inf]\npath="{root}"\nvisibility="{visibility}"')
         self.assertEqual(self.checks(root)[0], [])
         return root
 
-    def checks(self, root):
-        """Refresh, then return the row's fields after the ninth and the prompt."""
+    def own_git_settings(self):
         # The worker drops GIT_ variables, so keep the Git settings of whoever
         # runs the tests away with an empty home directory instead.
         home = self.base / "home"
         home.mkdir(exist_ok=True)
-        with patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home)):
+        return patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home))
+
+    def checks(self, root, **worker):
+        """Refresh, then return the row's fields after the ninth and the prompt.
+
+        Keyword arguments are environment variables for the refresh alone.
+        """
+        with self.own_git_settings(), patch.dict(os.environ, worker):
             refresh.refresh(self.trackers, self.cache)
         fields = self.counts.read_text().rstrip("\n").split("\t")
         self.assertEqual(fields[0], str(root))
@@ -1980,14 +1990,110 @@ Path('.cache/quire/stop').touch()
         self.trackers = self.configure(f'[inf]\npath="{root}"\nvisibility="always"\ngit=false')
         with patch.object(refresh, "checks_off", side_effect=AssertionError):
             self.assertEqual(self.checks(root), ([], "[inf 1] > "))
-        # A worker that cannot run the check shows no mark and keeps the badge.
-        self.trackers = self.configure(f'[inf]\npath="{root}"\nvisibility="always"')
-        with patch.object(refresh, "PROTECTION", self.base / "absent.sh"):
-            self.assertFalse(refresh.checks_off(root, "inf"))
-        for failure in (FileNotFoundError, subprocess.TimeoutExpired("bash", 5)):
-            with self.subTest(failure=failure), patch.object(refresh.subprocess, "run", side_effect=failure):
-                self.assertFalse(refresh.checks_off(root, "inf"))
-        self.assertTrue(refresh.checks_off(root, "inf"))
+
+    def test_commit_check_ignores_the_callers_git_and_bash_settings(self):
+        root = self.protected("infra")
+        (root / ".git/hooks/pre-commit").unlink()
+        other = self.base / "garden"
+        self.journal_command(other, "git", "init", "-q")
+        startup = self.base / "startup.sh"
+        startup.write_text("git() { return 1; }\n")
+        # Each of these would answer for another repository or for no Git at
+        # all, and the journal would lose its mark.
+        for name, value in (("GIT_DIR", str(other / ".git")), ("BASH_ENV", str(startup)),
+                            ("BASH_FUNC_git%%", "() { return 1; }"),
+                            ("BASH_FUNC_source%%", "() { return 1; }")):
+            with self.subTest(name=name):
+                self.assertEqual(self.checks(root, **{name: value}), ([str(root), "1"], "[inf 1 unchecked] > "))
+                self.assertIsNone(self.trackers[0].check_failure)
+
+    def test_commit_check_that_cannot_run_is_reported_once(self):
+        root = self.protected("infra", "always")
+        (root / ".git/hooks/pre-commit").unlink()
+        tracker, = self.trackers
+        self.assert_unchecked(root)
+        self.assertEqual(list(refresh.check_reports(self.trackers)), [])
+
+        def reports(**worker):
+            self.assertEqual(self.checks(root, **worker), ([], "[inf 1] > "))
+            return list(refresh.check_reports(self.trackers))
+
+        unseen = "so the badge cannot show unchecked commits"
+        for broken, reason in (
+            (patch.object(refresh, "PROTECTION", self.base / "absent.sh"), "cannot find absent.sh"),
+            ({"PATH": str(self.base / "absent")}, "cannot run Bash: FileNotFoundError"),
+            (patch.object(refresh, "CHECK_SECONDS", 0), "the other Git reads left no time"),
+            ({"PATH": self.stand_in("bash", "exit 7")}, "unexpected status 7"),
+        ):
+            with self.subTest(reason=reason):
+                worker, broken = (broken, ExitStack()) if isinstance(broken, dict) else ({}, broken)
+                with broken:
+                    self.assertEqual(reports(**worker), [f"commit check for inf: {reason}, {unseen}"])
+                    # The same failure on later cycles adds nothing.
+                    self.assertEqual(reports(**worker), [])
+                self.assert_unchecked(root)
+                self.assertEqual(list(refresh.check_reports(self.trackers)), ["commit check for inf: running again"])
+        self.assertIsNone(tracker.check_failure)
+
+        # A one-time refresh has no log and says so in the terminal.
+        (root / "quire.toml").write_text('[inf]\nvisibility="always"\n')
+        with self.own_git_settings():
+            result = subprocess.run(
+                [sys.executable, "-B", HERE / "refresh.py", root], capture_output=True, text=True, timeout=30,
+                env={**os.environ, "PATH": self.stand_in("bash", "exit 7")})
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        self.assertEqual(result.stderr, f"refresh.py: commit check for inf: unexpected status 7, {unseen}\n")
+
+    def stand_in(self, name, body):
+        """Put a script in place of a command and return the PATH that finds it first."""
+        directory = self.base / f"stand-in {name}"
+        directory.mkdir(exist_ok=True)
+        (directory / name).write_text(f"#!/bin/sh\n{body}\n")
+        (directory / name).chmod(0o755)
+        return f"{directory}{os.pathsep}{os.environ['PATH']}"
+
+    def test_commit_check_that_runs_out_of_time_leaves_no_process(self):
+        root = self.protected("infra", "always")
+        (root / ".git/hooks/pre-commit").unlink()
+        # A Git that never answers, started by Bash the way the check starts it.
+        pids = self.base / "pids"
+        path = self.stand_in("git", f'echo $$ >> "{pids}"\nexec sleep 30')
+        started = time.monotonic()
+        with patch.object(refresh, "CHECK_SECONDS", 1), patch.object(refresh, "git_state", return_value=("-", 0)):
+            self.assertEqual(self.checks(root, PATH=path), ([], "[inf 1] > "))
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(self.trackers[0].check_failure, "timed out")
+        hung = [int(pid) for pid in pids.read_text().split()]
+        self.assertEqual(len(hung), 1)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(hung[0], 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("the check left its Git running")
+
+    def test_hung_git_costs_a_journal_one_time_limit(self):
+        root = self.protected("infra", "always")
+        used = []
+
+        def slow(_root):
+            time.sleep(1.2)
+            return "-", 0
+
+        def check(_root, _label, limit):
+            used.append(limit)
+            return False, None
+
+        with patch.object(refresh, "CHECK_SECONDS", 1), patch.object(refresh, "git_state", side_effect=slow), \
+                patch.object(refresh, "checks_off", side_effect=check):
+            self.checks(root)
+        self.assertLess(used[0], 0)
+        with patch.object(refresh, "checks_off", side_effect=check):
+            self.checks(root)
+        self.assertTrue(4 < used[1] <= 5)
 
     def test_unchecked_field_follows_the_resolved_path_and_must_fit(self):
         root = self.protected("infra", "local")
@@ -1995,9 +2101,7 @@ Path('.cache/quire/stop').touch()
         link = self.base / "link"
         link.symlink_to(root)
         self.trackers = self.configure('[inf]\npath="link"\nvisibility="local"')
-        home = self.base / "home"
-        home.mkdir(exist_ok=True)
-        with patch.dict(os.environ, HOME=str(home)):
+        with self.own_git_settings():
             refresh.refresh(self.trackers, self.cache)
             line = self.counts.read_text()
             self.assertEqual(line.rstrip("\n").split("\t")[9:], [str(root), "1"])

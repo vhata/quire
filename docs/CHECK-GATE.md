@@ -201,8 +201,15 @@ superseded run. Local pushes never wait for these checks.
   edited and made non-executable, a hooks path in a working tree's own
   configuration and in an included file, and a journal from an earlier
   version whose hooks directory has gone. Each repair must clear the mark
-  on the next refresh. Blocked commits, a path inside the journal,
-  `git = false` and a check that cannot run must leave the badge unmarked.
+  on the next refresh. Blocked commits, a path inside the journal and
+  `git = false` must leave the badge unmarked. A `GIT_DIR`, a `BASH_ENV`
+  file and exported `git` and `source` functions in the worker's
+  environment must not remove the mark. A missing helper, a missing Bash,
+  an unknown status and a spent time limit must each be reported once,
+  and once more on recovery, and a one-time refresh must print the
+  reason. A stand-in Git that never answers must be gone after the check
+  times out. A failing `protect`, as without Gitleaks, fails these tests
+  with its own message.
   The cache field is checked behind a resolved path, behind the
   placeholder and at the length limit, and the reader against other
   values and rows from before the field. The mark is not tested through a
