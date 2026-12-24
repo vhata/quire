@@ -24,6 +24,9 @@ fi
 # .gitignore, and ShellCheck gets its files by name. A pre-commit snapshot
 # has no such directory. tests/test_repository.py sees to that.
 gitleaks dir --no-banner --redact --verbose --config tools/gitleaks.toml .
+# That scan can miss a match in a file longer than one read of 100,000
+# bytes, so scan those files again in overlapping parts.
+"$python" -B tools/long_files.py tools/gitleaks.toml
 scripts=(check tools/install-checks setup .githooks/pre-commit shell.sh bin/* prompt/install prompt/prompt.sh
          journal-hooks/pre-commit journal-hooks/commit-msg)
 for script in "${scripts[@]}"; do
