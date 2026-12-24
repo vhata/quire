@@ -29,15 +29,21 @@ and defines the command before it enables the prompt. With `--prompt` or
 was registered. The resulting command calls `bin/quire DIR ACTION …`. The dispatcher requires
 `projects/` and `inbox.md` and changes directory before running a helper.
 Before every action except `protect`, in a journal with its own `.git`, it
-checks the journal's protection and warns on standard error. It asks Git
-which hooks directory it will use and compares that with the repository's
-own. It warns when a configured hooks path names a missing directory, where
-Git runs no hooks. In a journal that has `quire.journalHooks`, it also warns
-when Git reads hooks from another directory, when an installed hook is
-missing, not executable or different from [bin/journal-hook](../bin/journal-hook),
-and when the recorded toolkit has no journal hooks, where every commit is
-blocked. The check runs Git three times and reads the two hook files in the
-shell. The command then runs as usual.
+runs `journal_protection` from [bin/journal-protection.sh](../bin/journal-protection.sh)
+and passes its report to standard error. The function asks Git which hooks
+directory it will use and compares that with the repository's own. It
+reports a configured hooks path that names a missing directory, where Git
+runs no hooks. In a journal that has `quire.journalHooks`, it also reports
+Git reading hooks from another directory, a hooks path that is relative or
+unset, an installed hook that is missing, not executable or different from
+[bin/journal-hook](../bin/journal-hook), and a recorded toolkit without
+journal hooks, where every commit is blocked. The dispatcher's check runs
+Git three times and reads the two hook files in the shell. The command then
+runs as usual. [dump](../bin/dump) calls the same function before it writes
+and refuses to capture when protect has been run in the journal but a
+commit would not reach the checks. The notes an agent commits itself under
+[JOURNAL.md](../JOURNAL.md) go through plain `git commit`, which Quire's
+code never sees.
 `morning` and `triage` pass the action name to the agent, which follows the
 journal's instructions.
 
@@ -103,15 +109,17 @@ runs from the checkout's current location. Nothing is added to the
 journal's tracked files.
 
 Git reads hooks from `core.hooksPath` when any configuration sets it, so
-protect also sets that key in the journal's local configuration, naming the
-journal's own hooks directory. The local value outranks the user's and the
-system's, and a hooks path added there later changes nothing. The value is
-the relative path `.git/hooks`, which Git resolves in the working tree, so
-the journal can be moved. A linked working tree has no `.git` directory.
-When the journal has linked working trees, or keeps its Git directory
-elsewhere, protect stores the absolute path instead, and moving the journal
-then needs protect again. Earlier versions refuse a journal set up this
-way, because the value is not their own.
+protect also sets that key in the journal's local configuration to the
+absolute, physical path of the journal's own hooks directory. The local
+value outranks the user's and the system's, and a hooks path added there
+later changes nothing. The path is absolute because Git looks for a
+relative one in whatever it takes for the working tree. A commit given
+only the Git directory, for example with `GIT_DIR`
+set from another directory, or made in a linked working tree, would find no
+hooks there. The cost is that a moved or renamed journal still names the
+old path, where Git finds no hooks, until protect runs again. Earlier
+versions refuse a journal set up this way, because the value is not their
+own.
 
 Protect reads every `core.hooksPath` value with its scope and origin before
 it changes anything, which needs Git 2.26. It refuses when that read fails
@@ -121,17 +129,18 @@ because taking over would turn those hooks off. It refuses a value in a
 file that `.git/config` includes, which `git config --local` cannot change,
 and a value in a working tree's or the command line's configuration, which
 outranks the local one. Each refusal names where the value is set. A local
-value is replaced only when it is one protect could have written: `.git/hooks`,
-the journal's own hooks directory, an absolute path ending in `/.git/hooks`
-that no longer exists, this toolkit's hooks directory, an absolute path
+value is replaced only when it is one protect could have written, or the
+relative `.git/hooks`: the journal's own hooks directory, an absolute path
+ending in `/.git/hooks` that no longer exists or that holds protect's
+`pre-commit`, as after a move or a copy, this toolkit's hooks directory, an absolute path
 ending in `/journal-hooks` that no longer exists, or such a path with
 `bin/scan` beside it.
 
 Protect refuses a `pre-commit` or `commit-msg` that is a symbolic link or
 is not its own copy, recognised by the copy's second line, and leaves hooks
 for other events in place. It installs the copies and records the toolkit
-before it replaces the hooks path, then confirms that Git resolves the
-hooks directory to the journal's own. It finds that directory with
+before it replaces the hooks path, then fails unless Git resolves the
+hooks directory to an absolute path that is the journal's own. It finds that directory with
 `git rev-parse --git-common-dir`, because `--git-path hooks` answers with
 the configured hooks path. A second run changes nothing and says so. A
 changed, missing or non-executable copy, a stale recorded path and a
@@ -281,9 +290,13 @@ replaces counts.
 - When a commit in a protected journal reaches the installed hooks, they
   run the toolkit's checks or block the commit. Keep that decision in the
   journal's own `.git/hooks`, where a moved or older toolkit cannot switch
-  it off, and keep the local `core.hooksPath` pointing there so that
-  configuration outside the journal cannot route Git around it. The rough
-  edges below list what can still stop Git from reaching the hooks.
+  it off, and keep the local `core.hooksPath` holding their absolute path
+  so that neither configuration outside the journal nor the directory a
+  command runs from can route Git around it. The rough edges below list
+  what can still stop Git from reaching the hooks.
+- Quire's own commit, the capture, never goes unchecked in a journal where
+  protect has been run. [dump](../bin/dump) refuses when the hooks are not
+  in effect.
 - A capture either lands as a commit or leaves `inbox.md` as it was. The
   helper keeps the committed inbox beside the new one until the commit lands
   and puts it back on any exit where `inbox.md` differs from `HEAD`.
@@ -304,14 +317,17 @@ tracker request is waiting on the network.
 
 - Git can be kept from reaching the installed hooks, and then a plain
   `git commit` runs no checks and prints nothing. This happens when the
-  copies are deleted, edited or made non-executable, when a linked working
-  tree is added to a journal whose hooks path is `.git/hooks`, when a journal
-  with an absolute hooks path is moved, when a working tree's own
-  configuration sets `core.hooksPath`, and in a journal still set up
-  through `core.hooksPath` by an earlier version once that path is missing.
-  The dispatcher warns about each of these on the next Quire command and
-  protect repairs it or names the setting to remove. `git -c core.hooksPath=…`
-  and `--no-verify` skip the hooks for one command and are not detected.
+  journal is moved or renamed, when the copies are deleted, edited or made
+  non-executable, when a working tree's own configuration or a file
+  included from `.git/config` after the local value sets `core.hooksPath`,
+  and in a journal still set up through `core.hooksPath` by an earlier
+  version once that path is missing. The dispatcher reports each of these
+  on the next Quire command in that journal, `dump` refuses to commit, and
+  protect repairs it or names the setting to remove. A hooks path set for
+  one linked working tree is reported only by a command run in that tree.
+  A copied journal runs the original's hooks while they exist and is
+  reported too. `git -c core.hooksPath=…`, the `GIT_CONFIG_*` variables and
+  `--no-verify` skip the hooks for one command and are not detected.
   [TODO.md](../TODO.md) tracks a prompt mark for these as Q36.
 - A capture killed with `SIGKILL` or cut off by a power loss between the
   inbox replacement and the commit leaves the edit and a `.inbox.*.previous`

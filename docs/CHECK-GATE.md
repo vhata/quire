@@ -90,14 +90,16 @@ superseded run. Local pushes never wait for these checks.
   outside the journal, are refused, as are a symlinked hook, a value from
   an included configuration file and a stand-in Git that rejects
   `--show-scope`. A repeated protect must change no file. After protect, a
-  hooks path and a toolkit path in the user's configuration and a move of
-  the journal must leave commits blocked. A working tree's own hooks path
-  must be reported and refused. A linked working tree added later must be
-  reported, then repaired with an absolute path that blocks commits in
-  both trees. Edited, non-executable and deleted copies, a deleted hooks
-  directory and a removed hooks path must each be reported by the
-  dispatcher, where it can see them, and repaired by protect. A plain
-  folder inside a journal must not be checked as that journal. They try to switch the checks
+  hooks path and a toolkit path in the user's configuration must leave
+  commits blocked. So must Git run with only `GIT_DIR` from another
+  directory, with another work tree, from inside `.git`, from a
+  subdirectory and in a linked working tree. A moved journal, a copied
+  one, a relative or unset hooks path, a working tree's own hooks path, a
+  later `include`, and edited, non-executable or deleted copies must each
+  be reported by the dispatcher and refused by a capture, then repaired or
+  refused by protect. A stand-in Git that hides a setting checks that
+  protect fails when Git still uses other hooks. A plain folder inside a
+  journal must not be checked as that journal. They try to switch the checks
   off with a journal's `.gitleaksignore`, `.gitleaks.toml` and
   `gitleaks:allow` comments, and to hide a token behind a binary file
   signature, colour settings, `-diff` and `binary` attributes, NUL bytes

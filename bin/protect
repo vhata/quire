@@ -37,12 +37,14 @@ refuse() {
     printf 'Refusing to replace the configured Git hooks path. %s\n' "$1" >&2
     exit 1
 }
-# The value protect sets itself, an older one left where the journal used to
-# be, or the toolkit path that earlier versions stored.
+# The value protect sets itself, one left where the journal used to be or
+# was copied from, the relative form, or the toolkit path that earlier
+# versions stored.
 replaceable() {
     [[ $1 == .git/hooks || $1 == "$hooks" ]] && return
     [[ $1 == /* && $1 -ef $directory ]] && return
     [[ $1 == /*/.git/hooks && ! -e $1 ]] && return
+    [[ $1 == /*/.git/hooks && -f $1/pre-commit ]] && grep -qxF -- "$marker" "$1/pre-commit" && return
     [[ $1 == /*/journal-hooks ]] && [[ ! -e $1 || -x $1/../bin/scan ]]
 }
 current=() outside=''
@@ -96,21 +98,19 @@ if [[ $(git config --local --get quire.journalHooks || true) != "$hooks" ]]; the
     changed=1
 fi
 
-# A relative path survives moving the journal, but Git resolves it in each
-# working tree, and a linked one has no .git directory. Use the absolute
-# path when the journal has linked working trees or keeps .git elsewhere.
-if [[ $common == .git && -d .git && ! -L .git ]] &&
-   (( $(git worktree list --porcelain | grep -c '^worktree ') == 1 )); then
-    pin=.git/hooks
-else
-    pin=$(CDPATH='' cd -- "$directory" && pwd -P)
-fi
+# Store the full path. Git looks for a relative one in whatever it takes for
+# the working tree, so a commit given only the Git directory, or made in a
+# linked working tree, would find no hooks. The price is that a moved
+# journal keeps the old path until protect runs again.
+pin=$(CDPATH='' cd -- "$directory" && pwd -P)
 if (( ${#current[@]} != 1 )) || [[ ${current[0]} != "$pin" ]]; then
     git config --local --replace-all core.hooksPath "$pin"
     changed=1
 fi
-if [[ ! $(git rev-parse --git-path hooks) -ef $directory ]]; then
-    echo 'Git still reads hooks from another directory, so the checks are not enabled.' >&2
+# Whatever the configuration held, finish only if Git now uses these hooks.
+used=$(git rev-parse --git-path hooks)
+if [[ $used != /* || ! $used -ef $directory ]]; then
+    echo "Git still reads hooks from $used, so the checks are not enabled." >&2
     exit 1
 fi
 if (( changed )); then

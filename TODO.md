@@ -92,24 +92,25 @@ Test that a bad file there does not fail the gate.
 
 Left over from Q19. [protect](bin/protect) installs hooks in the journal
 that block commits when the Quire checkout is gone, and sets the journal's
-`core.hooksPath` to them. Some changes still keep Git from reaching those
-hooks, and a plain `git commit` then runs no checks and prints nothing:
+`core.hooksPath` to their absolute path. Some changes still keep Git from
+reaching those hooks, and a plain `git commit` then runs no checks and
+prints nothing:
 
+- the journal is moved or renamed, so the hooks path names the old place;
 - the installed copies are deleted, edited or made non-executable;
-- a linked working tree is added to a journal whose hooks path is the
-  relative `.git/hooks`;
-- a journal with an absolute hooks path is moved;
 - a working tree's own configuration sets `core.hooksPath`;
+- a file included from `.git/config` after the local value sets it;
 - a journal set up through `core.hooksPath` by an earlier version has lost
   the directory it names.
 
-[bin/quire](bin/quire) warns about each on the next Quire command, but a
-journal nobody opens with one shows nothing.
+[bin/quire](bin/quire) warns about each on the next Quire command in that
+journal and [dump](bin/dump) refuses to commit, but a journal nobody opens
+with a Quire command shows nothing.
 
-Have the refresh worker make the same checks as `check_protection` in the
-dispatcher and write a flag the badge can render, without adding external
-commands to the renderer. Test each case above and document the mark in
-the prompt guide.
+Have the refresh worker call or mirror `journal_protection` in
+[bin/journal-protection.sh](bin/journal-protection.sh) and write a flag the
+badge can render, without adding external commands to the renderer. Test
+each case above and document the mark in the prompt guide.
 
 ## Bugs and security
 

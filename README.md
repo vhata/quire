@@ -130,17 +130,17 @@ The folder name becomes the command. If it's already taken or isn't a valid Bash
 
 Write “Rotate the API key” or the name of a password manager entry. Never paste the value into a command or chat. Shell history and chat logs can retain it even if Quire blocks the capture.
 
-`dump` checks the full line locally with Gitleaks before writing to the inbox. New journals also check staged changes and commit messages with Git hooks. For an existing journal or a fresh clone, run `garden protect` once after registration. It installs two small hooks in the journal's `.git/hooks`, `pre-commit` and `commit-msg`, which run Quire's [journal hooks](journal-hooks) from this checkout. It records the checkout's location in the journal's Git configuration as `quire.journalHooks`, and sets the journal's own `core.hooksPath` to `.git/hooks` so that a hooks path in your user or system Git configuration cannot turn the checks off. `protect` needs Git 2.26 or later.
+`dump` checks the full line locally with Gitleaks before writing to the inbox. New journals also check staged changes and commit messages with Git hooks. For an existing journal or a fresh clone, run `garden protect` once after registration. It installs two small hooks in the journal's `.git/hooks`, `pre-commit` and `commit-msg`, which run Quire's [journal hooks](journal-hooks) from this checkout. It records the checkout's location in the journal's Git configuration as `quire.journalHooks`, and sets the journal's own `core.hooksPath` to the full path of that `.git/hooks` so that a hooks path in your user or system Git configuration cannot turn the checks off. `protect` needs Git 2.26 or later.
 
 `protect` refuses to replace a `pre-commit` or `commit-msg` hook it did not install. It also refuses when a hooks path is already set somewhere it will not override: your user or system configuration, a file the journal's configuration includes, or a working tree's own configuration. The message names the place. Hooks for other events in `.git/hooks` keep running.
 
 Keep the Quire checkout in place. If it moves, or an older commit without the journal hooks is checked out in it, every commit in a protected journal is blocked with a message until you run `protect` again from the checkout's current location, for example `~/src/quire/bin/quire ~/garden protect`. Running `protect` again is safe at any time.
 
-A few changes can still turn the checks off without a message from `git commit`. Each `garden` command prints a warning when it finds one, and `garden protect` repairs it or names the setting to remove.
+A few changes can still turn the checks off without a message from `git commit`. A `garden` command prints a warning when it finds one, `garden dump` refuses to commit until it is repaired, and `garden protect` repairs it or names the setting to remove.
 
+- You moved or renamed the journal. The stored hooks path still names the old location, where Git finds no hooks. Run `garden protect` again after every move.
 - The installed hooks were deleted, edited or made non-executable.
-- You added a linked working tree with `git worktree add`. Run `protect` again afterwards. It then stores an absolute hooks path, so run it once more if you later move the journal.
-- A hooks path was set for one working tree.
+- A hooks path was set for one working tree, or in a file the journal's Git configuration includes.
 - The journal was protected by an earlier version of Quire, which pointed `core.hooksPath` into the checkout. Git runs no hooks when that directory is missing. Run `garden protect` once in each such journal to switch it to the installed hooks.
 
 The commit check reads every file a commit adds or changes in full, along with its path. File type, location and Git settings make no difference, and a `.gitleaksignore`, `.gitleaks.toml` or `gitleaks:allow` comment in the journal has no effect. A file that already holds a flagged value blocks further edits to it until you replace the value.
