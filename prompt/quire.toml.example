@@ -7,7 +7,7 @@ visibility = "always"
 # [ctx]
 # path = "~/context"
 # visibility = "local"
-# asana = true                       # needs a separate program to update .cache/asana
+# asana = true                       # needs a separate program to update the asana file in the cache
 
 # [inf]
 # path = "~/infra"

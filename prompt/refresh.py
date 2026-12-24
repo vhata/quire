@@ -81,6 +81,25 @@ class CacheError(Exception):
     """The cache path is not a directory this user owns."""
 
 
+def cache_dir(root):
+    """Name the cache directory of the journal at root.
+
+    It sits under XDG_CACHE_HOME, or HOME/.cache when that is unset, empty
+    or relative, in a directory named by the SHA-256 of the journal's
+    resolved path. Nothing in a journal can then supply the files the
+    prompt reads, a path of any length or content gives one safe name, and
+    a symlink shares the cache of its target. _quire_prompt_cache in
+    prompt.sh names the same directory. Change the two together.
+    """
+    base = os.environ.get("XDG_CACHE_HOME", "")
+    if not base.startswith("/"):
+        base = os.environ.get("HOME", "")
+        if not base.startswith("/"):
+            raise CacheError("no place for the cache: set HOME or XDG_CACHE_HOME to an absolute path")
+        base += "/.cache"
+    return Path(base, "quire", sha256(os.fsencode(os.path.realpath(root))).hexdigest())
+
+
 def open_regular(path):
     # A journal can hold a FIFO, or a symlink to a device or a huge file.
     # Opening without blocking and checking the open descriptor leaves no
@@ -174,7 +193,7 @@ def asana_checked(text):
 
 def tracker_count(quire):
     if quire.asana:
-        text = read_small(quire.root / ".cache/asana").decode()
+        text = read_small(cache_dir(quire.root) / "asana").decode()
         values = dict(line.split("=", 1) for line in text.splitlines())
         age = time.time() - asana_checked(values["checked"])
         return int(values["overdue"]), not (-60 <= age <= 2 * TRACKER_SECONDS)
@@ -206,8 +225,8 @@ def tracker_key(quire):
 def load_state(path, key):
     """Return the stored (count, time read) for this tracker setting, or None.
 
-    The file sits in the journal, so it is untrusted. Only a whole match of
-    the one-line format, the expected key and a recent time are accepted.
+    Only a whole match of the one-line format, the expected key and a
+    recent time are accepted.
     """
     try:
         match = STATE.fullmatch(read_small(path))
@@ -292,7 +311,11 @@ def load_trackers(config, previous=()):
     # Preserve poll deadlines and last-good counts only for unchanged entries.
     # A new or changed entry starts from the count stored in the cache.
     by_label = {tracker.quire.label: tracker for tracker in previous}
-    cache = config.parent / ".cache/quire"
+    try:
+        cache = cache_dir(config.parent)
+    except CacheError:
+        # prepare_cache reports this. Until then the counts live in memory.
+        cache = None
     trackers = []
     for quire in load(config):
         old = by_label.get(quire.label)
@@ -474,28 +497,27 @@ def replace_file(path, text):
 
 
 def prepare_cache(root):
-    # A cloned journal can ship .cache or .cache/quire as a symlink, which
-    # would send the lock files and counts to its target.
-    cache = root
-    for name, mode in ((".cache", 0o777), ("quire", 0o700)):
-        cache = cache / name
+    cache = cache_dir(root)
+    # The user chooses the directory that holds the caches, which may be a
+    # symlink to another disk. It only has to be theirs, so a shared
+    # directory such as /tmp is refused.
+    base = cache.parent.parent
+    os.makedirs(base, 0o700, exist_ok=True)
+    status = os.stat(base)
+    if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.geteuid():
+        raise CacheError(f"refusing to use {base}: it must be a directory you own")
+    # The two below it are Quire's own. No one else may write to them, so
+    # only this user's processes can put a file where the prompt reads one
+    # or swap a directory between this check and a later write.
+    for path in (cache.parent, cache):
         try:
-            os.mkdir(cache, mode)
+            os.mkdir(path, 0o700)
         except FileExistsError:
             pass
-        status = os.lstat(cache)
-        if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.geteuid():
-            raise CacheError(f"refusing to use {cache}: it must be a directory you own, not a symlink")
-    # Hide the cache from the journal's Git status without editing the
-    # journal's own .gitignore.
-    ignore = cache / ".gitignore"
-    try:
-        current = os.lstat(ignore)
-        hidden = stat.S_ISREG(current.st_mode) and current.st_size == 2 and ignore.read_bytes() == b"*\n"
-    except OSError:
-        hidden = False
-    if not hidden:
-        replace_file(ignore, "*\n")
+        status = os.lstat(path)
+        if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.geteuid() or status.st_mode & 0o022:
+            raise CacheError(f"refusing to use {path}: it must be a directory you own "
+                             "that no one else can write to, not a symlink")
     return cache
 
 
@@ -677,8 +699,10 @@ def worker_lock(path, resume):
     if not resume:
         return open_lock(path)
     fd = int(resume[0])
-    if not os.path.samefile(fd, path):
-        raise ValueError("inherited lock belongs to a different journal")
+    # A worker from before the cache left the journal restarts into this
+    # code holding the lock in the journal's own .cache/quire.
+    if not os.path.lexists(path) or not os.path.samefile(fd, path):
+        raise ValueError("inherited lock belongs to a different cache")
     os.set_inheritable(fd, False)
     return os.fdopen(fd, "a")
 
@@ -746,7 +770,7 @@ def reattach(cache, registration, lock, shells):
 
 def watch(root, registration, lock, resume, original):
     config = root / "quire.toml"
-    cache = root / ".cache/quire"
+    cache = cache_dir(root)
     stop = cache / "stop"
     log = Log(cache)
     if not resume:
@@ -761,7 +785,11 @@ def watch(root, registration, lock, resume, original):
         # Catch Exception only, here and below. KeyboardInterrupt and
         # SystemExit still end the worker.
         try:
-            prepare_cache(root)
+            if prepare_cache(root) != cache:
+                # The directory now resolves to another place, which has a
+                # cache and perhaps a worker of its own.
+                log.write("exit: the journal's resolved path changed")
+                return
             if not (holds(registration, cache / "registration") and holds(lock, cache / "lock")):
                 if not reattach(cache, registration, lock, shells):
                     log.write("exit: another process holds the worker lock")
@@ -853,6 +881,21 @@ def main():
         cache = prepare_cache(root)
     except (CacheError, OSError) as exc:
         parser.error(f"cannot use the cache: {exc}")
+    if args.diagnose:
+        # Before the lock probe too. The directory's name is a digest, and
+        # it holds the log and the stop file of a watcher that is running.
+        # ASCII when the terminal may not encode the name, as above.
+        def shown(path):
+            return str(path) if str(path).isascii() else ascii(str(path))
+
+        print(f"Cache directory: {shown(cache)}", flush=True)
+        for tracker in trackers:
+            if tracker.quire.asana:
+                print(f"{tracker.quire.label}: the Asana count is read from "
+                      f"{shown(cache_dir(tracker.quire.root) / 'asana')}", flush=True)
+        if os.path.lexists(root / ".cache/quire") or os.path.lexists(root / ".cache/asana"):
+            print("The journal's own .cache/quire or .cache/asana is left from an earlier "
+                  "version. Nothing reads it now and it can be deleted.", flush=True)
     # Serialize registrations with the final idle check. Release the worker
     # lock first on exit so an arriving shell can always elect a successor.
     with ExitStack() as stack:
@@ -861,6 +904,12 @@ def main():
             lock = stack.enter_context(worker_lock(cache / "lock", args.resume))
         except OSError as exc:
             parser.error(f"cannot open the cache locks: {exc}")
+        except ValueError:
+            # Shells that register from now on start a worker in the new
+            # cache, so this one ends and none is left writing the old one.
+            Log(cache).write("exit: this worker held the lock of another cache directory. "
+                             "Register again with --watch.")
+            return
         if args.detach and args.watch and not args.resume:
             # Errors up to here reach the launching terminal. Opening the
             # locks writes nothing when they exist, so prove that the shell

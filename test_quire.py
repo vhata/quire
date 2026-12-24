@@ -1,6 +1,7 @@
 """Exercise the shared toolkit against journals containing only notes and config."""
 
 from pathlib import Path
+import hashlib
 import json
 import os
 import re
@@ -25,7 +26,9 @@ class QuireTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="quire tests ")
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
-        self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+        # Prompt caches go beside the journals and never into the real ~/.cache.
+        self.env = dict(os.environ, XDG_CACHE_HOME=str(self.base / "caches"),
+                        GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_AUTHOR_NAME="Test", GIT_COMMITTER_NAME="Test",
                         GIT_AUTHOR_EMAIL="test@example.org", GIT_COMMITTER_EMAIL="test@example.org")
         for key in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"):
@@ -1543,7 +1546,13 @@ exec '{real}' "$@"
     def test_separate_prompt_caches(self):
         for root in self.first, self.second:
             self.command(self.base, sys.executable, "-B", TOOLKIT / "prompt/refresh.py", root)
-            self.assertTrue((root / ".cache/quire/counts").is_file())
+            self.assertFalse((root / ".cache").exists())
+        # One directory for each journal, named by the digest of its path.
+        caches = self.base / "caches/quire"
+        self.assertEqual(sorted(path.name for path in caches.iterdir()), sorted(
+            hashlib.sha256(os.fsencode(os.path.realpath(root))).hexdigest() for root in (self.first, self.second)))
+        for cache in caches.iterdir():
+            self.assertTrue((cache / "counts").is_file())
         output = self.shell("""
             quire_add garden --prompt
             quire_add "my trips" --as travel --prompt

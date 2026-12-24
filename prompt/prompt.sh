@@ -21,14 +21,59 @@ _quire_prompt_badge() {
     fi
 }
 
+# Print the cache directory of the journal whose resolved path is $1. It is
+# outside the journal, where nothing a journal holds can supply the file the
+# prompt reads: under XDG_CACHE_HOME, or HOME/.cache when that is unset,
+# empty or relative, in a directory named by the SHA-256 of the path. One
+# digest is a safe name for a path of any length and content. cache_dir in
+# refresh.py names the same directory. Change the two together.
+_quire_prompt_cache() {
+    local base=${XDG_CACHE_HOME-} digest
+    if [[ $base != /* ]]; then
+        if [[ ${HOME-} != /* ]]; then
+            echo 'No place for the prompt cache: set HOME or XDG_CACHE_HOME to an absolute path.' >&2
+            return 1
+        fi
+        base=$HOME/.cache
+    fi
+    # command skips a function of the same name. GNU and BSD both print the
+    # digest first.
+    if type -P sha256sum >/dev/null; then
+        digest=$(printf %s "$1" | command sha256sum)
+    else
+        digest=$(printf %s "$1" | command shasum -a 256)
+    fi 2>/dev/null
+    digest=${digest%% *}
+    if [[ ${#digest} != 64 || $digest == *[!0123456789abcdef]* ]]; then
+        echo 'Naming the prompt cache needs sha256sum or shasum.' >&2
+        return 1
+    fi
+    printf '%s\n' "$base/quire/$digest"
+}
+
+# Print where the worker keeps the counts, log and stop file for a journal.
+quire_prompt_cache() {
+    local physical
+    if [[ $# != 1 || -z $1 || $1 == - ]]; then
+        echo 'usage: quire_prompt_cache DIRECTORY' >&2
+        return 2
+    fi
+    physical=$(CDPATH='' builtin cd -P -- "$1" >/dev/null && builtin pwd -P) || return 1
+    _quire_prompt_cache "$physical"
+}
+
 _quire_prompt_read() {
     local root mode label tasks inbox badge expires committed dirty physical checks later
     local parts stale marks days named rows=0
     # $2 is the resolved form of the registered directory, or empty. $3 to $5
     # are the colour codes for a quiet badge, one to act on and one that
     # cannot be trusted, already checked by the caller, or empty for no colour.
-    local here=${1%/.cache/quire/counts} real=${2-}
-    [[ -f $1 && -r $1 ]] || return 0
+    # $6 is the registered directory.
+    local here=${6-} real=${2-}
+    # The worker keeps this file in a directory it made for this user alone.
+    # Show nothing from a file or directory that someone else owns or that
+    # is a symlink.
+    [[ -f $1 && -r $1 && -O $1 && ! -L $1 && -O ${1%/*} && ! -L ${1%/*} ]] || return 0
 
     # Only Bash builtins here. Treat cache contents as data, never shell code.
     # Bound the work per prompt: at most 64 lines of fewer than 8192 characters
@@ -126,7 +171,11 @@ quire_prompt_update() {
     esac
     QUIRE_PROMPT=
     for index in "${!_QUIRE_PROMPT_DIRS[@]}"; do
-        _quire_prompt_read "${_QUIRE_PROMPT_DIRS[index]}/.cache/quire/counts" "${_QUIRE_PROMPT_REAL[index]-}" "$@"
+        # A journal registered by an earlier prompt.sh has no cache directory
+        # here until it is registered again.
+        [[ ${_QUIRE_PROMPT_CACHE[index]-} ]] || continue
+        _quire_prompt_read "${_QUIRE_PROMPT_CACHE[index]}/counts" "${_QUIRE_PROMPT_REAL[index]-}" "$@" \
+            "${_QUIRE_PROMPT_DIRS[index]}"
     done
     # A hook that ran before this one may have assigned PS1 afresh. Leave PS1
     # alone when it already places the badges. Single quotes defer expansion
@@ -138,7 +187,7 @@ quire_prompt_update() {
 }
 
 quire_prompt_enable() {
-    local root dir hook registered='' hooked=''
+    local root dir hook index physical cache registered='' hooked=''
     if [[ -z ${1-} || ${1-} == - ]] || (( $# > 2 )) || [[ $# == 2 && $2 != --watch && $2 != --diagnose ]]; then
         echo 'usage: quire_prompt_enable DIRECTORY [--watch|--diagnose]' >&2
         return 2
@@ -159,6 +208,13 @@ quire_prompt_enable() {
             "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" --diagnose
             return
         fi
+    fi
+    # Resolve the directory and name its cache once, here, where a subshell
+    # and a command are allowed. The hook may use neither. A shell that
+    # cannot name the cache starts no worker.
+    physical=$(CDPATH='' builtin cd -P -- "$root" >/dev/null && builtin pwd -P) || return 1
+    cache=$(_quire_prompt_cache "$physical") || return 1
+    if (( $# == 2 )); then
         # The worker checks its cache, then detaches itself and lets this
         # command return. An unusable cache is reported here on stderr.
         "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" \
@@ -168,12 +224,13 @@ quire_prompt_enable() {
         if [[ $dir -ef $root ]]; then registered=1; fi
     done
     if [[ ! $registered ]]; then _QUIRE_PROMPT_DIRS+=("$root"); fi
-    # Resolve the directory once, here, where a subshell is allowed. The two
-    # arrays share indexes, which Bash supplies, so no path is a subscript.
-    local index physical
-    physical=$(CDPATH='' builtin cd -P -- "$root" >/dev/null && builtin pwd -P) || physical=
+    # The three arrays share indexes, which Bash supplies, so no path is a
+    # subscript.
     for index in "${!_QUIRE_PROMPT_DIRS[@]}"; do
-        if [[ ${_QUIRE_PROMPT_DIRS[index]} -ef $root ]]; then _QUIRE_PROMPT_REAL[index]=$physical; fi
+        if [[ ${_QUIRE_PROMPT_DIRS[index]} -ef $root ]]; then
+            _QUIRE_PROMPT_REAL[index]=$physical
+            _QUIRE_PROMPT_CACHE[index]=$cache
+        fi
     done
     for hook in "${PROMPT_COMMAND[@]}"; do
         if [[ $hook == quire_prompt_update ]]; then hooked=1; fi

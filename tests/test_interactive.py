@@ -1,5 +1,6 @@
 """Start an interactive Bash on a pseudo-terminal that reads a startup file."""
 
+import hashlib
 import os
 import pty
 import re
@@ -47,7 +48,10 @@ class InteractiveShellTests(unittest.TestCase):
         self.run_in(root, "git", "init", "-q")
         self.run_in(root, "git", "add", ".")
         self.refresh(root)
-        self.assertTrue((root / ".cache/quire/counts").is_file())
+        # The cache is under the test's HOME, which has no XDG_CACHE_HOME.
+        name = hashlib.sha256(os.fsencode(os.path.realpath(root))).hexdigest()
+        self.assertTrue((self.home / ".cache/quire" / name / "counts").is_file())
+        self.assertFalse((root / ".cache").exists())
         return root
 
     def run_in(self, root, *args):

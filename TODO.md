@@ -32,20 +32,30 @@ installed agent to run it and confirm the results.
 
 ## Ready
 
+### Q45 — Cache directories of journals that are gone are never removed
+
+Found while fixing Q34. The prompt cache of a journal is a directory under
+`~/.cache/quire/` named by the digest of the journal's path. A journal
+that is moved, renamed or deleted leaves its directory behind, and nothing
+lists or removes them. Each is a few small files, so this costs clutter
+and not space.
+
+Decide whether a command should list the directories whose journal no
+longer exists, taking the path from the first field of each `counts`, and
+leave the deleting to the user. A directory with no `counts`, such as one
+that only holds an Asana file, has no path to check.
+
+### Q46 — New journals still ignore `.cache/` for a cache that has moved
+
+Found while fixing Q34. The by-hand recipe in [README.md](README.md) and
+step 1 of the [creation skill](new-quire/SKILL.md) put `.cache/` in a new
+journal's `.gitignore`. Quire no longer writes anything there. The rule is
+harmless and still covers an earlier version's leftovers and other tools.
+
+Decide whether new journals should start without it. If so, change the
+recipe and the skill together.
+
 ## Bugs and security
-
-### Q34 — A committed cache renders invented badges
-
-Security, low. Left over from Q23. The worker now refuses a symlinked or
-foreign `.cache/quire`, but [prompt.sh](prompt/prompt.sh) still renders any
-valid `counts` file it finds there, so a cloned journal that commits
-`.cache/quire/counts` shows badges nobody computed until the first refresh.
-The worker's check and its writes are also separate system calls.
-
-Keep the cache outside the journal, keyed by the journal path, for example
-under `${XDG_CACHE_HOME:-~/.cache}/quire/`. Change the writer, the reader,
-the stop file path in the guides and the Asana file location together. Test
-that a committed `counts` file is ignored.
 
 ### Q41 — One invalid section of quire.toml stops every badge refreshing
 

@@ -172,7 +172,8 @@ superseded run. Local pushes never wait for these checks.
 - The [interactive test](../tests/test_interactive.py) starts Bash on a
   pseudo-terminal with an empty home directory and a disposable `--rcfile`.
   The file sets a `PROMPT_COMMAND`, sources `shell.sh` and registers two Git
-  journals with `--prompt` after a refresh has written their caches. The
+  journals with `--prompt` after a refresh has written their caches under
+  that home directory, which has no `XDG_CACHE_HOME`. The
   test types commands at four prompts. Each prompt must follow a run of the
   earlier hook and show both badges in registration order, and each journal
   command must print its own journal's `NOW.md`. One journal gains a task
@@ -181,7 +182,7 @@ superseded run. Local pushes never wait for these checks.
   when the test ends, the test kills it and the command it is waiting for.
 - [Command tests](../test_quire.py) create temporary Git journals and check
   command names, journal isolation, agent dispatch, inbox edits, unrelated
-  staged files and separate prompt caches. Two simultaneous captures meet
+  staged files and separate prompt caches outside the journals. Two simultaneous captures meet
   at the journal lock. A rejecting Git hook and a signal during the commit
   both leave the inbox as it was and the next capture working. Captures are
   refused on a detached HEAD, during a merge, rebase, cherry-pick or revert,
@@ -358,11 +359,43 @@ superseded run. Local pushes never wait for these checks.
   and the log is checked for the exception type without its message.
   Removing the cache is tested in one process, where the watcher recreates
   it and later yields to a lock holder, and with two detached workers, of
-  which one must remain. Symlinked, foreign and non-directory cache paths
-  are refused in every mode. A FIFO, a device and an oversized file each
+  which one must remain. A cache directory that is a symlink, a file or
+  writable by its group, a `quire` directory that is a symlink or writable
+  by others and a cache home that is a file are refused in every mode. A
+  foreign owner is simulated at each of the three levels, and what the
+  worker creates must have mode 0700. A FIFO, a device and an oversized file each
   give `?` within a timeout, and form feeds, carriage returns and U+2028 do
-  not split lines. A committed Git journal with no `.gitignore` stays clean
-  from the first refresh.
+  not split lines. A committed Git journal gains no file from a refresh
+  and stays clean, ignored files included.
+  Every test gets a cache home of its own through `XDG_CACHE_HOME`, and
+  the suite starts with that variable naming a path under `/dev/null`, so
+  a test that forgot would fail before it reached the real `~/.cache`.
+  The tests find cache directories with a helper that hashes the resolved
+  path itself. Bash and the worker must name the same directory for paths
+  with spaces, a leading dash, a newline, a tab, pattern and command
+  characters, an accent, a 200-character name and a path over 600
+  characters, in a C and a UTF-8 locale, with `sha256sum` alone and with
+  `shasum` alone where each is installed, and for a raw string that is not
+  UTF-8. A symlink, a trailing slash and relative spellings must reach
+  the target's cache, and five journals, one inside another, must each
+  write their own. A journal that holds an earlier version's
+  `.cache/quire`, with a `counts` file, a stop file and a stored tracker
+  count, and a `.cache/asana`, must show no badge before a refresh, none
+  of that data after one, and be left byte for byte as it was by a
+  refresh, a watcher and `--diagnose`, which must name the cache and
+  mention the leftovers. A shell holding only the arrays an earlier
+  `prompt.sh` filled must show nothing until it registers again. A worker
+  resumed with a lock in the journal's old directory must exit 0, log
+  why and leave the new lock free. `XDG_CACHE_HOME` is tried absolute,
+  with a trailing slash, unset, empty and in three relative forms, and a
+  missing, empty or relative `HOME` must stop registration and every
+  worker mode. A shell must keep reading the cache home it registered
+  with. The reader must ignore a `counts` that is a symlink, a cache
+  directory that is one and an unreadable file. A watcher whose journal
+  symlink is pointed elsewhere must exit without writing to the other
+  journal's cache. Tests that render with an empty `PATH` empty it
+  after registration, and the launcher test keeps a `PATH` that holds the
+  digest command alone.
 
 ## What the gate cannot see
 
@@ -378,7 +411,10 @@ capture command itself. The suite runs with the installed Git only, so the
 Git 2.26 requirement of protect is tested with a stand-in and not with an
 older Git. Each system runs only its own way of reading a process start
 time, so the pull request run on Linux never reaches the macOS code and a
-local run on macOS never reaches `/proc`. On Linux no test
+local run on macOS never reaches `/proc`. No test puts a `counts` file
+owned by another user where the prompt reads, which needs a second
+account, or runs on a file system that ignores case. Only the worker's
+side of a foreign owner is simulated. On Linux no test
 runs the shell helpers under a real Bash older than 5.1. The secret tests
 use one token format and the installed Gitleaks. The long-run tests cannot
 choose where the scanner's reads end. They rely on tokens filling the run.

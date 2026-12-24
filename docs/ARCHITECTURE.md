@@ -74,7 +74,7 @@ print the name without the prefix.
 
 The worker counts bytes and splits lines on newline only, as `sed`, `awk`
 and `grep` do, so a form feed or U+2028 inside a line does not add a count.
-It opens `quire.toml`, each `TODO.md`, `inbox.md`, `.cache/asana` and its
+It opens `quire.toml`, each `TODO.md`, `inbox.md`, the Asana file and its
 own stored tracker counts without blocking and reads only regular files of
 at most 1 MiB. Anything else, such
 as a FIFO, a device or a larger file, gives `?` for both local counts, a
@@ -236,22 +236,63 @@ produce no findings when scanned this way.
 
 ### Prompt cache
 
-Every mode of the worker first checks the cache path. `.cache` and
-`.cache/quire` must each be a real directory owned by the current user. The
-worker creates them when missing and refuses a symlink, another file type or
-another owner with a message on standard error, before it creates or opens
-anything inside. The watcher repeats the check each cycle and exits if it
-fails. Lock and log files are opened without following symlinks. The check
-and the later writes are separate system calls, so a process that can
-already write to the journal could still swap the directory between them.
+The cache is outside the journal. Each journal has one directory,
+`quire/NAME` in the cache home, which is `XDG_CACHE_HOME`, or
+`$HOME/.cache` when that variable is unset, empty or relative. `NAME` is
+the SHA-256, in hexadecimal, of the bytes of the journal's path with every
+symlink resolved. Nothing a journal holds names the directory or supplies
+a file in it, so what a clone commits is never read: not `counts`, not a
+stored tracker count, not the Asana file. A refresh writes nothing into
+the journal, so its Git status needs no ignore rule. A digest is one safe
+directory name for a path of any length and content, and two journals
+share a cache only if their paths collide in SHA-256. A symlink and its
+target have one cache and one lock, and so one worker. With no absolute
+`HOME` either, registration and every mode of the worker fail with a
+message.
 
-The worker writes `.cache/quire/.gitignore` containing `*`. Git then leaves
-Quire's cache out of the journal's status even when the journal's own
-`.gitignore` does not mention `.cache/`, and the dirty flag is right from
-the first refresh. Other files under `.cache/` are not hidden.
+The worker names the directory in `cache_dir`. The shell names it in
+`_quire_prompt_cache`, once, when a journal is registered, where it may
+start a command: `sha256sum`, or `shasum` where that is missing. The hook
+only reads the result from `_QUIRE_PROMPT_CACHE`, which shares its indexes
+with `_QUIRE_PROMPT_DIRS`. `quire_prompt_cache DIR` prints the directory.
+The two sides agree because `cd -P` in Bash and `os.path.realpath` in
+Python both resolve symlinks and neither changes the case or the Unicode
+form of a name. The path is hashed as bytes, so a name that is not valid
+text in the locale gets a cache like any other.
+
+The name follows the path as it is spelled. A journal that is moved or
+renamed starts with an empty cache, as does one reached under a name that
+differs only in case on a file system that ignores case. Its stored
+tracker counts and Asana file stay in the old directory, where nothing
+reads them. A shell keeps the directory it named at registration, so a
+later change to `XDG_CACHE_HOME`, or to where a symlink points, does not
+move what it reads until the journal is registered again there. Shells
+with different cache homes each read their own and each start a worker
+for the same journal.
+
+Every mode of the worker first checks the cache path. The cache home is
+the user's own choice and may be a symlink. It must be a directory the
+current user owns, which rules out a shared one such as `/tmp`. `quire`
+and the journal's directory in it must each be a real directory that the
+current user owns and that neither its group nor anyone else can write
+to. The worker creates what is missing with mode 0700 and refuses a
+symlink, another file type, another owner or wider write access with a
+message on standard error, before it creates or opens anything inside.
+The watcher repeats the check each cycle and exits if it fails, or if
+the journal's path now resolves to another directory, which has a cache
+of its own. Lock and log files are opened without following symlinks.
+The check and the later writes are separate system calls. Between them
+only the user's own processes can replace `quire` or what is in it. That
+holds while the cache home is writable by the user alone, which the
+worker does not check.
+
+The reader shows nothing from a `counts` file unless it is a regular
+file in a real directory, each owned by the user the shell runs as and
+neither a symlink. Bash tests ownership with `-O` and has no builtin
+that reads a mode.
 
 The worker reads `quire.toml` each cycle. It holds a per-journal lock and
-atomically replaces `.cache/quire/counts`. A failed write removes its
+atomically replaces `counts` in the cache directory. A failed write removes its
 temporary file. An entry whose `path` holds a tab, newline, carriage
 return or NUL is invalid, and the file then does not load, like one with
 any other invalid entry. The reader ends a field at a tab and a row at a
@@ -385,16 +426,21 @@ The sum falls short when `read` discards tabs the reader did not allow for.
 That happens with a leading or doubled tab, and when a read ends on a tab
 that follows the ninth field or a later one. Such a line can fill a read
 without being noticed, and its remainder is then parsed as a row and shown
-if it is valid. The worker never writes a line like that. A cache from
-another source can, and the reader already renders any valid cache it
-finds.
+if it is valid. The worker never writes a line like that. A file from
+another source can, and only the user's own processes can put one where
+the reader looks.
 
 The reader ignores a final line with no newline. Apart from dropping a
 tenth or eleventh field that would not fit, the worker does not enforce these limits
 when writing, so rows past them show no badge.
 
+The Asana file is `asana` in the cache directory of the entry's
+configured path, which is the journal's own directory unless the entry
+sets `path`. The program that writes it creates that directory when it is
+missing.
+
 After each successful tracker read the worker stores the count in
-`.cache/quire/tracker-LABEL`, replaced atomically like `counts`. The file is
+`tracker-LABEL` in the journal's cache directory, replaced atomically like `counts`. The file is
 one line of four tab-separated fields: the format version `1`, a SHA-256
 digest of the tracker setting, the count and the Unix time it was read. The
 digest covers the tracker type and its filter name or repository, or for
@@ -459,7 +505,7 @@ Later failures go to the log. A worker that replaces itself after a source
 change keeps its session and does not detach again.
 
 Before trying to take the worker lock, each contender records the shell as
-an empty file `shell-PID-START` under `.cache/quire/`. `START` is fixed for
+an empty file `shell-PID-START` in the cache directory. `START` is fixed for
 the life of a process: on Linux the start time in clock ticks from field
 22 of `/proc/PID/stat`, on macOS the start time in microseconds from
 `proc_pidinfo()` in `libproc`, called through `ctypes`. A registration
@@ -495,7 +541,7 @@ Only a fresh launch clears the stop file.
 A cycle that raises an unexpected exception is recorded and the worker
 carries on with the next one. The designed exits stay outside that guard:
 the stop file, a removed `quire.toml`, idle expiry, the upgrade `exec`,
-`KeyboardInterrupt` and `SystemExit`. Failures go to `.cache/quire/log`,
+`KeyboardInterrupt` and `SystemExit`. Failures go to `log` in the cache directory,
 one line each with the time, the worker PID, the stage, the exception type,
 the line in `refresh.py` and, for system errors, the error name and path.
 Exception messages are left out because they can quote journal or tracker
@@ -503,19 +549,36 @@ data. A failure that repeats on consecutive cycles is written once. At
 64 KiB the file is renamed to `log.old`, replacing the previous one.
 
 Each cycle the watcher compares the lock files it holds with the files at
-the lock paths. If the cache was removed, for example by `git clean -fdx`,
-it recreates the directory, takes the registration lock and then the worker
+the lock paths. If the cache was removed, for example by emptying
+`~/.cache`, it recreates the directory, takes the registration lock and then the worker
 lock on the new files, and writes again the shell registrations it saw on
 the previous cycle. If another process already holds the new worker lock,
 the old worker exits and leaves that process as the only one. While the
 cache cannot be prepared the watcher sees no registrations, so the idle
 timer runs and it exits after five minutes.
 
+Earlier versions kept the cache in the journal, as `.cache/quire`, and
+read `.cache/asana` there. A worker one of them started holds its lock in
+that directory. When it restarts into this code, the lock it inherits is
+not the one in the new directory, so it writes a line to the new log and
+exits, which releases the old lock. The next shell to register with
+`--watch` starts a worker in the new directory. Until the old worker
+restarts, within one cycle of the checkout changing, a new one can run
+beside it. They share no file. Nothing reads, writes or deletes the old
+directory or the old Asana file, and `--diagnose` says when either is
+still there. A shell that sourced the earlier `prompt.sh` keeps reading
+the old `counts`, which now ages to `~`. Once it sources the new file it
+shows no badge for a journal until that journal is registered again,
+because it has no cache directory recorded for it.
+
 `quire_prompt_enable DIR --diagnose` runs the interpreter in the foreground
 and shows its errors in the terminal. It validates the current configuration
 before probing both cache locks without blocking. If the locks are free it
 checks cache write access. It lists the entries whose path the cache file
 cannot encode before the probe, so a running watcher does not hide them.
+After the cache is prepared and also before the probe, it prints the
+cache directory, the Asana file of each entry that reads one and a note
+when the journal still holds a cache from an earlier version.
 It never registers a shell, polls trackers or replaces counts.
 
 ## Invariants
@@ -549,7 +612,12 @@ It never registers a shell, polls trackers or replaces counts.
   the bounded readers in `refresh.py`, and keep file contents and exception
   messages out of the cache and the log.
 - Sourcing the shell helpers leaves the prompt alone. Rendering uses only
-  Bash builtins and local cache reads. Starting a watcher requires `--watch`.
+  Bash builtins and local cache reads. Registering a journal's badge may
+  start one command, to name the cache. Starting a watcher requires `--watch`.
+- The prompt cache is outside every journal. Derive its directory from
+  the journal's resolved path and the cache home alone, the same way in
+  `refresh.py` and `prompt.sh`, and read nothing for the prompt from
+  inside a journal except the notes that are counted.
 
 ## Why it is this way
 
@@ -589,8 +657,9 @@ tracker request is waiting on the network.
   Gitleaks 8.30.1 reads a pipe. Measure again before changing the supported
   version.
 - A shell running as another user, such as a root shell that keeps your
-  `HOME`, cannot register with your worker. The worker it launches refuses
-  a cache it does not own and says so. On macOS your worker could not read
+  `HOME`, cannot register with your worker and shows none of your badges,
+  because the reader takes only files its own user owns. The worker it
+  launches refuses a cache it does not own and says so. On macOS your worker could not read
   that shell's start time either, because `proc_pidinfo()` answers only
   for the caller's own processes.
 - A detached worker that fails after it has checked its cache reports
@@ -613,7 +682,7 @@ tracker request is waiting on the network.
   of several hundred megabytes of NUL bytes therefore delays each prompt
   until it is replaced. This is accepted. The worker never writes NUL bytes
   and replaces `counts` on every successful cycle, so the file has to be
-  planted by something that can write to the journal. It then stays while
+  planted by a process of the same user. It then stays while
   no worker runs, while an invalid `quire.toml` has paused refreshes and
   while every cycle fails, for example with an unusable cache or a failed
   write. A successful one-time refresh, or deleting the file, clears it.
@@ -621,8 +690,14 @@ tracker request is waiting on the network.
   exits, even when the holder is a one-time refresh. Register with `--watch`
   again to start a worker. A worker that takes over after a removal knows
   only the shells that register with it.
-- The prompt renders any valid `.cache/quire/counts`, including one
-  committed to a cloned journal, until a refresh replaces it.
+- A cache directory is never removed. One stays behind for each journal
+  that is moved, renamed or deleted, and for each cache home a journal was
+  refreshed under. Each holds a few small files, and the first field of
+  its `counts` is the path it was written for. An earlier version's
+  `.cache/quire` and `.cache/asana` stay in the journal in the same way.
+- The reader cannot see who else may write to a cache directory. It shows
+  a `counts` file that its user owns in a directory that its user owns,
+  even where the worker would refuse that directory for its mode.
 - A `local` badge matches three spellings of its directory: the path the
   refresh was given, that path with every symlink resolved, and the name
   the shell registered. A shell that arrives through any other symlink, or
