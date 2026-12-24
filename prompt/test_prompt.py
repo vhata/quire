@@ -4,6 +4,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 import fcntl
+import itertools
 import os
 import shutil
 import subprocess
@@ -198,7 +199,192 @@ class PromptTests(unittest.TestCase):
         trackers = self.configure('[inf]\npath="shortcut"\nvisibility="local"')
         refresh.refresh(trackers, self.cache)
         self.assertEqual(self.render("shortcut/projects"), "[inf 1] > ")
-        self.assertEqual(self.render("infra"), "> ")
+        # The row also carries the resolved path, so the target matches too.
+        self.assertEqual(self.render("infra"), "[inf 1] > ")
+        self.assertEqual(self.render("infra/projects/test"), "[inf 1] > ")
+        (self.base / "infra-other").mkdir()
+        self.assertEqual(self.render("infra-other"), "> ")
+        self.assertEqual(self.render(), "> ")
+
+    def local_badge(self, register, navigate):
+        script = r"""
+            set -eu
+            source "$1/prompt.sh"
+            PATH=/nonexistent
+            quire_prompt_enable "$2"
+            cd -- "$3"
+            quire_prompt_update
+            printf '%s' "$QUIRE_PROMPT"
+        """
+        return subprocess.check_output(["bash", "--norc", "-c", script, "test", HERE, register, navigate],
+                                       cwd=self.base, text=True)
+
+    def test_local_matches_a_symlink_and_its_target(self):
+        # The temporary directory may itself sit behind a symlink, as /tmp
+        # and /var do on macOS. Start from the physical path so that `real`
+        # has no symlink in it and `link` has exactly one.
+        base = Path(os.path.realpath(self.base))
+        real, link, other = base / "infra", base / "shortcut", base / "second"
+        link.symlink_to(real)
+        other.symlink_to(real)
+        (real / "quire.toml").write_text('[inf]\nvisibility="local"\n')
+        counts = real / ".cache/quire/counts"
+        forms = {"link": link, "real": real}
+        for refreshed, registered, entered in itertools.product(forms, repeat=3):
+            with self.subTest(refresh=refreshed, register=registered, enter=entered):
+                counts.unlink(missing_ok=True)
+                subprocess.run([sys.executable, "-B", HERE / "refresh.py", forms[refreshed]], check=True)
+                fields = counts.read_text().rstrip("\n").split("\t")
+                # The resolved path is written only where it adds a name.
+                expected = [str(link), "local", "inf", "1", "0", "-", fields[6], "-", "0", str(real)]
+                self.assertEqual(fields, expected if refreshed == "link" else [str(real), *expected[1:9]])
+                # Only a shell that enters through a symlink which neither the
+                # refresh nor its own registration named has nothing to match.
+                unknown = (refreshed, registered, entered) == ("real", "real", "link")
+                shown = "" if unknown else "[inf 1] "
+                for inside in ("", "projects", "projects/test"):
+                    self.assertEqual(self.local_badge(forms[registered], forms[entered] / inside), shown)
+                # A symlink that nothing was told about never matches.
+                self.assertEqual(self.local_badge(forms[registered], other / "projects"), "")
+                self.assertEqual(self.local_badge(forms[registered], base), "")
+
+    def test_local_matches_a_configured_subdirectory_under_the_registered_name(self):
+        base = Path(os.path.realpath(self.base))
+        real, link = base / "infra", base / "shortcut"
+        link.symlink_to(real)
+        (real / "quire.toml").write_text('[inf]\npath="projects"\nvisibility="local"\n')
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", real], check=True)
+        # The configured directory holds no journal files, so the counts are unknown.
+        shown = "[inf ? inbox:?] "
+        self.assertEqual(self.local_badge(link, link / "projects/test"), shown)
+        self.assertEqual(self.local_badge(link, real / "projects"), shown)
+        self.assertEqual(self.local_badge(real, link / "projects"), "")
+        self.assertEqual(self.local_badge(link, link), "")
+        (real / "projects-other").mkdir()
+        self.assertEqual(self.local_badge(link, link / "projects-other"), "")
+
+    def test_registered_name_needs_a_whole_directory_prefix(self):
+        # The row's directory is beside the registered one and shares the
+        # start of its name. Swapping the prefix must not give "shortcut-other".
+        base = Path(os.path.realpath(self.base))
+        real, link, beside = base / "infra", base / "shortcut", base / "infra-other"
+        link.symlink_to(real)
+        beside.mkdir()
+        (base / "shortcut-other").mkdir()
+        (real / "quire.toml").write_text('[inf]\npath="../infra-other"\nvisibility="local"\n')
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", real], check=True)
+        self.assertEqual(self.local_badge(link, beside), "[inf ? inbox:?] ")
+        self.assertEqual(self.local_badge(link, base / "shortcut-other"), "")
+        self.assertEqual(self.local_badge(link, link), "")
+
+    def test_registered_directory_with_pattern_characters_is_plain_text(self):
+        base = Path(os.path.realpath(self.base))
+        for name in ("jour[n]al", "jour*", "jour?al"):
+            real, link = base / name, base / f"link to {name}"
+            shutil.copytree(base / "infra", real)
+            link.symlink_to(real)
+            # A directory the name would match if it were read as a pattern.
+            (base / "journal").mkdir(exist_ok=True)
+            with self.subTest(name=name):
+                for path, shown in ((".", "[inf 1] "), ("projects", "[inf ? inbox:?] ")):
+                    (real / "quire.toml").write_text(f'[inf]\npath="{path}"\nvisibility="local"\n')
+                    subprocess.run([sys.executable, "-B", HERE / "refresh.py", real], check=True)
+                    self.assertEqual(self.local_badge(link, link / "projects/test"), shown)
+                    self.assertEqual(self.local_badge(link, real / "projects"), shown)
+                    self.assertEqual(self.local_badge(link, base / "journal"), "")
+
+    def test_each_registered_journal_keeps_its_own_resolved_path(self):
+        base = Path(os.path.realpath(self.base))
+        for name in ("infra", "garden", "context"):
+            (base / f"to {name}").symlink_to(base / name)
+            (base / name / "quire.toml").write_text(f'[{name[:3]}]\nvisibility="local"\n')
+            subprocess.run([sys.executable, "-B", HERE / "refresh.py", base / name], check=True)
+        # The first and last are registered through symlinks, the middle one
+        # by its own path. Each refresh used the target.
+        script = r"""
+            set -eu
+            source "$1/prompt.sh"
+            PATH=/nonexistent
+            quire_prompt_enable "to infra"
+            quire_prompt_enable garden
+            quire_prompt_enable "to context"
+            for directory in "to infra" "to garden" "to context" infra garden context .; do
+                builtin cd -- "$2/$directory/projects" 2>/dev/null || builtin cd -- "$2"
+                quire_prompt_update
+                printf '%s=%s\n' "$directory" "$QUIRE_PROMPT"
+            done
+        """
+        output = subprocess.check_output(["bash", "--norc", "-c", script, "test", HERE, base],
+                                         cwd=base, text=True)
+        self.assertEqual(output.splitlines(), [
+            "to infra=[inf 1] ", "to garden=", "to context=[con 1] ",
+            "infra=[inf 1] ", "garden=[gar 1] ", "context=[con 1] ", ".=",
+        ])
+
+    def test_resolved_path_is_left_out_when_the_reader_could_not_use_it(self):
+        target = self.base / "tab\there"
+        target.mkdir()
+        (self.base / "shortcut").symlink_to(target)
+        (self.base / "plain").symlink_to(self.base / "infra")
+        trackers = self.configure('''
+            [tab]
+            path = "shortcut"
+            visibility = "local"
+            [inf]
+            path = "plain"
+            visibility = "local"
+        ''')
+        refresh.refresh(trackers, self.cache)
+        rows = [line.split("\t") for line in self.counts.read_text().splitlines()]
+        self.assertEqual([len(row) for row in rows], [9, 10])
+        self.assertEqual(rows[1][9], os.path.realpath(self.base / "infra"))
+        # A row the reader would refuse for its length keeps the nine fields.
+        nine = len("\t".join(rows[1][:9]).encode())
+        for length, count in ((8190 - nine, 10), (8191 - nine, 9)):
+            with patch.object(refresh.os.path, "realpath", return_value="/" * length):
+                line = refresh.row(trackers[1])
+            self.assertEqual(len(line.rstrip("\n").split("\t")), count)
+            self.assertEqual(len(line), 8192 if count == 10 else nine + 1)
+            self.counts.write_text(line + line)
+            self.assertEqual(self.render("plain"), "[inf 1] [inf 1] > ")
+        # The limit is counted in bytes, which Bash may also be counting.
+        # This path has fewer characters than the limit and more bytes.
+        wide = "/" + "\u00e9" * ((8190 - nine) // 2)
+        self.assertLess(nine + 1 + len(wide), 8192)
+        self.assertGreaterEqual(nine + 1 + len(wide.encode()), 8192)
+        with patch.object(refresh.os.path, "realpath", return_value=wide):
+            line = refresh.row(trackers[1])
+        self.assertEqual(len(line.rstrip("\n").split("\t")), 9)
+        with patch.object(refresh.os.path, "realpath", return_value=wide[:-1]):
+            line = refresh.row(trackers[1])
+        self.assertEqual(line.rstrip("\n").split("\t")[9], wide[:-1])
+
+    def test_resolved_path_that_cannot_be_encoded_is_left_out(self):
+        # A symlink target whose name is not valid UTF-8 resolves to a string
+        # the cache file cannot hold. macOS refuses to create such a name, so
+        # stand in for the resolved path.
+        (self.base / "plain").symlink_to(self.base / "infra")
+        trackers = self.configure('[inf]\npath="plain"\nvisibility="local"')
+        with patch.object(refresh.os.path, "realpath", return_value="/real\udcff"):
+            refresh.refresh(trackers, self.cache)
+        fields = self.counts.read_text().rstrip("\n").split("\t")
+        self.assertEqual(fields[:6], [str(self.base / "plain"), "local", "inf", "1", "0", "-"])
+        self.assertEqual(len(fields), 9)
+        self.assertEqual(self.render("plain"), "[inf 1] > ")
+        # A name outside ASCII that can be encoded is still written.
+        with patch.object(refresh.os.path, "realpath", return_value="/r\u00e9al"):
+            refresh.refresh(trackers, self.cache)
+        self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[9], "/r\u00e9al")
+
+    def test_path_that_cannot_be_resolved_keeps_the_other_badges(self):
+        # The operating system refuses a path with a NUL before looking at it.
+        (self.base / "infra/quire.toml").write_text(
+            '[good]\nvisibility="always"\n[bad]\npath="a\\u0000b"\nvisibility="always"\n')
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", self.base / "infra"], check=True)
+        rows = [line.split("\t") for line in (self.base / "infra/.cache/quire/counts").read_text().splitlines()]
+        self.assertEqual([row[2:5] for row in rows], [["good", "1", "0"], ["bad", "?", "?"]])
+        self.assertEqual(len(rows[1]), 9)
+        self.assertEqual(self.local_badge(self.base / "infra", self.base), "[good 1] [bad ? inbox:?] ")
 
     def test_symlinked_journal_keeps_its_logical_path(self):
         shortcut = self.base / "my journal"
@@ -715,7 +901,9 @@ PY
         original = b"print('original')"
         digest = refresh.sha256(original).hexdigest()
         with (self.cache / "lock").open("a") as lock:
-            for source in (None, original, b"", b"def unfinished("):
+            end = b"\n" + refresh.END_MARKER + b"\n"
+            for source in (None, original, b"", b"def unfinished(", b"def unfinished(" + end,
+                           b"print('no marker')\n"):
                 if source is not None:
                     script.write_bytes(source)
                 refresh.upgrade(script, digest, self.base, lock, None)
@@ -727,10 +915,127 @@ PY
                 raise OSError("exec failed")
 
             self.execv.side_effect = failed_exec
-            script.write_text("print('updated')")
+            script.write_bytes(b"print('updated')" + end)
             refresh.upgrade(script, digest, self.base, lock, 123.5)
             self.execv.assert_called_once()
             self.assertFalse(os.get_inheritable(lock.fileno()))
+
+    def test_upgrade_refuses_a_truncated_copy(self):
+        script = self.base / "refresh.py"
+        source = (HERE / "refresh.py").read_bytes()
+        lines = source.splitlines(keepends=True)
+        self.assertEqual(lines[-1], refresh.END_MARKER + b"\n")
+        self.assertEqual(source.count(refresh.END_MARKER), 2)
+
+        def cut_before(text):
+            (index,) = [number for number, line in enumerate(lines) if line.startswith(text)]
+            return b"".join(lines[:index])
+
+        # These copies end at a statement boundary and compile, so only the
+        # missing last line tells them from a complete file.
+        boundaries = [cut_before(b"@dataclass"), cut_before(b"def main("),
+                      cut_before(b'if __name__ == "__main__":'), b"".join(lines[:-1]).rstrip() + b"\n"]
+        for copy in boundaries:
+            compile(copy, str(script), "exec")
+        self.assertTrue(boundaries[-1].endswith(b"\n    main()\n"))
+        cuts = boundaries + [b"".join(lines[:number]) for number in range(len(lines))]
+        # A cut inside the last line, and inside the line that defines the marker.
+        cuts += [source[:-2], source[:-40], source[:source.index(refresh.END_MARKER) + len(refresh.END_MARKER)]]
+        # The marker must be the whole last line, not only the end of it.
+        cuts += [b"pass  " + refresh.END_MARKER + b"\n", b"pass\n " + refresh.END_MARKER + b"\n"]
+        for copy in cuts[-2:]:
+            compile(copy, str(script), "exec")
+        with (self.cache / "lock").open("a") as lock:
+            for copy in cuts:
+                script.write_bytes(copy)
+                refresh.upgrade(script, "other", self.base, lock, None)
+                self.assertFalse(self.execv.called, f"ran a copy cut at byte {len(copy)}")
+            self.execv.side_effect = OSError("exec failed")
+            for complete in (source, source.rstrip(b"\n"), source + b"\n"):
+                self.execv.reset_mock()
+                script.write_bytes(complete)
+                refresh.upgrade(script, "other", self.base, lock, None)
+                self.execv.assert_called_once()
+
+    def test_refused_replacement_is_logged_once_per_file(self):
+        self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
+        script = self.base / "refresh.py"
+        source = (HERE / "refresh.py").read_bytes()
+        script.write_bytes(source)
+        self.enterContext(patch.object(refresh, "SCRIPT", script))
+        log = self.cache / "log"
+
+        def refusals():
+            lines = log.read_text().splitlines() if log.exists() else []
+            self.assertFalse([line for line in lines if "upgrade: ignored" not in line])
+            return [line.split("sha256 ")[1] for line in lines]
+
+        def install(copy):
+            def step():
+                script.write_bytes(copy)
+            return step
+
+        def unchanged():
+            self.assertEqual(refusals(), [])
+
+        def first_seen():
+            self.assertEqual(len(refusals()), 1)
+
+        def second_seen():
+            self.assertEqual(len(set(refusals())), 2)
+
+        cut = source[:source.index(b'if __name__ == "__main__":')]
+        # The copy stays for several cycles and then a different one arrives.
+        self.watch_cycles(self.base, unchanged, install(cut), first_seen, first_seen,
+                          install(cut + b"pass\n"), second_seen, install(source))
+        self.assertEqual(len(refusals()), 2)
+        self.assertIn("ignored a refresh.py that does not end with its closing line", log.read_text())
+        self.execv.assert_not_called()
+
+    def test_truncated_script_leaves_the_worker_running(self):
+        self.config.write_text('[inf]\npath="infra"\nvisibility="always"')
+        script = self.base / "refresh.py"
+        source = (HERE / "refresh.py").read_text()
+        self.assertEqual(source.count("\nLOCAL_SECONDS = 30\n"), 1)
+        source = source.replace("\nLOCAL_SECONDS = 30\n", "\nLOCAL_SECONDS = 0.1\n")
+        script.write_text(source)
+
+        def install(text):
+            pending = self.base / "pending.py"
+            pending.write_text(text)
+            pending.replace(script)
+
+        def wait_for(condition, description):
+            deadline = time.monotonic() + 8
+            while not condition():
+                self.assertIsNone(worker.poll(), f"The worker exited while waiting for {description}")
+                if time.monotonic() >= deadline:
+                    self.fail(f"Timed out waiting for {description}")
+                time.sleep(0.03)
+
+        def inbox_count(expected):
+            return self.counts.exists() and f"\tinf\t1\t{expected}\t" in self.counts.read_text()
+
+        with subprocess.Popen([sys.executable, "-B", script, self.base, "--watch"], cwd=self.base,
+                              stdin=subprocess.DEVNULL) as worker:
+            try:
+                wait_for(lambda: inbox_count(0), "the first refresh")
+                # An interrupted write left everything up to the call of main().
+                install(source[:source.index('if __name__ == "__main__":')])
+                (self.base / "infra/inbox.md").write_text("- new\n")
+                wait_for(lambda: inbox_count(1), "a refresh after the truncated copy")
+                # The complete file arrives later and is picked up.
+                install("""
+import os
+from pathlib import Path
+Path('upgraded').write_text(str(os.getpid()))
+Path('.cache/quire/stop').touch()
+""" + source)
+                self.assertEqual(worker.wait(timeout=8), 0)
+                self.assertEqual((self.base / "upgraded").read_text(), str(worker.pid))
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
 
     def test_worker_upgrade_keeps_lock_and_honors_pending_stop(self):
         self.config.write_text('[inf]\nvisibility="always"')
@@ -1066,6 +1371,222 @@ Path('.cache/quire/stop').touch()
             with self.assertRaises(ValueError):
                 refresh.todoist_count(data)
 
+    def restart(self, expected, **clock):
+        """Poll once with fresh trackers, as a new worker would."""
+        with worker_clock(**clock):
+            trackers = refresh.load_trackers(self.config)
+            refresh.refresh(trackers, self.cache)
+        rows = [line.split("\t") for line in self.counts.read_text().splitlines()]
+        self.assertEqual([row[5] for row in rows], expected)
+        return trackers
+
+    def test_tracker_counts_survive_a_restart(self):
+        todoist = '[inf]\npath="infra"\nvisibility="always"\ntodoist="home"\n'
+        self.config.write_text(todoist)
+        down = FileNotFoundError()
+        # Nothing is stored before the first successful poll.
+        self.query.side_effect = [down]
+        self.restart(["t?"])
+        self.assertFalse(list(self.cache.glob("tracker-*")))
+        self.query.side_effect = [[{"id": "1"}, {"id": "2"}]]
+        self.restart(["t2"])
+        state = self.cache / "tracker-inf"
+        stored = state.read_text()
+        self.assertRegex(stored, r"\A1\t[0-9a-f]{64}\t2\t[0-9]+\n\Z")
+        self.assertNotIn("home", stored)
+        self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+
+        # A new worker that cannot reach the tracker shows the stored count
+        # as stale, then the fresh count once a poll succeeds.
+        self.query.side_effect = [down, [{"id": "1"}, {"id": "2"}, {"id": "3"}]]
+        trackers = self.restart(["t2~"])
+        self.assertEqual(state.read_text(), stored)
+        for tracker in trackers:
+            tracker.next_check = 0
+        refresh.refresh(trackers, self.cache)
+        self.assertIn("\tt3\t", self.counts.read_text())
+        self.assertRegex(state.read_text(), r"\A1\t[0-9a-f]{64}\t3\t")
+
+        # The limit is a day, with a minute of clock skew allowed.
+        now = time.time()
+        for offset, expected in [(refresh.STATE_SECONDS - 60, "t3~"), (refresh.STATE_SECONDS + 60, "t?"),
+                                 (-30, "t3~"), (-120, "t?")]:
+            with self.subTest(offset=offset):
+                self.query.side_effect = [down]
+                self.restart([expected], time=lambda: now + offset)
+
+        # A setting that does not change what is counted keeps the count.
+        self.query.side_effect = [down]
+        self.config.write_text(todoist.replace("always", "attention") + "git=false\n")
+        self.restart(["t3~"])
+        # A zero is kept too. Fresh zeros are hidden and a stale one is shown.
+        self.query.side_effect = [[], down]
+        self.restart(["-"])
+        self.restart(["t0~"])
+
+    def test_changed_tracker_settings_discard_the_stored_count(self):
+        todoist = '[inf]\npath="infra"\nvisibility="always"\ntodoist="home"\n'
+        (self.base / "infra/.cache").mkdir()
+        (self.base / "garden/.cache").mkdir()
+        asana = f"overdue=4\nchecked={int(time.time())}\n"
+        (self.base / "infra/.cache/asana").write_text(asana)
+        down = FileNotFoundError()
+        for first, changed, unknown in [
+            (todoist, todoist.replace("home", "work"), "t?"),
+            # The same value under another tracker type.
+            (todoist.replace("home", "owner/home"), todoist.replace('todoist="home"', 'issues="owner/home"'), "i?"),
+            (todoist.replace('todoist="home"', "asana=true"), todoist.replace("infra", "garden")
+             .replace('todoist="home"', "asana=true"), "a?"),
+        ]:
+            with self.subTest(changed=changed):
+                self.config.write_text(first)
+                self.query.side_effect = [[{"id": "1"}], down, down, down]
+                badge = self.restart(["a4" if "asana" in first else "t1"])[0].badge
+                self.config.write_text(changed)
+                self.restart([unknown])
+                # The stored count still belongs to the first setting.
+                self.config.write_text(first)
+                (self.base / "infra/.cache/asana").unlink()
+                self.restart([badge + "~"])
+                (self.base / "infra/.cache/asana").write_text(asana)
+                (self.cache / "tracker-inf").unlink()
+
+        # A running worker drops the count as well when the setting changes.
+        self.config.write_text(todoist)
+        self.query.side_effect = [[{"id": "1"}], down]
+        trackers = self.restart(["t1"])
+        self.config.write_text(todoist.replace("home", "work"))
+        refresh.refresh(refresh.load_trackers(self.config, trackers), self.cache)
+        self.assertIn("\tt?\t", self.counts.read_text())
+
+    def test_tracker_state_is_written_sparingly_and_read_late(self):
+        self.config.write_text('[ctx]\npath="context"\nvisibility="always"\nasana=true\n')
+        (self.base / "context/.cache").mkdir()
+        asana = self.base / "context/.cache/asana"
+        state = self.cache / "tracker-ctx"
+        start = 1_800_000_000
+        now = start
+
+        def poll(trackers, expected):
+            with worker_clock(time=lambda: now):
+                refresh.refresh(trackers, self.cache)
+            self.assertEqual(self.counts.read_text().split("\t")[5], expected)
+
+        def stored():
+            return state.read_text().rstrip("\n").split("\t")[2:]
+
+        # The state is read on the first poll and never again, so nothing in
+        # the cache is opened before the worker has checked the directory.
+        with patch.object(refresh, "load_state", wraps=refresh.load_state) as load_state:
+            trackers = refresh.load_trackers(self.config)
+            load_state.assert_not_called()
+            # A count from a file that is already stale is not stored.
+            asana.write_text(f"overdue=4\nchecked={start - 3600}\n")
+            poll(trackers, "a4~")
+            load_state.assert_called_once()
+            self.assertFalse(state.exists())
+            asana.write_text(f"overdue=4\nchecked={start}\n")
+            poll(trackers, "a4")
+            load_state.assert_called_once()
+        self.assertEqual(stored(), ["4", str(start)])
+
+        # An unchanged count is written again once per tracker interval, so
+        # a count that stays the same does not age past the limit.
+        for elapsed, written in [(30, start), (refresh.TRACKER_SECONDS - 1, start),
+                                 (refresh.TRACKER_SECONDS, start + refresh.TRACKER_SECONDS),
+                                 (refresh.TRACKER_SECONDS + 30, start + refresh.TRACKER_SECONDS)]:
+            with self.subTest(elapsed=elapsed):
+                now = start + elapsed
+                asana.write_text(f"overdue=4\nchecked={now}\n")
+                poll(trackers, "a4")
+                self.assertEqual(stored(), ["4", str(written)])
+        # A changed count is written at once.
+        now += 30
+        asana.write_text(f"overdue=5\nchecked={now}\n")
+        poll(trackers, "a5")
+        self.assertEqual(stored(), ["5", str(now)])
+        # A stale file does not refresh the stored time either.
+        now += 2 * refresh.TRACKER_SECONDS + 1
+        poll(trackers, "a5~")
+        self.assertEqual(stored(), ["5", str(now - 2 * refresh.TRACKER_SECONDS - 1)])
+
+        # A count the loader would refuse is shown and not written.
+        before = state.read_bytes()
+        asana.write_text(f"overdue={10**9}\nchecked={now}\n")
+        poll(trackers, f"a{10**9}")
+        self.assertEqual(state.read_bytes(), before)
+        asana.write_text(f"overdue={10**9 - 1}\nchecked={now}\n")
+        poll(trackers, f"a{10**9 - 1}")
+        self.assertEqual(stored(), [str(10**9 - 1), str(now)])
+
+    def test_malformed_tracker_state_is_ignored(self):
+        self.config.write_text('[inf]\npath="infra"\nvisibility="always"\ntodoist="home"\n')
+        self.query.side_effect = [[{"id": "1"}, {"id": "2"}]]
+        self.restart(["t2"])
+        state = self.cache / "tracker-inf"
+        good = state.read_bytes()
+        version, key, count, read = good.rstrip(b"\n").split(b"\t")
+        down = FileNotFoundError()
+        self.query.side_effect = [down]
+        self.restart(["t2~"])
+
+        def line(*fields):
+            return b"\t".join(fields) + b"\n"
+
+        big = self.base / "big"
+        with big.open("wb") as file:
+            file.write(good)
+            file.truncate(refresh.MAX_FILE_BYTES + 1)
+        contents = [
+            b"", b"\0" * 4096, good.rstrip(b"\n"), good + good, good + b"\n", b" " + good, good.replace(b"\t", b" "),
+            line(b"2", key, count, read), line(version, key.upper(), count, read),
+            line(version, key[:-1], count, read), line(version, b"0" * 64, count, read),
+            line(version, key, b"-2", read), line(version, key, b"2~", read),
+            line(version, key, b"1" * 10, read), line(version, key, "\u0662".encode(), read),
+            line(version, key, b"2\t$(touch injected)", read), line(version, key, b"$(touch injected)", read),
+            line(version, key, count, b"1" * 13), line(version, key, count, read + b".5"),
+            line(version, key, count, b"0"), line(version, key, count, read, b"extra"),
+            line(version, key, count), b"\xff\xfe" + good, b'{"count": 2}\n',
+        ]
+
+        def fifo():
+            os.mkfifo(state)
+
+        def oversized_link():
+            state.symlink_to(big)
+
+        def device_link():
+            state.symlink_to("/dev/zero")
+
+        def dangling_link():
+            state.symlink_to(self.base / "absent")
+
+        for arrange in [*contents, fifo, oversized_link, device_link, dangling_link, state.mkdir]:
+            with self.subTest(arrange=arrange):
+                if isinstance(arrange, bytes):
+                    state.write_bytes(arrange)
+                else:
+                    arrange()
+                try:
+                    self.query.side_effect = [down]
+                    self.restart(["t?"])
+                    self.assertFalse(list(self.base.rglob("injected")))
+                    # A poll that succeeds still gives a badge, and replaces
+                    # anything but a directory with a valid file.
+                    self.query.side_effect = [[{"id": "1"}], down]
+                    self.restart(["t1"])
+                    if not state.is_dir() or state.is_symlink():
+                        self.assertFalse(state.is_symlink())
+                        self.restart(["t1~"])
+                    self.assertFalse(list(self.cache.glob("tmp*")))
+                finally:
+                    if state.is_dir() and not state.is_symlink():
+                        state.rmdir()
+                    else:
+                        state.unlink(missing_ok=True)
+        self.assertFalse((self.base / "absent").exists())
+        self.assertEqual(big.stat().st_size, refresh.MAX_FILE_BYTES + 1)
+
     def test_visibility_and_cache_only_rendering(self):
         trackers = self.configure("""
             [ctx]
@@ -1183,6 +1704,43 @@ Path('.cache/quire/stop').touch()
         refresh.refresh(trackers, self.cache)
         self.assertIn("\ta?\t", self.counts.read_text())
 
+    def test_asana_freshness_when_clocks_go_back(self):
+        self.addCleanup(time.tzset)
+        self.enterContext(patch.dict(os.environ, TZ="America/New_York"))
+        time.tzset()
+        # 01:30 happens twice on 2026-11-01, an hour apart.
+        first, second = 1793511000, 1793514600
+        for moment in first, second:
+            if time.localtime(moment)[:5] != (2026, 11, 1, 1, 30):
+                self.skipTest("no zone data for America/New_York")
+        self.config.write_text('[ctx]\npath="context"\nvisibility="always"\nasana=true')
+        (quire,) = refresh.load(self.config)
+        (self.base / "context/.cache").mkdir()
+
+        def badge(checked, now):
+            (self.base / "context/.cache/asana").write_text(f"overdue=4\nchecked={checked}\n")
+            with worker_clock(time=lambda: now):
+                return refresh.Tracker(quire).read()
+
+        for now, offset, other in [(first, "-04:00", "-05:00"), (second, "-05:00", "-04:00")]:
+            utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+            for checked in (now, f"2026-11-01 01:30{offset}", f"2026-11-01T01:30:00{offset}",
+                            f"2026-11-01T01:30:00{offset.replace(':', '')}", utc,
+                            time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(now - 1200))):
+                with self.subTest(now=now, checked=checked):
+                    self.assertEqual(badge(checked, now), "a4")
+            # The same wall time in the other occurrence is an hour away.
+            for checked in (now - 1260, now + 120, f"2026-11-01 01:30{other}", f"2026-11-01 01:09{offset}"):
+                with self.subTest(now=now, checked=checked):
+                    self.assertEqual(badge(checked, now), "a4~")
+        # Without an offset the time is read as the first occurrence.
+        self.assertEqual(badge("2026-11-01 01:30", first), "a4")
+        self.assertEqual(badge("2026-11-01 01:30", second), "a4~")
+        for checked in ("2026-11-01T01:30:00", "2026-11-01", "soon", "", "-5", "1e9", "1" * 13,
+                        "\u0661\u0667\u0669\u0663\u0665\u0661\u0661\u0660\u0660\u0660"):
+            with self.subTest(checked=checked):
+                self.assertEqual(badge(checked, first), "a?")
+
     def test_attention_and_stale_cache(self):
         trackers = self.configure('[inf]\npath="infra"\nvisibility="attention"')
         refresh.refresh(trackers, self.cache)
@@ -1211,7 +1769,7 @@ Path('.cache/quire/stop').touch()
             self.journal_command(root, "git", "commit", "-qm", "Journal update", "--allow-empty",
                                  GIT_COMMITTER_DATE=f"@{timestamp} +0000")
             refresh.refresh(trackers, self.cache)
-            self.assertEqual(self.counts.read_text().split()[-2:], [str(timestamp), "0"])
+            self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[7:9], [str(timestamp), "0"])
             self.assertEqual(self.render(), f"[inf 1 {days}d] > " if days else "> ")
 
         (root / "notes.md").write_text("Untracked\n")
@@ -1245,7 +1803,7 @@ Path('.cache/quire/stop').touch()
         self.assertFalse((root / ".gitignore").exists())
         for _ in range(2):
             subprocess.run([sys.executable, "-B", HERE / "refresh.py", root], check=True, timeout=5)
-            self.assertEqual((root / ".cache/quire/counts").read_text().split()[-1], "0")
+            self.assertEqual((root / ".cache/quire/counts").read_text().rstrip("\n").split("\t")[8], "0")
         self.assertEqual((root / ".cache/quire/.gitignore").read_text(), "*\n")
         self.assertFalse((root / ".gitignore").exists())
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -1271,7 +1829,7 @@ Path('.cache/quire/stop').touch()
             with patch.dict(os.environ, GIT_DIR=str(self.base / ".git"), GIT_WORK_TREE=str(self.base)):
                 refresh.refresh(trackers, self.cache)
             self.assertEqual(self.render(), "[inf 1] > ")
-            self.assertEqual(self.counts.read_text().split()[-2] == "-", state != "committed")
+            self.assertEqual(self.counts.read_text().split("\t")[7] == "-", state != "committed")
 
     def test_commit_time_outside_reader_range_keeps_the_badge(self):
         root = self.base / "infra"
@@ -1286,7 +1844,7 @@ Path('.cache/quire/stop').touch()
                                      GIT_COMMITTER_DATE=f"@{timestamp} +0000")
                 refresh.refresh(trackers, self.cache)
                 dirty = "0" if written == "-" else "1"
-                self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[-2:], [written, dirty])
+                self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[7:9], [written, dirty])
                 marks = "" if written == "-" else f" {now // 86400}d!" if timestamp == 0 else " !"
                 self.assertEqual(self.render(), f"[inf 1{marks}] > ")
 
@@ -1299,7 +1857,7 @@ Path('.cache/quire/stop').touch()
         self.counts.write_text(f"{row}\t{now - 2 * 86400}\t1\n")
         self.assertEqual(self.render(), "[inf 1 a1 2d! inbox:1] > ")
         # A bad Git field drops the marks and keeps the rest of the badge.
-        for fields in ("bad\t1", "1\t2", "1", "1234567890123\t1", "-\t1", "1\t1\t1",
+        for fields in ("bad\t1", "1\t2", "1", "1234567890123\t1", "-\t1",
                        "a[$(touch injected)]\t1", "1\t$(touch injected)"):
             with self.subTest(fields=fields):
                 self.counts.write_text(f"{row}\t{fields}\n")
@@ -1310,6 +1868,41 @@ Path('.cache/quire/stop').touch()
         self.config.write_text('[inf]\nvisibility="always"\n')
         self.counts.write_text("/\talways\t$(false)\t1\t0\t-\t9999999999\n")
         self.assertEqual(self.render(), "> ")
+
+    def test_resolved_path_field(self):
+        self.configure('[inf]\nvisibility="always"')
+        now = int(time.time())
+        nine = f"/absent\tlocal\tinf\t1\t0\t-\t9999999999\t{now - 86400}\t1"
+        home = f"{self.base}/infra"
+        for fields, shown in (
+            (f"\t{home}", "[inf 1 1d!] > "),
+            # Fields after the tenth are ignored, so a later one costs nothing.
+            (f"\t{home}\tlater\t$(touch injected)", "[inf 1 1d!] > "),
+            # Without the field only the first path can match.
+            ("", "> "),
+            (f"\t{home}-other", "> "),
+            (f"\t{self.base}/inf", "> "),
+            # Patterns in a path are compared as text.
+            ("\t/*", "> "),
+            (f"\t{self.base}/[a-z]*", "> "),
+            # A tenth field that is not an absolute path skips the row.
+            ("\t1", "> "),
+            ("\tinfra", "> "),
+            ("\t$(touch injected)", "> "),
+            ("\ta[$(touch injected)]", "> "),
+        ):
+            with self.subTest(fields=fields):
+                self.counts.write_text(nine + fields + "\n")
+                self.assertEqual(self.render("infra"), shown)
+        for path in ("/$(touch injected)", "/a[$(touch injected)]", "/`touch injected`", "/-n", "/ -ef /"):
+            with self.subTest(path=path):
+                self.counts.write_text(f"{nine}\t{path}\n" + nine.replace("/absent", path) + "\n")
+                self.assertEqual(self.render("infra"), "> ")
+        self.assertFalse(list(self.base.rglob("injected")))
+        # In another mode the field is checked and otherwise unused.
+        always = nine.replace("local", "always")
+        self.counts.write_text(f"{always}\t{home}\n{always}\tinfra\n")
+        self.assertEqual(self.render(), "[inf 1 1d!] > ")
 
     def test_reader_bounds_rows_and_line_length(self):
         self.config.write_text('[inf]\nvisibility="always"\n')
@@ -1334,6 +1927,17 @@ Path('.cache/quire/stop').touch()
         for long in (row("b", "/" * (8184 - fixed)), row("b", "/" * 100_000), tail + "\n"):
             self.counts.write_text(row("a") + long + row("c"))
             self.assertEqual(labels(), ["a"])
+        # From nine fields up the limit is the same line length. The rows
+        # above have seven, and stop two characters sooner.
+        for extra in ("\t-\t0", "\t-\t0\t/x", "\t-\t0\t/x\ty", "\t-\t0\t/x\ty\tz\tz"):
+            def wide(length):
+                return row("b", "/" * (length - len(row("b", "")) - len(extra) + 1)).rstrip("\n") + extra + "\n"
+            with self.subTest(extra=extra):
+                self.assertEqual(len(wide(8191)), 8192)
+                self.counts.write_text(row("a") + wide(8191) + row("c"))
+                self.assertEqual(labels(), ["a", "b", "c"])
+                self.counts.write_text(row("a") + wide(8192) + row("c"))
+                self.assertEqual(labels(), ["a"])
         self.counts.write_text("x" * 5_000_000)
         self.assertEqual(labels(), [])
         # A final line without a newline may be cut short, so it is not shown.
