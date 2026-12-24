@@ -80,22 +80,36 @@ of its file, leaving these out:
 
 - a first line that starts with `# `
 - blank lines outside fenced code
-- a finished item, which is a `-`, `*` or `+` bullet at any indentation
-  whose checkbox is `[x]` or `[X]`, together with the lines after it that
-  are indented further, across blank lines
+- a finished item with the lines it owns. An item is a `-`, `*` or `+`
+  bullet, or a number followed by `.` or `)`, at any indentation, and it
+  is finished when its checkbox is `[x]` or `[X]`. It owns the lines after
+  it up to the first line that is not blank and is indented no further
+  than its marker.
 - a heading of the second level or deeper with nothing left before the
-  next heading of its own level or a higher one
+  next remaining heading of its own level or a higher one
 
-A finished item with an open `[ ]` item nested anywhere under it is kept
-as that item's parent. Its own lines stay and the finished items under it
-are judged the same way. A plain bullet or a fence under a finished item
-does not keep it. A fenced block, opened by three or more backticks or
-tildes at any indentation, is printed as written, blank lines included,
-and nothing inside it is read as an item or a heading. It belongs to a
-finished item when its opening line is indented under that item, and an
-unclosed fence runs to the end of the file. Tabs count to the next
-multiple of four columns. Lines are matched as bytes and printed
-unchanged, so carriage returns and bytes outside UTF-8 pass through.
+No rule leaves out a line that reads as an open item, which is the same
+markers with a `[ ]` checkbox. A finished item that owns such a line, even
+inside a fence, is kept as its parent. Its own lines stay and the finished
+items under it are judged the same way. A plain bullet under a finished
+item does not keep it.
+
+A fence is opened by three or more backticks or tildes at any indentation.
+A line of backticks with another backtick later on it opens nothing. The
+fence is closed by a line holding only a run of the same character at
+least as long. It must close before the end of the file and, when it opens
+among the lines a finished item owns, before the last of those lines.
+A closed fence is printed as written, blank lines included, and nothing
+inside it is read as a finished item or a heading. A fence that does not
+close in time is no fence: its opening line is text and the lines after
+it are judged as usual. So a forgotten closing line never hides the rest
+of a file, at the cost of dropping blank lines and finished-looking lines
+from the code that follows it.
+
+Tabs count to the next multiple of four columns. Lines are matched as
+bytes and printed unchanged, so carriage returns and bytes outside UTF-8
+pass through. A NUL byte is the exception: BSD `awk` cuts the line at it,
+where `--all` prints the line whole.
 
 A project with nothing left prints nothing, not even its name. One blank
 line separates projects, with none before the first or after the last.
@@ -106,7 +120,8 @@ the only output before the compact form existed. `--all` is accepted on
 either side of the project text. `--` ends the options, and any other
 argument starting with `-` followed by more text is refused with the usage
 line and status 2, so a project text such as `-old` needs `--` before it.
-The whole file is held in `awk` while it is judged.
+The whole file is held in `awk` while it is judged. A file that cannot be
+read ends either form with status 1.
 
 The worker counts bytes and splits lines on newline only, as `sed`, `awk`
 and `grep` do, so a form feed or U+2028 inside a line does not add a count.

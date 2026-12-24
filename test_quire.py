@@ -4,6 +4,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import random
 import re
 import secrets
 import shutil
@@ -1703,7 +1704,10 @@ exec '{real}' "$@"
             "  - [ ] open child\n"
             "- [x]not a checkbox\n"
             "- [x ] nor this\n"
-            "1. [x] nor a numbered item\n"
+            "1. [x] Numbered\n"
+            "   its note\n"
+            "2) [X] Numbered with a bracket\n"
+            "1.[x] nor this\n"
             "-[x] nor this\n"
             "- [x] Last\n"
             "back at the margin\n"))
@@ -1714,7 +1718,7 @@ exec '{real}' "$@"
             "  - [ ] open child\n"
             "- [x]not a checkbox\n"
             "- [x ] nor this\n"
-            "1. [x] nor a numbered item\n"
+            "1.[x] nor this\n"
             "-[x] nor this\n"
             "back at the margin\n"))
 
@@ -1727,11 +1731,20 @@ exec '{real}' "$@"
             "  - [x] finished child with open work\n"
             "    - [ ] open grandchild\n"
             "  - plain child\n"
+            "- [x] Parent of a numbered item\n"
+            "  1. [ ] numbered open child\n"
+            "  2) [ ] another\n"
+            "  3. [x] finished\n"
             "- [x] Parent of plain items only\n"
             "  - plain child\n"
             "- [x] Parent of a fence\n"
             "  ```\n"
-            "  - [ ] in a fence, so not open work\n"
+            "  - [ ] in a fence, and still shown\n"
+            "  ```\n"
+            "  - [x] finished child\n"
+            "- [x] Parent of another fence\n"
+            "  ```\n"
+            "  - [x] finished\n"
             "  ```\n"))
         self.assertEqual(self.todo(), (
             "=== one ===\n"
@@ -1739,7 +1752,14 @@ exec '{real}' "$@"
             "  its note\n"
             "  - [x] finished child with open work\n"
             "    - [ ] open grandchild\n"
-            "  - plain child\n"))
+            "  - plain child\n"
+            "- [x] Parent of a numbered item\n"
+            "  1. [ ] numbered open child\n"
+            "  2) [ ] another\n"
+            "- [x] Parent of a fence\n"
+            "  ```\n"
+            "  - [ ] in a fence, and still shown\n"
+            "  ```\n"))
 
     def test_todo_leaves_out_headings_with_nothing_left(self):
         self.project("one", (
@@ -1789,10 +1809,91 @@ exec '{real}' "$@"
             "~~~\n"
             "~~~~~\n")
         self.project("one", "## Now\n\n" + fence + "\n## Later\n" + tilde + "\n## Watching\n- [x] Done\n  ```\n\n  gone\n  ```\n"
-                     "- [ ] Open\n  ```\n\n  kept\n  ```\n## Unclosed\n```\n\n- [x] still code\n")
+                     "- [ ] Open\n  ```\n\n  kept\n  ```\n")
         self.assertEqual(self.todo(), (
             "=== one ===\n## Now\n" + fence + "## Later\n" + tilde + "## Watching\n"
-            "- [ ] Open\n  ```\n\n  kept\n  ```\n## Unclosed\n```\n\n- [x] still code\n"))
+            "- [ ] Open\n  ```\n\n  kept\n  ```\n"))
+
+    def test_todo_never_hides_work_after_a_fence_that_is_not_closed(self):
+        tick, tilde = "```", "~~~"
+        for fence in (tick, tilde):
+            for pad in ("  ", "\t"):
+                with self.subTest(fence=fence, pad=pad):
+                    # A fence left open under a finished item goes with that item and no further.
+                    self.project("one", f"## Work\n- [x] Done with notes\n{pad}{fence}\n{pad}some output\n\n"
+                                        "- [ ] Open after an unclosed fence\n")
+                    self.assertEqual(self.todo(), "=== one ===\n## Work\n- [ ] Open after an unclosed fence\n")
+                    # A closing fence shorter than its opener closes nothing.
+                    self.project("one", f"## Work\n- [x] Done\n{pad}{fence}{fence[0]}\n{pad}out\n{pad}{fence}\n"
+                                        "- [ ] Open\n## Later\n- [ ] Another\n")
+                    self.assertEqual(self.todo(), "=== one ===\n## Work\n- [ ] Open\n## Later\n- [ ] Another\n")
+                    # Nor does a line that only starts like a fence open one.
+                    self.project("one", f"## Work\n- [x] Fixed the parser\n{pad}{fence}tick{fence} was the culprit\n"
+                                        "- [ ] Still to do\n## Later\n- [ ] Another\n")
+                    self.assertEqual(self.todo(),
+                                     "=== one ===\n## Work\n- [ ] Still to do\n## Later\n- [ ] Another\n")
+                    # A fence under a finished item ends with the item, even when it closes further on.
+                    self.project("one", f"- [x] Done\n{pad}{fence}\n- [ ] Open\n\n{pad}{fence}\n## Later\n- [x] Done\n")
+                    self.assertEqual(self.todo(), f"=== one ===\n- [ ] Open\n{pad}{fence}\n")
+                    # Under an open item or at the margin, a fence left open is text, and so is what follows.
+                    self.project("one", f"## Now\n- [ ] Open\n{pad}{fence}\n{pad}out\n\n- [x] Done\n## Empty\n"
+                                        f"## Later\n{fence}sh\n\n- [x] Done\n- [ ] Last\n")
+                    self.assertEqual(self.todo(), f"=== one ===\n## Now\n- [ ] Open\n{pad}{fence}\n{pad}out\n"
+                                                  f"## Later\n{fence}sh\n- [ ] Last\n")
+        # A backtick after the opening run means the line opens nothing, so the blank line goes.
+        self.project("one", "``` a`b\n\n```\n")
+        self.assertEqual(self.todo(), "=== one ===\n``` a`b\n```\n")
+        self.project("one", "~~~ a~b\n\n~~~\n")
+        self.assertEqual(self.todo(), "=== one ===\n~~~ a~b\n\n~~~\n")
+        # A fence left open at the end of one project does not reach into the next.
+        self.project("a", "- [ ] First\n```\n")
+        self.project("b", "\n- [x] Done\n\n- [ ] Second\n## Empty\n")
+        self.project("one", "- [x] Done\n")
+        self.assertEqual(self.todo(), "=== a ===\n- [ ] First\n```\n\n=== b ===\n- [ ] Second\n")
+
+    def test_todo_keeps_a_heading_above_what_is_left_after_a_dropped_heading(self):
+        self.project("one", "## A\n- [x] done\n  ## inner\n- [ ] open\n## B\n- [x] done\n ## C\n- kept\n")
+        self.assertEqual(self.todo(), "=== one ===\n## A\n- [ ] open\n## B\n- kept\n")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read any file")
+    def test_todo_fails_on_a_file_it_cannot_read(self):
+        self.project("two", "- [ ] Second\n")
+        (self.first / "projects/one/TODO.md").chmod(0)
+        self.addCleanup((self.first / "projects/one/TODO.md").chmod, 0o644)
+        for args in ((), ("--all",)):
+            with self.subTest(args=args):
+                failed = subprocess.run([TOOLKIT / "bin/todo", *args], cwd=self.first, env=self.env, text=True,
+                                        capture_output=True, stdin=subprocess.DEVNULL)
+                self.assertEqual(failed.returncode, 1)
+                self.assertIn("TODO.md", failed.stderr)
+        self.assertEqual(self.todo("two"), "=== two ===\n- [ ] Second\n")
+
+    def test_todo_shows_every_open_item_of_generated_files(self):
+        pieces = ["- [ ] open", "- [x] done", "* [X] done", "1. [ ] numbered", "2) [x] numbered done", "- plain",
+                  "text", "", "", "```", "```", "````", "```sh", "``` a`b", "~~~", "~~~~", "## Now", "### Sub",
+                  "# Top", "  ## inner", "\\"]
+        pads = ["", "", "", " ", "  ", "    ", "\t", "      "]
+        choose = random.Random(20261224)
+        shutil.rmtree(self.first / "projects/one")
+        files = {}
+        for number in range(300):
+            lines = [choose.choice(pads) + choose.choice(pieces) + choose.choice(["", "", "\r"])
+                     for _ in range(choose.randrange(1, 14))]
+            files[f"p{number:03}"] = lines
+            self.project(f"p{number:03}", "".join(line + "\n" for line in lines))
+        shown = {}
+        for block in self.todo().split("\n=== "):
+            name, _, rest = block.removeprefix("=== ").partition(" ===\n")
+            shown[name] = rest.split("\n")
+        opened = re.compile(r"[ \t]*([-*+]|[0-9]+[.)])[ \t]+\[ \]")
+        for name, lines in files.items():
+            with self.subTest(lines=lines):
+                rest = iter(lines)
+                printed = [line for line in shown.get(name, []) if line]
+                # What is printed is lines of the file, in the file's order.
+                self.assertTrue(all(line in rest for line in printed), printed)
+                self.assertEqual([line for line in lines if opened.match(line)],
+                                 [line for line in printed if opened.match(line)])
 
     def test_todo_prints_nothing_for_a_project_with_no_open_work(self):
         self.project("one", "# One\n\n## Now\n\n- [x] Done\n\n## Later\n")
@@ -1873,7 +1974,7 @@ exec '{real}' "$@"
         self.assertEqual(self.todo("--"), self.todo())
         self.assertEqual(self.todo("--", ""), self.todo())
         helped = self.run_quire(TOOLKIT, self.first, "help")
-        self.assertIn("garden todo [--all] [name]  List open work", helped.stdout)
+        self.assertIn("garden todo [--all] [--] [name]  List open work", helped.stdout)
 
     def test_separate_prompt_caches(self):
         for root in self.first, self.second:

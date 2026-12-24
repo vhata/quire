@@ -41,14 +41,16 @@ if (( all )); then
 fi
 
 # Each file is held whole, because whether a line stays can depend on later
-# lines: a finished item stays when an open one is nested under it, and a
-# heading goes when nothing under it stays. Lines are matched as bytes and
-# printed as they are, so a carriage return or a byte outside UTF-8 passes.
+# lines: a finished item stays when an open one is nested under it, a fence
+# counts only when it is closed, and a heading goes when nothing under it
+# stays. No rule drops an open item. Lines are matched as bytes and printed
+# as they are, so a carriage return or a byte outside UTF-8 passes.
 LC_ALL=C awk '
     # Width of the leading white space, with tab stops every four columns.
-    function width(text,    at, character, columns) {
+    function width(text,    at, character, columns, size) {
         columns = 0
-        for (at = 1; at <= length(text); at++) {
+        size = length(text)
+        for (at = 1; at <= size; at++) {
             character = substr(text, at, 1)
             if (character == " ") columns++
             else if (character == "\t") columns += 4 - columns % 4
@@ -61,63 +63,82 @@ LC_ALL=C awk '
         for (at = 1; substr(text, at, 1) == character; at++) { }
         return at - 1
     }
-    function classify(    text, hashes) {
-        text = $0
-        sub(/\r$/, "", text)
-        indent[count] = width(text)
-        sub(/^[ \t]+/, "", text)
-        level[count] = 0
-        if (fence != "") {
-            # A fenced block counts as indented like the line that opened it.
-            kind[count] = "code"
-            indent[count] = fence_indent
-            if (run(text, fence) >= fence_length && substr(text, run(text, fence) + 1) ~ /^[ \t]*$/)
-                fence = ""
-        } else if (text == "") {
-            kind[count] = "blank"
-        } else if (text ~ /^(```|~~~)/) {
-            kind[count] = "code"
-            fence = substr(text, 1, 1)
-            fence_length = run(text, fence)
-            fence_indent = indent[count]
-        } else if (text ~ /^[-*+][ \t]+\[[xX]\]([ \t]|$)/) {
-            kind[count] = "done"
-        } else if (text ~ /^[-*+][ \t]+\[ \]([ \t]|$)/) {
-            kind[count] = "open"
-        } else {
-            kind[count] = "text"
-            hashes = run(text, "#")
-            if (hashes >= 1 && hashes <= 6 && indent[count] <= 3 && substr(text, hashes + 1) ~ /^([ \t]|$)/) {
-                kind[count] = "heading"
-                level[count] = hashes
+    # Length of the fence that the text opens, or 0. The rest of a line
+    # that opens a backtick fence holds no backtick.
+    function opens(text,    character, size) {
+        character = substr(text, 1, 1)
+        if (character != "`" && character != "~") return 0
+        size = run(text, character)
+        if (size < 3 || (character == "`" && index(substr(text, size + 1), "`"))) return 0
+        return size
+    }
+    # Name the kind of each line. A finished item owns the lines after it
+    # that are indented further, blank lines aside. A fence must close
+    # before the end of the innermost finished item it opens under, or of
+    # the file. One that does not is plain text, and so are the lines after
+    # it, so an unclosed fence never hides an item or a heading.
+    function classify(    at, below, depth, fence_end, character, size, hashes) {
+        depth = 0
+        limit[0] = count
+        fence_end = 0
+        for (at = 1; at <= count; at++) {
+            while (depth && at > limit[depth]) depth--
+            level[at] = 0
+            if (at <= fence_end) {
+                kind[at] = "code"
+            } else if (bare[at] == "") {
+                kind[at] = "blank"
+            } else if (bare[at] ~ /^([-*+]|[0-9]+[.)])[ \t]+\[[xX]\]([ \t]|$)/) {
+                kind[at] = "done"
+                last[at] = at
+                for (below = at + 1; below <= count; below++) {
+                    if (bare[below] == "") continue
+                    if (indent[below] <= indent[at]) break
+                    last[at] = below
+                }
+                if (last[at] > at) limit[++depth] = last[at]
+            } else {
+                kind[at] = "text"
+                size = opens(bare[at])
+                hashes = run(bare[at], "#")
+                if (size) {
+                    character = substr(bare[at], 1, 1)
+                    for (below = at + 1; below <= limit[depth]; below++) {
+                        if (run(bare[below], character) >= size &&
+                                substr(bare[below], run(bare[below], character) + 1) ~ /^[ \t]*$/) {
+                            kind[at] = "code"
+                            fence_end = below
+                            break
+                        }
+                    }
+                } else if (hashes >= 1 && hashes <= 6 && indent[at] <= 3 &&
+                        substr(bare[at], hashes + 1) ~ /^([ \t]|$)/) {
+                    kind[at] = "heading"
+                    level[at] = hashes
+                }
             }
         }
     }
-    function show(    at, below, last, has_open, left) {
-        # Drop each finished item with the more indented lines under it,
-        # unless an open item is among them. Then the item stays as the
-        # parent of that open item and the lines under it are judged alone.
+    function show(    at, below, has_open, left) {
+        classify()
+        # Drop each finished item with the lines it owns, unless one of them
+        # reads as an open item, even inside a fence. Then the item stays as
+        # the parent of that line and the lines under it are judged alone.
         at = 1
         while (at <= count) {
             if (kind[at] == "done") {
-                last = at
                 has_open = 0
-                for (below = at + 1; below <= count; below++) {
-                    if (kind[below] == "blank") continue
-                    if (indent[below] <= indent[at]) break
-                    last = below
-                    if (kind[below] == "open") has_open = 1
-                }
+                for (below = at + 1; below <= last[at]; below++) if (bare[below] ~ open_item) has_open = 1
                 if (!has_open) {
-                    for (below = at; below <= last; below++) dropped[below] = 1
-                    at = last + 1
+                    for (below = at; below <= last[at]; below++) dropped[below] = 1
+                    at = last[at] + 1
                     continue
                 }
             }
             at++
         }
         # Drop each heading below the first level that has nothing left
-        # before the next heading of its own level or a higher one.
+        # before the next remaining heading of its own level or a higher one.
         left = 0
         for (at = 1; at <= count; at++) {
             if (kind[at] == "blank") dropped[at] = 1
@@ -125,11 +146,9 @@ LC_ALL=C awk '
             if (level[at] >= 2) {
                 dropped[at] = 1
                 for (below = at + 1; below <= count; below++) {
-                    if (level[below] && level[below] <= level[at]) break
-                    if (!dropped[below] && kind[below] != "blank" && kind[below] != "heading") {
-                        dropped[at] = 0
-                        break
-                    }
+                    if (dropped[below] || kind[below] == "blank") continue
+                    if (!level[below]) dropped[at] = 0
+                    if (!level[below] || level[below] <= level[at]) break
                 }
             }
             if (!dropped[at]) left++
@@ -140,9 +159,9 @@ LC_ALL=C awk '
             for (at = 1; at <= count; at++) if (!dropped[at]) print line[at]
         }
         count = 0
-        fence = ""
         split("", dropped)
     }
+    BEGIN { open_item = "^([-*+]|[0-9]+[.)])[ \t]+\\[ \\]([ \t]|$)" }
     FNR == 1 {
         if (project != "") show()
         project = substr(FILENAME, 3, length(FILENAME) - 10)
@@ -150,7 +169,10 @@ LC_ALL=C awk '
     }
     {
         line[++count] = $0
-        classify()
+        bare[count] = $0
+        sub(/\r$/, "", bare[count])
+        indent[count] = width(bare[count])
+        sub(/^[ \t]+/, "", bare[count])
     }
     END { if (project != "") show() }
 ' "${files[@]}" || exit 1

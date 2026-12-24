@@ -275,7 +275,10 @@ superseded run. Local pushes never wait for these checks.
   tools are not GNU, and reports a skip when it finds no GNU sed.
   The `todo` tests cover each rule of the compact output, `--all` against
   the whole files, the argument forms, carriage returns, bytes outside
-  UTF-8 and project names with a dash, a space and a newline.
+  UTF-8, project names with a dash, a space and a newline, fences that
+  are never closed and a file that cannot be read. One test builds 300
+  small files from a fixed seed and checks that every open item is
+  printed and that the output is lines of the file in order.
 - [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,
   badge order and visibility, logical paths, wrapped `cd`, existing prompt hooks, rendering
   without external commands, malformed data and stale tracker counts.
