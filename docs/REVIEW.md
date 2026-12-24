@@ -124,15 +124,16 @@ old one.
 - Branches that are open at the same time conflict once the first one is
   squash-merged, whenever both touch neighbouring lines. Changes that
   remove adjacent `TODO.md` entries or add to the same paragraph of a guide
-  do. Each branch that conflicts then needs `main` merged in, the conflicts resolved, a
-  fresh `./check` and a new CI run, one branch at a time. Plan for that
-  when splitting work, and keep each change's edits to shared files small.
+  do. Each branch that conflicts then needs `main` merged in, the conflicts
+  resolved, a fresh `./check` and a new CI run, one branch at a time. Plan
+  for that when splitting work, and keep each change's edits to shared
+  files small.
 - Stacked pull requests cost more again: squash-merging the parent makes
   the child conflict in the same way. Retarget the child to `main`
   (`gh pr edit <n> --base main`) before the parent's branch is deleted.
   Deleting a branch that an open pull request is based on can close that
-  pull request, and it cannot be reopened while its base is gone. Prefer independent
-  branches unless the changes truly depend on each other.
+  pull request, and it cannot be reopened while its base is gone. Prefer
+  independent branches unless the changes truly depend on each other.
 - Remove a branch's worktree once its pull request has merged. Until Q35 in
   `TODO.md` lands, the main checkout's `./check` also scans any worktree
   kept inside the checkout.

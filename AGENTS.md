@@ -60,8 +60,9 @@ An older `ruff` elsewhere on `PATH` fails with an invalid `py314` target.
   `main` after `./check` passes. An entry whose work is being done leaves
   `TODO.md` in the change that does the work. `JOURNAL.md` and `new-quire/`
   are instructions that agents carry out, so they count as code.
-- Prefer independent branches to stacked pull requests, and expect open
-  branches to conflict in `TODO.md` and the guides as each one merges.
+- Prefer independent branches to stacked pull requests. Branches open at
+  the same time can still conflict in `TODO.md` and the guides as each one
+  merges.
 
 The [review guide](docs/REVIEW.md) has the reviewer brief, the comment
 format, and the rules for parallel work and audits.
