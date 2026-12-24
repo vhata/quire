@@ -1,5 +1,14 @@
 # Source once, then register the journals to show in display order.
-_QUIRE_PROMPT_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 1
+# Quire needs Bash 5.1 or later. Keep this guard first, in syntax Bash 3.2
+# can parse. An older shell reports errors below it and carries on regardless.
+if [ "${BASH_VERSINFO[0]:-0}" -lt 5 ] ||
+   { [ "${BASH_VERSINFO[0]}" -eq 5 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; }; then
+    echo "Quire needs Bash 5.1 or later. This shell is ${BASH_VERSION:-not Bash}." >&2
+    return 1
+fi
+
+# Use the builtins directly. A cd or pwd function or alias may print.
+_QUIRE_PROMPT_DIR=$(CDPATH='' builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && builtin pwd -P) || return 1
 
 _quire_prompt_read() {
     local root mode label tasks inbox badge expires committed dirty parts stale marks days rows=0
@@ -65,7 +74,7 @@ quire_prompt_enable() {
         echo 'usage: quire_prompt_enable DIRECTORY [--watch|--diagnose]' >&2
         return 2
     fi
-    root=$(CDPATH='' cd -L -- "$1" && pwd -L) || return 1
+    root=$(CDPATH='' builtin cd -L -- "$1" >/dev/null && builtin pwd -L) || return 1
     if [[ ! -f $root/quire.toml || ! -r $root/quire.toml ]]; then
         printf 'Cannot read %s/quire.toml\n' "$root" >&2
         return 1

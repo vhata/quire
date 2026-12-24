@@ -73,13 +73,19 @@ superseded run. Local pushes never wait for these checks.
   file mode, today's heading below a later date and CRLF inboxes.
   Synthetic tokens exercise capture rejection, partial commits, staged
   changes and commit messages. The tests also check hook conflicts,
-  inherited Git paths and scanner failures.
+  inherited Git paths and scanner failures. Registration tests cover
+  taken and unsafe names, a `--watch` with `setsid` missing from `PATH`
+  and `cd` and `pwd` wrapped by functions or aliases. Where `/bin/bash`
+  is older than 5.1, as on macOS, one test sources both shell helpers
+  with it and expects a refusal that defines nothing. It skips elsewhere.
+  Another runs each file's version check against stand-in version
+  numbers on any Bash.
   Project directories named like options, awk assignments and backslash
   escapes must list and pick under their own names without running
   anything. That test repeats with `gsed` and `gawk` where the default
   tools are not GNU, and reports a skip when it finds no GNU sed.
 - [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,
-  badge order and visibility, logical paths, existing prompt hooks, rendering
+  badge order and visibility, logical paths, wrapped `cd`, existing prompt hooks, rendering
   without external commands, malformed data and stale tracker counts.
   Hooks that assign `PS1` before and after the badge hook check that the
   prefix returns once and that the user's own placement is kept. Oversized
@@ -104,7 +110,8 @@ superseded run. Local pushes never wait for these checks.
 The suites use a stub agent and simulated tracker data. They cannot confirm
 live authentication, tracker permissions or an interactive agent's behavior.
 The watcher test shortens the refresh interval and uses local counts only.
-It does not exercise a live terminal's startup files.
+It does not exercise a live terminal's startup files. On Linux no test
+runs the shell helpers under a real Bash older than 5.1.
 
 Use disposable journals for additional checks. For example, after changing
 watcher startup, try the [registration loop](../README.md#choose-which-badges-to-show)

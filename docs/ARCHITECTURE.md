@@ -17,8 +17,16 @@ Markdown, local agent instructions and an optional `quire.toml`.
 
 ### Commands
 
-`quire_add DIR --as NAME` stores the logical root and launcher under `NAME`.
-The resulting command calls `bin/quire DIR ACTION …`. The dispatcher requires
+`shell.sh` and `prompt/prompt.sh` each start with a version check written
+for Bash 3.2. Below Bash 5.1 they print one message, return 1 and define
+nothing. Without it an old shell fails `declare -gA`, carries on and files
+every journal under the same array index.
+
+`quire_add DIR --as NAME` stores the logical root and launcher under `NAME`
+and defines the command before it enables the prompt. With `--prompt` or
+`--watch`, a badge or watcher that cannot start leaves the command in place.
+`quire_add` then warns on stderr and returns 3. Status 1 or 2 means nothing
+was registered. The resulting command calls `bin/quire DIR ACTION …`. The dispatcher requires
 `projects/` and `inbox.md` and changes directory before running a helper.
 `morning` and `triage` pass the action name to the agent, which follows the
 journal's instructions.
@@ -116,7 +124,8 @@ replaces counts.
 
 - Only a validated Bash identifier enters a generated function definition.
   Pass paths, launchers and arguments as data. Clear `CDPATH` when resolving
-  roots and reject empty paths and bare `-`. Bash treats `cd -` as a request
+  roots and reject empty paths and bare `-`. Resolve with `builtin cd` and
+  `builtin pwd` so a `cd` or `pwd` function or alias cannot add to the path. Bash treats `cd -` as a request
   to return to `$OLDPWD`.
 - [dump](../bin/dump) checks the Git root and refuses, before writing, a
   detached HEAD, a merge, rebase, cherry-pick or revert in progress, pending

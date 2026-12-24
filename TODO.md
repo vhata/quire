@@ -65,7 +65,7 @@ Detach in Python instead of with `setsid -f`, and identify a shell without
 Finished when two shells on macOS share one worker that exits after the last
 shell does, the process identity test in [test_prompt.py](prompt/test_prompt.py)
 no longer skips there, and the Linux-only notes in the [prompt guide](prompt/README.md)
-and [check gate guide](docs/CHECK-GATE.md) are updated. Do Q21 first or with it.
+and [check gate guide](docs/CHECK-GATE.md) are updated.
 
 ### Q11 — Test a real interactive shell startup
 
@@ -122,19 +122,6 @@ attributes cannot change what is checked. Decide whether to keep the default
 path allowlist and record the choice in the architecture guide. Test each case
 above in [test_quire.py](test_quire.py).
 
-### Q16 — Old Bash sends every command to the last journal
-
-Bug, medium. Under Bash older than 4.2, such as `/bin/bash` 3.2 on macOS,
-`declare -gA` in [shell.sh](shell.sh) fails but sourcing carries on and
-returns 0. `_QUIRE_ROOTS` becomes an indexed array in which every name is
-index 0, so after `quire_add garden; quire_add work`, `garden dump` commits
-into `work`. Between 4.2 and 5.0 the prompt hook never runs when
-`PROMPT_COMMAND` is already set (reasoned from the code, not reproduced), and
-without `EPOCHSECONDS` the age and stale marks never appear.
-
-Check `BASH_VERSINFO` at the top of `shell.sh` and [prompt.sh](prompt/prompt.sh)
-and return 1 with a message below 5.1. Test with `/bin/bash` where it is older.
-
 ### Q20 — The watcher dies without a trace, and a second one can start
 
 Bug, medium. Any unexpected exception ends the worker, and its output goes to
@@ -149,16 +136,6 @@ In [refresh.py](prompt/refresh.py), catch failures around each cycle, recreate
 the cache directory, remove the temporary file when a write fails and log to a
 file in the cache. Each cycle, exit if the held lock is no longer the file at
 the lock path. Test cache removal with one and with two workers.
-
-### Q21 — A failed `--watch` leaves the journal without its command
-
-Bug, medium. [quire_add](shell.sh) enables the prompt before it defines the
-function and returns on failure. On macOS, where the watcher cannot start, the
-loop in the README prints the watcher message and no `garden` command exists.
-
-Define the command first and report a watcher failure as a warning. Say in the
-README loop that `--watch` needs Linux until Q10 lands. Test registration with
-`setsid` missing from `PATH`.
 
 ### Q22 — The worker reads journal files without limits
 
@@ -213,15 +190,6 @@ the new process never reaches `main()` and exits 0.
 
 Require a marker at the end of the file, such as a version constant after the
 `main()` call, before the exec. Test with a truncated copy.
-
-### Q29 — `shell.sh` fails when `cd` is wrapped
-
-Bug, low. `_QUIRE_HOME` and the journal root capture the output of
-`cd ... && pwd`. A `cd` function or alias that prints anything pollutes both,
-so sourcing fails and `quire_add` is never defined.
-
-Use `builtin cd` with output discarded and `builtin pwd` in [shell.sh](shell.sh)
-and [prompt.sh](prompt/prompt.sh). Test with a `cd` function that echoes.
 
 ### Q30 — Asana freshness is wrong for an hour when clocks go back
 

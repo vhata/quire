@@ -1,5 +1,14 @@
 # Source once in Bash. Add trusted journal directories with quire_add.
-_QUIRE_HOME=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 1
+# Quire needs Bash 5.1 or later. Keep this guard first, in syntax Bash 3.2
+# can parse. An older shell reports errors below it and carries on regardless.
+if [ "${BASH_VERSINFO[0]:-0}" -lt 5 ] ||
+   { [ "${BASH_VERSINFO[0]}" -eq 5 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; }; then
+    echo "Quire needs Bash 5.1 or later. This shell is ${BASH_VERSION:-not Bash}." >&2
+    return 1
+fi
+
+# Use the builtins directly. A cd or pwd function or alias may print.
+_QUIRE_HOME=$(CDPATH='' builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && builtin pwd -P) || return 1
 source "$_QUIRE_HOME/prompt/prompt.sh" || return 1
 declare -gA _QUIRE_ROOTS _QUIRE_AGENTS
 
@@ -15,7 +24,7 @@ quire_add() {
         printf 'Expected projects/ and inbox.md in %s\n' "$1" >&2
         return 1
     fi
-    root=$(CDPATH='' cd -L -- "$1" && pwd -L) || return 1
+    root=$(CDPATH='' builtin cd -L -- "$1" >/dev/null && builtin pwd -L) || return 1
     name=${root##*/}
     shift
     while (( $# )); do
@@ -36,11 +45,6 @@ quire_add() {
         printf '%s is already in use. Choose another name with --as NAME.\n' "$name" >&2
         return 1
     fi
-    if [[ $prompt == --watch ]]; then
-        quire_prompt_enable "$root" --watch || return 1
-    elif [[ $prompt == --prompt ]]; then
-        quire_prompt_enable "$root" || return 1
-    fi
     _QUIRE_ROOTS[$name]=$root
     _QUIRE_AGENTS[$name]=$agent
     # Only the validated function name enters the definition. All user data,
@@ -49,4 +53,15 @@ quire_add() {
         QUIRE_COMMAND=${FUNCNAME[0]} QUIRE_AGENT=${_QUIRE_AGENTS[${FUNCNAME[0]}]} \
             "$_QUIRE_HOME/bin/quire" "${_QUIRE_ROOTS[${FUNCNAME[0]}]}" "$@"
     }'
+    # The command exists by now, so a journal keeps it when its badge or
+    # watcher cannot start. Status 3 tells that apart from a refused registration.
+    if [[ $prompt == --watch ]]; then
+        quire_prompt_enable "$root" --watch && return
+    elif [[ $prompt == --prompt ]]; then
+        quire_prompt_enable "$root" && return
+    else
+        return 0
+    fi
+    printf 'Registered %s without its prompt badge.\n' "$name" >&2
+    return 3
 }
