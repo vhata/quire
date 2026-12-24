@@ -13,17 +13,24 @@ recorded on the pull request so it can be read later.
   agents carry out their instructions. These get the full review below.
 - **A coordinator's own work:** code the coordinator wrote, and any commit it
   added or amended on another author's branch.
-- **Documentation only:** a lighter review. Check that each claim matches the
-  code and that links and commands work. Record it the same way.
-- **[TODO.md](../TODO.md):** none. A commit that changes only `TODO.md` may go
-  straight to `main`.
+- **Documentation and notes about how the project is run:** none, and no pull
+  request. A commit that changes only [AGENTS.md](../AGENTS.md), the README
+  files or the guides under `docs/`, or that adds or re-sorts
+  [TODO.md](../TODO.md) entries, may go straight to `main`. Run `./check`
+  first, because GitHub runs it on pull requests only. Check that each claim
+  matches the code and that links and commands work.
+- **Documentation changed with code:** reviewed with that code, in its pull
+  request. Removing a `TODO.md` entry happens in the change that does the
+  work.
 
 ## The order of work
 
 1. The author works on one branch in its own worktree, runs `./check` and
    opens a draft pull request. When authors work in parallel they report to
-   the coordinator, who opens it. The description says what changed and why.
-   It becomes the commit message when the pull request is squashed.
+   the coordinator, who opens it. The description follows
+   [the template](../.github/pull_request_template.md): why, what changed,
+   validation. It becomes the commit message when the pull request is
+   squashed, so rewrite it whole when the change is revised.
 2. A reviewer who did not write the change follows the brief below. One
    reviewer may cover several unrelated pull requests.
 3. The author fixes confirmed findings on the same branch. The reviewer, or a
@@ -111,6 +118,17 @@ old one.
   entries. They describe the entry in their report, or write it with the
   placeholder id `Q?`, and the coordinator numbers it before the branch is
   pushed. Otherwise two branches choose the same next id.
+- Branches that are open at the same time conflict once the first one is
+  squash-merged, whenever both touch neighbouring lines. Every change that
+  removes a `TODO.md` entry or adds a line to the same guide does. Each
+  branch still open then needs `main` merged in, the conflicts resolved, a
+  fresh `./check` and a new CI run, one branch at a time. Plan for that
+  when splitting work, and keep each change's edits to shared files small.
+- Stacked pull requests cost more again: squash-merging the parent makes
+  the child conflict in the same way. Before the parent's branch is deleted,
+  retarget the child to `main` (`gh pr edit <n> --base main`); otherwise
+  GitHub closes the child and it cannot be reopened. Prefer independent
+  branches unless the changes truly depend on each other.
 - Remove a branch's worktree once its pull request has merged. Until Q35 in
   `TODO.md` lands, the main checkout's `./check` also scans any worktree
   kept inside the checkout.
