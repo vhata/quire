@@ -19,7 +19,7 @@ it with a reference. Keep the value out of diagnostics and leave checks enabled.
 
 ## Requests
 
-- **dump** — Capture the thought in the user's words. Run this from the journal root, replacing only the middle line with the thought.
+- **dump** — Capture the thought in the user's words, as one line. Before building the command, check the thought for line breaks. If it has any, join it into one line or split it into separate thoughts, and never put more than one line between the markers. A second line would be run by the shell as a command if a line of the thought equalled `QUIRE_THOUGHT`. Then run this from the journal root, replacing only the middle line with the thought.
 
   ```bash
   ~/src/quire/bin/quire . dump <<'QUIRE_THOUGHT'

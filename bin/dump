@@ -11,16 +11,29 @@ usage() {
 # With no arguments, take the line from standard input unless it is a
 # terminal. A shell never expands what arrives there. Accept one line with
 # at most one newline, at its end, and refuse anything else whole.
+limit=16384
 if (( $# )); then
     message="$*"
 elif [[ -t 0 ]]; then
     usage
+elif [[ ! -e /dev/fd/0 ]]; then
+    # Bash checks the descriptor itself here. A redirection would reopen it.
+    usage 'Standard input is closed.'
 else
     # Bash drops NUL bytes when it reads. Stop at the first one instead.
-    if IFS= read -r -d '' message; then
+    # Stop as well one character past the longest line with its newline, so
+    # the checks below never work on more than that.
+    message=''
+    if IFS= read -r -d '' -n $(( limit + 2 )) message 2> /dev/null; then
+        if (( ${#message} > limit + 1 )); then
+            usage "Standard input is longer than $limit characters."
+        fi
         usage 'Standard input contains a NUL byte.'
     fi
     message=${message%$'\n'}
+    if (( ${#message} > limit )); then
+        usage "Standard input is longer than $limit characters."
+    fi
     if [[ $message == *$'\n'* ]]; then
         usage 'Standard input must hold exactly one line.'
     fi

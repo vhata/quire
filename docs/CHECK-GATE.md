@@ -73,7 +73,10 @@ superseded run. Local pushes never wait for these checks.
   file mode, today's heading below a later date and CRLF inboxes.
   Captures on standard input keep shell syntax literal and are refused
   when empty, blank, longer than one line or holding a carriage return or
-  NUL byte. A pseudo-terminal checks the usage message. One test runs the
+  NUL byte. A line at the length limit is captured, and longer input,
+  including 3 MB with no newline, is refused within the test's timeout. A
+  closed standard input gets a usage refusal. A pseudo-terminal checks the
+  usage message. One test runs the
   capture command from `JOURNAL.md` as written, with a thought full of
   shell syntax.
   Synthetic tokens exercise capture rejection, partial commits, staged
@@ -84,7 +87,17 @@ superseded run. Local pushes never wait for these checks.
   protect from the new location must restore the checks. Journals set up
   through `core.hooksPath` are taken over from this toolkit, another
   checkout and a missing one. Hook paths that are not Quire's, or are set
-  outside the journal, are refused. A repeated protect must change no file. They try to switch the checks
+  outside the journal, are refused, as are a symlinked hook, a value from
+  an included configuration file and a stand-in Git that rejects
+  `--show-scope`. A repeated protect must change no file. After protect, a
+  hooks path and a toolkit path in the user's configuration and a move of
+  the journal must leave commits blocked. A working tree's own hooks path
+  must be reported and refused. A linked working tree added later must be
+  reported, then repaired with an absolute path that blocks commits in
+  both trees. Edited, non-executable and deleted copies, a deleted hooks
+  directory and a removed hooks path must each be reported by the
+  dispatcher, where it can see them, and repaired by protect. A plain
+  folder inside a journal must not be checked as that journal. They try to switch the checks
   off with a journal's `.gitleaksignore`, `.gitleaks.toml` and
   `gitleaks:allow` comments, and to hide a token behind a binary file
   signature, colour settings, `-diff` and `binary` attributes, NUL bytes
@@ -138,7 +151,9 @@ The suites use a stub agent and simulated tracker data. They cannot confirm
 live authentication, tracker permissions or an interactive agent's behavior.
 The watcher test shortens the refresh interval and uses local counts only.
 It does not exercise a live terminal's startup files. No test has an
-agent read `JOURNAL.md` and choose the capture command itself. On Linux no test
+agent read `JOURNAL.md` and choose the capture command itself. The suite
+runs with the installed Git only, so the Git 2.26 requirement of protect is
+tested with a stand-in and not with an older Git. On Linux no test
 runs the shell helpers under a real Bash older than 5.1. The secret tests
 use one token format and the installed Gitleaks. They do not show that a
 token is found at every position in a long file without blank lines.

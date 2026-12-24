@@ -17,25 +17,48 @@ agent=${QUIRE_AGENT:-codex}
 action=${1:-help}
 if (( $# )); then shift; fi
 
-# Git runs no hooks, and says nothing, when its hooks path is missing. The
-# hooks protect installs block every commit when their checkout is gone. Say
-# so here, then carry on with the command. A subshell keeps the caller's Git
-# variables for the helpers, which clear them for themselves.
+# Say when commits in this journal are unchecked or blocked, then carry on
+# with the command. Git runs no hooks, and says nothing, when its hooks path
+# is missing or names another directory, or when a hook is gone or not
+# executable. The hooks protect installs block every commit when their
+# checkout is gone. This costs three Git calls. The hook files are read by
+# the shell. A subshell keeps the caller's Git variables for the helpers,
+# which clear them for themselves.
 check_protection() (
     variables=$(git rev-parse --local-env-vars) || exit 0
     while read -r variable; do unset "$variable"; done <<< "$variables"
-    if path=$(git config --type=path --get core.hooksPath) && [[ ! -d $path ]]; then
-        printf 'Warning: Git runs no hooks in this journal, so commits are not checked for secrets.\n'
-        printf 'core.hooksPath names a missing directory: %s\n' "$path"
-        if [[ $path == /*/journal-hooks ]]; then
+    # The directory Git will use, then the repository's own.
+    { IFS= read -r used && IFS= read -r own; } < <(git rev-parse --git-path hooks --git-common-dir) || exit 0
+    own=$own/hooks
+    protected=0
+    if toolkit=$(git config --local --get quire.journalHooks); then protected=1; fi
+    if [[ $used != "$own" && ! -d $used ]]; then
+        echo 'Warning: Git runs no hooks in this journal, so commits are not checked for secrets.'
+        printf 'core.hooksPath names a missing directory: %s\n' "$used"
+        if (( protected )) || [[ $used == /*/journal-hooks ]]; then
             printf 'Run "%s protect" to repair it.\n' "$name"
         else
             printf 'Correct or unset it, then run "%s protect".\n' "$name"
         fi
+        exit 0
     fi
-    if path=$(git config --local --get quire.journalHooks) &&
-       [[ ! -x $path/pre-commit || ! -x $path/commit-msg ]]; then
-        printf 'Warning: commits in this journal are blocked. The Quire hooks are not at %s\n' "$path"
+    (( protected )) || exit 0
+    if [[ $used != "$own" && ! $used -ef $own ]]; then
+        echo 'Warning: the Quire hooks in this journal do not run, so commits are not checked for secrets.'
+        printf 'Git reads hooks from %s\n' "$used"
+        printf 'Run "%s protect". It repairs the setting or names the one to remove.\n' "$name"
+        exit 0
+    fi
+    expected=$(< "$bin/journal-hook")
+    for hook in pre-commit commit-msg; do
+        if [[ ! -f $own/$hook || ! -x $own/$hook || $(< "$own/$hook") != "$expected" ]]; then
+            printf 'Warning: the Quire %s hook in this journal is missing or changed, so commits are not fully checked.\n' "$hook"
+            printf 'Run "%s protect" to repair it.\n' "$name"
+            exit 0
+        fi
+    done
+    if [[ ! -x $toolkit/pre-commit || ! -x $toolkit/commit-msg ]]; then
+        printf 'Warning: commits in this journal are blocked. The Quire hooks are not at %s\n' "$toolkit"
         printf 'Run "%s protect" to repair it.\n' "$name"
     fi
 ) >&2 2> /dev/null

@@ -309,6 +309,29 @@ class QuireTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assert_untouched(root, head, content)
 
+        # The longest line passes with or without its newline. Longer input is
+        # refused without being read to its end.
+        longest = b"x" * 16384
+        for data in longest, longest + b"\n":
+            self.assertEqual(self.dump_stdin(root, data).returncode, 0)
+            self.assertEqual(self.committed_thoughts("HEAD")[0], longest.decode())
+        head = self.command(root, "git", "rev-parse", "HEAD")
+        content = (root / "inbox.md").read_text()
+        for data in longest + b"x", longest + b"x\n", longest + b"\n\n", b"x" * 3_000_000:
+            with self.subTest(length=len(data)):
+                result = self.dump_stdin(root, data)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("longer than 16384 characters", result.stderr.decode())
+                self.assert_untouched(root, head, content)
+
+        closed = subprocess.run(["bash", "--norc", "-c", '"$1/bin/quire" "$2" dump <&-', "test",
+                                 TOOLKIT, root], cwd=self.base, env=self.env, text=True,
+                                capture_output=True, timeout=30)
+        self.assertEqual(closed.returncode, 2)
+        self.assertEqual(closed.stderr.splitlines()[0], "Nothing captured. Standard input is closed.")
+        self.assertEqual(len(closed.stderr.splitlines()), 3, closed.stderr)
+        self.assert_untouched(root, head, content)
+
         token = "ghp_" + secrets.token_hex(18)
         blocked = self.dump_stdin(root, f"note {token}\n".encode())
         self.assertEqual(blocked.returncode, 1)
@@ -608,6 +631,48 @@ class QuireTests(unittest.TestCase):
         self.assertFalse((root / ".git/hooks/pre-commit").exists())
         other.unlink()
 
+        # So is a link, even to a copy of the hook protect installs.
+        other.symlink_to(TOOLKIT / "bin/journal-hook")
+        with self.assertRaises(subprocess.CalledProcessError) as conflict:
+            self.protect(root)
+        self.assertIn("existing Git hooks", conflict.exception.stderr)
+        self.assertTrue(other.is_symlink())
+        self.assertFalse((root / ".git/hooks/pre-commit").exists())
+        other.unlink()
+
+        # A value in a file that .git/config includes cannot be replaced.
+        (root / ".git/extra").write_text(f"[core]\n\thooksPath = {self.base}/gone/journal-hooks\n")
+        self.command(root, "git", "config", "include.path", "extra")
+        included = self.run_quire(TOOLKIT, root, "protect")
+        self.assertEqual(included.returncode, 1)
+        self.assertIn("configured Git hooks path. It is set in .git/extra, which", included.stderr)
+        self.assertFalse((root / ".git/hooks/pre-commit").exists())
+        self.assertNotIn("quire.journalhooks", self.command(root, "git", "config", "--list"))
+        self.command(root, "git", "config", "--unset", "include.path")
+
+        # A Git that cannot report where a value comes from is not read as "unset".
+        real = shutil.which("git", path=self.env["PATH"])
+        wrapper = self.base / "old git"
+        wrapper.mkdir()
+        (wrapper / "git").write_text(f"""#!/bin/sh
+for argument; do
+    if [ "$argument" = --show-scope ]; then echo "error: unknown option" >&2; exit 129; fi
+done
+exec '{real}' "$@"
+""")
+        (wrapper / "git").chmod(0o700)
+        (root / "custom hooks").mkdir()
+        self.command(root, "git", "config", "core.hooksPath", "custom hooks")
+        path = self.env["PATH"]
+        self.env["PATH"] = f"{wrapper}{os.pathsep}{path}"
+        old = self.run_quire(TOOLKIT, root, "protect")
+        self.env["PATH"] = path
+        self.assertEqual((old.returncode, old.stdout), (1, ""))
+        self.assertIn("protect needs Git 2.26 or later", old.stderr)
+        self.assertEqual(self.command(root, "git", "config", "core.hooksPath"), "custom hooks\n")
+        self.assertFalse((root / ".git/hooks/pre-commit").exists())
+        self.command(root, "git", "config", "--unset", "core.hooksPath")
+
         # Hooks for other events keep running beside the checks.
         later = root / ".git/hooks/post-commit"
         later.write_text("#!/bin/sh\ntouch .git/ran\n")
@@ -679,6 +744,94 @@ class QuireTests(unittest.TestCase):
             self.command(root, "git", "commit", "-qm", "Change a note")
         self.assertIn("Blocked commit.", failed.exception.stderr)
 
+    def test_a_hooks_path_set_later_outside_the_journal_keeps_the_checks(self):
+        root = self.first
+        token = "ghp_" + secrets.token_hex(18)
+        self.protect(root)
+        (self.base / "shared hooks").mkdir()
+        settings = self.base / "gitconfig"
+        settings.write_text(f'[core]\n\thooksPath = "{self.base}/shared hooks"\n'
+                            f'[quire]\n\tjournalHooks = "{TOOLKIT}/journal-hooks"\n')
+        self.env["GIT_CONFIG_GLOBAL"] = str(settings)
+        self.stage(root, "note.md", token + "\n")
+        self.assert_commit_blocked(root, token)
+        self.assertEqual(self.run_quire(TOOLKIT, root, "now").stderr, "")
+        again = self.run_quire(TOOLKIT, root, "protect")
+        self.assertEqual((again.returncode, again.stdout), (0, "Quire journal hooks are already enabled.\n"))
+
+        # Only the journal's own record of the toolkit counts.
+        self.command(root, "git", "config", "--local", "--unset", "quire.journalHooks")
+        self.assertEqual(self.command(root, "git", "config", "quire.journalHooks").strip(),
+                         f"{TOOLKIT}/journal-hooks")
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            self.command(root, "git", "commit", "-qm", "Add a note")
+        self.assertIn("Blocked commit. Cannot run the Quire secret checks", failed.exception.stderr)
+        self.protect(root)
+
+        # The setting is relative, so the journal can move.
+        moved = root.rename(self.base / "allotment")
+        self.assert_commit_blocked(moved, token)
+        shown = self.run_quire(TOOLKIT, moved, "now")
+        self.assertEqual((shown.stdout, shown.stderr), ("garden\n", ""))
+        self.env["GIT_CONFIG_GLOBAL"] = os.devnull
+
+        # A working tree's own setting outranks the journal's. Report it and refuse.
+        self.command(moved, "git", "config", "extensions.worktreeConfig", "true")
+        self.command(moved, "git", "config", "--worktree", "core.hooksPath", str(self.base / "shared hooks"))
+        shown = self.run_quire(TOOLKIT, moved, "now")
+        self.assertEqual((shown.returncode, shown.stdout), (0, "garden\n"))
+        self.assertIn("the Quire hooks in this journal do not run", shown.stderr)
+        self.assertIn(f"{self.base}/shared hooks", shown.stderr)
+        refused = self.run_quire(TOOLKIT, moved, "protect")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("worktree configuration", refused.stderr)
+        self.command(moved, "git", "config", "--worktree", "--unset", "core.hooksPath")
+        self.assertEqual(self.run_quire(TOOLKIT, moved, "now").stderr, "")
+        self.assert_commit_blocked(moved, token)
+
+    def test_linked_working_trees_get_an_absolute_hooks_path(self):
+        root = self.second
+        token = "ghp_" + secrets.token_hex(18)
+        self.protect(root)
+        linked = self.base / "linked trips"
+        self.command(root, "git", "worktree", "add", "-q", "-b", "side", linked)
+        (linked / "projects/one").mkdir(parents=True)
+        (linked / "projects/one/TODO.md").write_text("- [ ] Visit linked\n")
+
+        # Git looks for .git/hooks in the new tree, finds none and runs nothing.
+        shown = self.run_quire(TOOLKIT, linked, "todo")
+        self.assertEqual(shown.returncode, 0)
+        self.assertIn("Visit linked", shown.stdout)
+        self.assertIn("Warning: Git runs no hooks in this journal", shown.stderr)
+        self.assertIn('Run "linked trips protect"', shown.stderr)
+
+        self.assertIn("Enabled secret checks", self.run_quire(TOOLKIT, linked, "protect").stdout)
+        hooks = (root / ".git/hooks").resolve()
+        self.assertEqual(self.command(root, "git", "config", "--get-all", "core.hooksPath"), f"{hooks}\n")
+        self.assertFalse((linked / ".git").is_dir())
+        for tree in linked, root:
+            with self.subTest(tree=tree.name):
+                self.assertEqual(self.run_quire(TOOLKIT, tree, "todo").stderr, "")
+                self.assertIn("already enabled", self.run_quire(TOOLKIT, tree, "protect").stdout)
+                self.stage(tree, "note.md", token + "\n")
+                self.assert_commit_blocked(tree, token)
+
+        # Moving the journal leaves the absolute path behind until protect runs again.
+        self.command(root, "git", "worktree", "remove", "--force", linked)
+        self.command(root, "git", "reset", "-q", "--hard")
+        self.command(root, "git", "config", "core.hooksPath", str(self.base / "old place/.git/hooks"))
+        shown = self.run_quire(TOOLKIT, root, "now")
+        self.assertIn("Warning: Git runs no hooks in this journal", shown.stderr)
+        self.assertIn('Run "my trips protect"', shown.stderr)
+        self.assertIn("Enabled secret checks", self.run_quire(TOOLKIT, root, "protect").stdout)
+        self.assertEqual(self.command(root, "git", "config", "--get-all", "core.hooksPath"), ".git/hooks\n")
+        self.stage(root, "note.md", token + "\n")
+        self.assert_commit_blocked(root, token)
+        # Another repository's hooks directory is not ours to replace.
+        self.command(root, "git", "config", "core.hooksPath", str(self.first / ".git/hooks"))
+        (self.first / ".git/hooks").mkdir(exist_ok=True)
+        self.assertEqual(self.run_quire(TOOLKIT, root, "protect").returncode, 1)
+
     def test_protect_is_idempotent_and_repairs_its_own_hooks(self):
         root = self.first
         hooks = root / ".git/hooks"
@@ -695,14 +848,32 @@ class QuireTests(unittest.TestCase):
         self.assertEqual(self.command(root, "git", "status", "--porcelain", "-uno"), "")
 
         # An edited copy, a lost execute bit and a missing copy are each put right.
-        (hooks / "pre-commit").write_bytes(installed["pre-commit"] + b"exit 0\n")
-        (hooks / "commit-msg").chmod(0o600)
-        self.assertIn("Enabled secret checks", self.run_quire(TOOLKIT, root, "protect").stdout)
-        (hooks / "commit-msg").unlink()
-        self.assertIn("Enabled secret checks", self.run_quire(TOOLKIT, root, "protect").stdout)
-        for name, content in installed.items():
-            self.assertEqual((hooks / name).read_bytes(), content)
-            self.assertTrue(os.access(hooks / name, os.X_OK))
+        # The dispatcher reports each kind of damage first.
+        damage = {
+            "edited": lambda: (hooks / "pre-commit").write_bytes(installed["pre-commit"] + b"exit 0\n"),
+            "not executable": lambda: (hooks / "commit-msg").chmod(0o600),
+            "missing": lambda: (hooks / "commit-msg").unlink(),
+            "both missing": lambda: [(hooks / name).unlink() for name in installed],
+            "no hooks directory": lambda: shutil.rmtree(hooks),
+            "pin removed": lambda: self.command(root, "git", "config", "--unset", "core.hooksPath"),
+        }
+        for kind, apply in damage.items():
+            with self.subTest(kind):
+                apply()
+                shown = self.run_quire(TOOLKIT, root, "now")
+                self.assertEqual((shown.returncode, shown.stdout), (0, "garden\n"))
+                if kind != "pin removed":
+                    self.assertIn("hook in this journal is missing or changed", shown.stderr)
+                    self.assertIn('Run "garden protect"', shown.stderr)
+                repaired = self.run_quire(TOOLKIT, root, "protect")
+                self.assertEqual((repaired.returncode, repaired.stderr), (0, ""))
+                self.assertIn("Enabled secret checks", repaired.stdout)
+                for name, content in installed.items():
+                    self.assertEqual((hooks / name).read_bytes(), content)
+                    self.assertTrue(os.access(hooks / name, os.X_OK), name)
+                self.assertEqual((root / ".git/config").read_bytes(), config)
+                self.assertEqual(self.run_quire(TOOLKIT, root, "now").stderr, "")
+                self.assertIn("already enabled", self.run_quire(TOOLKIT, root, "protect").stdout)
         self.assertEqual([path.name for path in hooks.glob(".quire-hook*")], [])
         token = "ghp_" + secrets.token_hex(18)
         self.stage(root, "NOW.md", token + "\n")
@@ -732,9 +903,8 @@ class QuireTests(unittest.TestCase):
                 self.assertIn("Enabled secret checks", self.run_quire(TOOLKIT, root, "protect").stdout)
                 self.assertEqual(self.command(root, "git", "config", "--get-all", "quire.journalHooks"),
                                  f"{TOOLKIT / 'journal-hooks'}\n")
-                unset = subprocess.run(["git", "config", "--get", "core.hooksPath"], cwd=root,
-                                       env=self.env, capture_output=True)
-                self.assertEqual(unset.returncode, 1)
+                self.assertEqual(self.command(root, "git", "config", "--get-all", "core.hooksPath"),
+                                 ".git/hooks\n")
                 self.assertEqual(self.run_quire(TOOLKIT, root, "now").stderr, "")
                 # The hooks go into the journal, never into the old hooks path.
                 self.assertTrue((root / ".git/hooks/pre-commit").is_file())
@@ -776,6 +946,13 @@ class QuireTests(unittest.TestCase):
         for root, name in (plain, "plain"), (self.second, "my trips"):
             shown = self.run_quire(TOOLKIT, root, "now")
             self.assertEqual((shown.returncode, shown.stdout, shown.stderr), (0, name + "\n", ""))
+
+        # A plain folder inside a journal is not checked as if it were that journal.
+        del self.env["GIT_DIR"]
+        self.assertIn("Git runs no hooks", self.run_quire(TOOLKIT, self.first, "now").stderr)
+        nested = shutil.copytree(plain, self.first / "nested")
+        shown = self.run_quire(TOOLKIT, nested, "now")
+        self.assertEqual((shown.returncode, shown.stdout, shown.stderr), (0, "plain\n", ""))
 
     def test_scanner_errors_block_captures_and_commits_without_echoing_input(self):
         self.shell("quire_add garden; garden protect")

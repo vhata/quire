@@ -17,27 +17,58 @@ fi
 marker=$(sed -n 2p "$stub")
 "$bin/scan" capture </dev/null
 
-# Earlier versions pointed core.hooksPath at the toolkit. Take over a local
-# setting that names a Quire checkout, or the place one used to be. Any other
-# hooks path belongs to someone else, and while it is set Git would never run
-# the hooks installed below.
-migrate=0
-while IFS= read -r -d '' scope && IFS= read -r -d '' configured; do
-    if [[ $scope != local ]]; then
-        echo "Refusing to replace the configured Git hooks path ($scope configuration)." >&2
-        exit 1
-    fi
-    if [[ $configured != "$hooks" ]] &&
-       [[ $configured != /*/journal-hooks || ( -e $configured && ! -x $configured/../bin/scan ) ]]; then
-        echo 'Refusing to replace the configured Git hooks path.' >&2
-        exit 1
-    fi
-    migrate=1
-done < <(git config --show-scope -z --get-all core.hooksPath || true)
-
+common=$(git rev-parse --git-common-dir)
 # Ask for the repository's own hooks directory. `--git-path hooks` would
 # answer with the configured hooks path, which may be the toolkit itself.
-directory=$(git rev-parse --git-common-dir)/hooks
+directory=$common/hooks
+
+# Git reads hooks from core.hooksPath when it is set anywhere, and the local
+# value outranks the user's and the system's. protect therefore sets a local
+# value that names the journal's own hooks directory. Read every value that
+# applies before changing anything. Exit status 1 means none is set. Any
+# other failure, such as a Git without --show-scope, must not pass as that.
+status=0
+git config --show-scope --show-origin -z --get-all core.hooksPath > /dev/null 2>&1 || status=$?
+if (( status > 1 )); then
+    echo 'Cannot read the configured Git hooks path. protect needs Git 2.26 or later.' >&2
+    exit 1
+fi
+refuse() {
+    printf 'Refusing to replace the configured Git hooks path. %s\n' "$1" >&2
+    exit 1
+}
+# The value protect sets itself, an older one left where the journal used to
+# be, or the toolkit path that earlier versions stored.
+replaceable() {
+    [[ $1 == .git/hooks || $1 == "$hooks" ]] && return
+    [[ $1 == /* && $1 -ef $directory ]] && return
+    [[ $1 == /*/.git/hooks && ! -e $1 ]] && return
+    [[ $1 == /*/journal-hooks ]] && [[ ! -e $1 || -x $1/../bin/scan ]]
+}
+current=() outside=''
+if (( status == 0 )); then
+    while IFS= read -r -d '' scope && IFS= read -r -d '' origin && IFS= read -r -d '' configured; do
+        case $scope in
+            system|global) outside="It is set in ${origin#file:} ($scope configuration)." ;;
+            local)
+                # A file included from .git/config also reports this scope,
+                # and `git config --local` cannot change a value held there.
+                if [[ $origin != file:* || ! ${origin#file:} -ef $common/config ]]; then
+                    refuse "It is set in ${origin#file:}, which the journal's Git configuration includes."
+                fi
+                replaceable "$configured" || refuse "The journal's Git configuration sets it to $configured"
+                current+=("$configured") ;;
+            # Worktree and command-line values outrank the local one.
+            *) refuse "It is set in ${origin#file:} ($scope configuration), which outranks the journal's own." ;;
+        esac
+    done < <(git config --show-scope --show-origin -z --get-all core.hooksPath)
+fi
+# A journal that has its own local value already overrides one set for the
+# user or the system. Without one, taking over would turn those hooks off.
+if [[ -n $outside ]] && (( ! ${#current[@]} )); then
+    refuse "$outside"
+fi
+
 for name in pre-commit commit-msg; do
     hook=$directory/$name
     if [[ -L $hook ]] || { [[ -e $hook ]] && ! { [[ -f $hook ]] && grep -qxF -- "$marker" "$hook"; }; }; then
@@ -46,9 +77,9 @@ for name in pre-commit commit-msg; do
     fi
 done
 
-# Install the hooks before dropping the old path, so there is no moment when
-# neither is in place.
-changed=$migrate
+# Install the hooks and record the toolkit before pointing Git at them, so
+# an old hooks path keeps working until its replacement is complete.
+changed=0
 mkdir -p -- "$directory"
 for name in pre-commit commit-msg; do
     hook=$directory/$name
@@ -64,8 +95,23 @@ if [[ $(git config --local --get quire.journalHooks || true) != "$hooks" ]]; the
     git config --local quire.journalHooks "$hooks"
     changed=1
 fi
-if (( migrate )); then
-    git config --local --unset-all core.hooksPath
+
+# A relative path survives moving the journal, but Git resolves it in each
+# working tree, and a linked one has no .git directory. Use the absolute
+# path when the journal has linked working trees or keeps .git elsewhere.
+if [[ $common == .git && -d .git && ! -L .git ]] &&
+   (( $(git worktree list --porcelain | grep -c '^worktree ') == 1 )); then
+    pin=.git/hooks
+else
+    pin=$(CDPATH='' cd -- "$directory" && pwd -P)
+fi
+if (( ${#current[@]} != 1 )) || [[ ${current[0]} != "$pin" ]]; then
+    git config --local --replace-all core.hooksPath "$pin"
+    changed=1
+fi
+if [[ ! $(git rev-parse --git-path hooks) -ef $directory ]]; then
+    echo 'Git still reads hooks from another directory, so the checks are not enabled.' >&2
+    exit 1
 fi
 if (( changed )); then
     echo 'Enabled secret checks for staged changes and commit messages.'
