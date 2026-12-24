@@ -8,12 +8,16 @@
 #   3  protect has not been run and the configured hooks path is missing
 # Git runs no hooks, and says nothing, when its hooks path is missing or
 # names another directory, or when a hook is gone or not executable. This
-# runs Git twice and reads the two installed hooks in the shell.
+# runs Git three times and reads the two installed hooks in the shell.
 journal_protection() {
     local bin=$1 name=$2 used own toolkit expected hook protected=0
-    # The directory Git will use, then the repository's own.
-    { IFS= read -r used && IFS= read -r own; } < <(git rev-parse --git-path hooks --git-common-dir) || return 0
-    own=$own/hooks
+    # The directory Git will use, then the repository's own. Either path
+    # may hold a newline and rev-parse has no other separator, so each
+    # answer is asked for alone and read whole, less the newline Git adds.
+    IFS= read -r -d '' used < <(git rev-parse --git-path hooks) || true
+    IFS= read -r -d '' own < <(git rev-parse --git-common-dir) || true
+    [[ $used == *$'\n' && $own == *$'\n' ]] || return 0
+    used=${used%$'\n'} own=${own%$'\n'}/hooks
     if toolkit=$(git config --local --get quire.journalHooks); then protected=1; fi
     if [[ $used != "$own" && ! -d $used ]]; then
         echo 'Warning: Git runs no hooks in this journal, so commits are not checked for secrets.'

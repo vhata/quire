@@ -61,19 +61,22 @@ not valid TOML still fails whole. Test that a half-typed edit to one
 section does not start polling a tracker the user is removing, which is
 why the worker pauses today.
 
-### Q42 — A journal whose path holds a newline is reported as unchecked
+### Q43 — A journal whose directory name ends in a newline is refused
 
-Low. `journal_protection` in [bin/journal-protection.sh](bin/journal-protection.sh)
-reads the two answers of `git rev-parse --git-path hooks --git-common-dir`
-one line each. With a newline in the journal's real path, the second read
-takes the tail of the first answer, so the two directories never match. In
-a protected journal at `a<newline>b`, every Quire command then warns that
-`core.hooksPath` names a missing directory, [dump](bin/dump) refuses to
-capture, although commits there are checked. The prompt badge shows
-`unchecked` too, but only when `quire.toml` reaches the journal through a
-symlink, because the configuration refuses a path that holds a newline.
+Low. [bin/journal-git.sh](bin/journal-git.sh) compares
+`$(git rev-parse --show-toplevel)` with the working directory, and command
+substitution drops every newline at the end of the answer. In a journal at
+`notes<newline>`, `protect` and `dump` then stop with `Initialize Git in
+the journal root first.` The worker's `git_state` in
+[prompt/refresh.py](prompt/refresh.py) strips the answer the same way, so
+a badge that reaches the journal through a symlink shows no Git marks.
+[protect](bin/protect) reads the common directory, the hooks path and the
+resolved hooks directory through command substitution as well, which
+matters once the first check passes or the Git directory itself has such
+a name; that part comes from reading the code and was not reproduced.
+`journal_protection` reads its two paths whole and is not
+affected.
 
-Read the two answers apart, for example with two calls or with NUL
-separators where Git offers them, and test a protected journal whose
-directory name holds a newline: no warning, a working `dump` and, with the
-badge configured through a symlink to it, no mark.
+Read each path whole and drop only the one newline Git adds. Test a
+journal whose directory name ends in a newline: `protect` enables the
+checks, `dump` captures, and the badge shows its Git marks.

@@ -214,7 +214,14 @@ superseded run. Local pushes never wait for these checks.
   later `include`, and edited, non-executable or deleted copies must each
   be reported by the dispatcher and refused by a capture, then repaired or
   refused by protect. A stand-in Git that hides a setting checks that
-  protect fails when Git still uses other hooks. A plain folder inside a
+  protect fails when Git still uses other hooks. `journal_protection` is
+  run in an ordinary journal, in one with a newline inside its directory
+  name and in one whose name ends with a newline. Each must give the same
+  status at every step, under the first `bash` on `PATH` and under
+  `/bin/bash` where that exists, which is Bash 3.2 on macOS. A protected
+  journal with a newline in its name must draw no warning, block a commit
+  that holds a token and take a capture, and must be reported once a hook
+  is deleted. A plain folder inside a
   journal must not be checked as that journal. They try to switch the checks
   off with a journal's `.gitleaksignore`, `.gitleaks.toml` and
   `gitleaks:allow` comments, and to hide a token behind a binary file
@@ -274,7 +281,9 @@ superseded run. Local pushes never wait for these checks.
   configuration and in an included file, and a journal from an earlier
   version whose hooks directory has gone. Each repair must clear the mark
   on the next refresh. Blocked commits, a path inside the journal and
-  `git = false` must leave the badge unmarked. A `GIT_DIR`, a `BASH_ENV`
+  `git = false` must leave the badge unmarked. So must a protected
+  journal with a newline in its directory name, configured through a
+  symlink, until one of its hooks is deleted. A `GIT_DIR`, a `BASH_ENV`
   file and exported `git` and `source` functions in the worker's
   environment must not remove the mark. A missing helper, a missing Bash,
   an unknown status and a Git read that timed out must each be reported

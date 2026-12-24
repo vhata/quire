@@ -1141,6 +1141,76 @@ exec '{real}' "$@"
         self.assertEqual((failed.returncode, failed.stdout), (1, ""))
         self.assertIn("Git still reads hooks from .git/hooks,", failed.stderr)
 
+    def protection(self, shell, root):
+        """Run journal_protection in a journal and return its status and report."""
+        script = 'source "$1/journal-protection.sh"; journal_protection "$1" "$2"'
+        result = subprocess.run([shell, "--norc", "-c", script, "test", TOOLKIT / "bin", "journal"], cwd=root,
+                                env=self.env, text=True, capture_output=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.stderr, "")
+        return result.returncode, result.stdout
+
+    def test_journal_protection_status_is_the_same_with_a_newline_in_the_path(self):
+        # macOS keeps Bash 3.2 at /bin/bash, whatever comes first on PATH.
+        shells = {shutil.which("bash", path=self.env["PATH"]), *filter(os.path.exists, ["/bin/bash"])}
+        for root in self.first, self.create("new\nline", "nl"), self.create("ends in\n", "end"):
+            def status(root=root):
+                answers = {self.protection(shell, root) for shell in shells}
+                self.assertEqual(len(answers), 1, answers)
+                return answers.pop()
+
+            def git(*args, root=root):
+                self.command(root, "git", *args)
+
+            hooks = str((root / ".git/hooks").resolve())
+            with self.subTest(root=root.name):
+                self.assertEqual(status(), (0, ""))
+                git("config", "core.hooksPath", str(self.base / "missing hooks"))
+                code, report = status()
+                self.assertEqual(code, 3)
+                self.assertIn(f"core.hooksPath names a missing directory: {self.base}/missing hooks\n", report)
+                git("config", "--unset", "core.hooksPath")
+                # What protect sets up, without its own reading of the path.
+                (root / ".git/hooks").mkdir(exist_ok=True)
+                for hook in "pre-commit", "commit-msg":
+                    shutil.copy(TOOLKIT / "bin/journal-hook", root / ".git/hooks" / hook)
+                git("config", "core.hooksPath", hooks)
+                git("config", "quire.journalHooks", str(TOOLKIT / "journal-hooks"))
+                self.assertEqual(status(), (0, ""))
+                git("config", "core.hooksPath", ".git/hooks")
+                self.assertEqual(status()[0], 1)
+                git("config", "core.hooksPath", str(self.base / "missing hooks"))
+                self.assertEqual(status()[0], 1)
+                (self.base / "missing hooks").mkdir()
+                code, report = status()
+                self.assertEqual(code, 1)
+                self.assertIn(f"Git reads hooks from {self.base}/missing hooks\n", report)
+                (self.base / "missing hooks").rmdir()
+                git("config", "core.hooksPath", hooks)
+                (root / ".git/hooks/commit-msg").chmod(0o644)
+                self.assertEqual(status()[0], 1)
+                (root / ".git/hooks/commit-msg").chmod(0o755)
+                git("config", "quire.journalHooks", str(self.base / "gone/journal-hooks"))
+                self.assertEqual(status()[0], 2)
+                git("config", "quire.journalHooks", str(TOOLKIT / "journal-hooks"))
+                self.assertEqual(status(), (0, ""))
+
+    def test_a_journal_with_a_newline_in_its_path_is_checked_without_a_warning(self):
+        token = "ghp_" + secrets.token_hex(18)
+        root = self.create("new\nline", "nl")
+        self.protect(root)
+        shown = self.run_quire(TOOLKIT, root, "todo")
+        self.assertEqual((shown.returncode, shown.stderr), (0, ""))
+        self.assertIn("- [ ] Visit ", shown.stdout)
+        self.stage(root, "note.md", token + "\n")
+        self.assert_commit_blocked(root, token)
+        self.command(root, "git", "reset", "-q", "--hard")
+        captured = self.run_quire(TOOLKIT, root, "dump", "kept")
+        self.assertEqual((captured.returncode, captured.stderr), (0, ""))
+        self.assertIn("- kept\n", self.command(root, "git", "show", "HEAD:inbox.md"))
+        # A journal that has lost a hook is still reported and refused.
+        (root / ".git/hooks/pre-commit").unlink()
+        self.assert_unprotected(root, "the Quire pre-commit hook in this journal is missing or changed")
+
     def test_protect_is_idempotent_and_repairs_its_own_hooks(self):
         root = self.first
         hooks = root / ".git/hooks"

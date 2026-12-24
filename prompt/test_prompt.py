@@ -2392,6 +2392,21 @@ Path('.cache/quire/stop').touch()
                     refresh.refresh(self.trackers, self.cache)
                     self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[9:], kept)
 
+    def test_protected_journal_with_a_newline_in_its_path_is_not_marked_unchecked(self):
+        # The configuration refuses a path with a newline, so the badge
+        # reaches such a journal through a symlink only.
+        root = self.protected("infra", "always").with_name("in\nfra")
+        (self.base / "infra").rename(root)
+        self.journal_command(root, HERE.parent / "bin/quire", root, "protect")
+        link = self.base / "link"
+        link.symlink_to(root)
+        self.trackers = self.configure('[inf]\npath="link"\nvisibility="always"')
+        self.assertEqual(self.checks(link), ([], "[inf 1] > "))
+        self.assertEqual(self.render("link"), "[inf 1] > ")
+        (root / ".git/hooks/pre-commit").unlink()
+        self.assertEqual(self.checks(link)[0][-1], "1")
+        self.assertEqual(self.render("link"), "[inf 1 unchecked] > ")
+
     def test_unchecked_cache_field(self):
         self.config.write_text('[inf]\nvisibility="always"\n')
         now = int(time.time())
