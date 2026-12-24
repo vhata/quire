@@ -32,62 +32,6 @@ installed agent to run it and confirm the results.
 
 ## Ready
 
-### Q8 — Keep tracker counts across worker restarts
-
-`Tracker.last_good` in [refresh.py](prompt/refresh.py) lives only in worker
-memory. After a restart, a tracker that is unreachable shows `t?` although a
-count was known minutes earlier. Store the last good count and its time under
-`.cache/quire/`, validate it on load, and show it with `~` until a fresh poll
-succeeds. Drop it when the tracker settings for that label change.
-
-Cover restart, changed settings and a malformed state file in
-[test_prompt.py](prompt/test_prompt.py), and remove the rough edge from the
-architecture guide.
-
-### Q9 — Match `local` visibility through symlinks
-
-`local` badges compare the logical `$PWD` with the configured path as text in
-[prompt.sh](prompt/prompt.sh), so a journal reached through a symlink and
-through its target can match differently. Have the worker write the physical
-path as well, or compare both forms, without adding external commands to the
-renderer. Test registration, refresh and navigation through a symlink and
-through its target.
-
-### Q10 — Run the watcher on macOS
-
-`--watch` needs the `setsid` command and Linux `/proc`. On macOS it refuses to
-start, and a worker started by hand exits after five minutes because
-`shell_marker()` in [refresh.py](prompt/refresh.py) finds no shell to track.
-Detach in Python instead of with `setsid -f`, and identify a shell without
-`/proc`, for example by its start time from `ps`. BusyBox `setsid` has no
-`-f`, so the same change helps there.
-
-Finished when two shells on macOS share one worker that exits after the last
-shell does, the process identity test in [test_prompt.py](prompt/test_prompt.py)
-no longer skips there, and the Linux-only notes in the [prompt guide](prompt/README.md)
-and [check gate guide](docs/CHECK-GATE.md) are updated.
-
-### Q11 — Test a real interactive shell startup
-
-No test starts an interactive Bash that reads a startup file. Run one under a
-pseudo-terminal with a disposable `--rcfile` that sources `shell.sh`,
-registers two journals and prints a prompt. Check that the badges render, the
-commands exist and an existing `PROMPT_COMMAND` still runs. Update "What the
-gate cannot see" in the check gate guide.
-
-### Q35 — Keep agent worktrees out of the check gate
-
-Worktrees created inside the checkout, such as `.claude/worktrees/`, are
-untracked there, so `./check` in the main checkout scans them. A file with
-trailing whitespace in a worktree fails `test_whitespace` in
-[test_repository.py](tests/test_repository.py) for the main checkout, and
-Gitleaks and Ruff read every worktree's copy of the code as well.
-
-Choose one ignored directory for worktrees, add it to `.gitignore`, skip it
-in the whitespace walk and the Gitleaks scan, and name it in the
-[review guide](docs/REVIEW.md) and the [check gate guide](docs/CHECK-GATE.md).
-Test that a bad file there does not fail the gate.
-
 ### Q36 — Show a mark on the prompt badge when a journal's commit checks are off
 
 Left over from Q19. [protect](bin/protect) installs hooks in the journal
@@ -131,33 +75,6 @@ before they reach the scanner. Either way a single line longer than 25 kB
 stays exposed, so say so in the architecture guide. Test with a token at each
 offset across one cut in a file with no blank lines.
 
-### Q27 — A truncated `refresh.py` makes the worker exit silently
-
-Bug, low. `upgrade()` re-executes the script when it changes, is non-empty and
-compiles. A file cut at a statement boundary by an interrupted write passes,
-the new process never reaches `main()` and exits 0.
-
-Require a marker at the end of the file, such as a version constant after the
-`main()` call, before the exec. Test with a truncated copy.
-
-### Q30 — Asana freshness is wrong for an hour when clocks go back
-
-Bug, low. `checked` in `.cache/asana` is naive local time, so during the
-repeated hour a fresh file reads as an hour old and the badge shows `~`.
-
-Accept an epoch or an offset timestamp as well, and document it in the prompt
-guide. Test with `TZ=America/New_York` at 2026-11-01 01:30.
-
-### Q32 — NUL bytes in a cache file still stall the prompt
-
-Bug, low. The reader in [prompt.sh](prompt/prompt.sh) limits rows and line
-length, but Bash's `read` discards NUL bytes without counting them. A `counts`
-file holding 300 MB of NUL bytes made one prompt take about 1.4 seconds in one
-run. No builtin reports a file's size, so the reader cannot refuse the file.
-
-The worker never writes NUL bytes, so this needs a damaged or hostile cache.
-Either accept and document it, or have the worker check and replace an
-oversized `counts` file each cycle. Test with a sparse file.
 
 ### Q34 — A committed cache renders invented badges
 
@@ -171,3 +88,17 @@ Keep the cache outside the journal, keyed by the journal path, for example
 under `${XDG_CACHE_HOME:-~/.cache}/quire/`. Change the writer, the reader,
 the stop file path in the guides and the Asana file location together. Test
 that a committed `counts` file is ignored.
+
+### Q38 — A configured path with a NUL is written to the cache
+
+Low. `Quire.__post_init__` in [refresh.py](prompt/refresh.py) rejects a tab,
+newline or carriage return in `path` and accepts a NUL. The worker writes
+the NUL into `counts` with `?` for both counts, and `--diagnose` reports
+the configuration valid. Bash's `read` drops the byte, so
+`path = "a\u0000b"` with `visibility = "local"` shows its badge inside the
+journal's `ab` directory.
+
+Reject NUL with the other characters so that `--diagnose` names the entry.
+That makes the whole file fail to load, as any other invalid entry does, so
+decide whether one bad section should stop the other badges refreshing.
+Test the diagnostic message and that no NUL reaches the cache.

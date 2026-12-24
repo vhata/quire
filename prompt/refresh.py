@@ -8,10 +8,12 @@ import errno
 import fcntl
 from hashlib import sha256
 import json
+import locale
 import os
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -22,9 +24,16 @@ import traceback
 LOCAL_SECONDS = 30
 TRACKER_SECONDS = 600
 IDLE_SECONDS = 300
+# A stored tracker count older than this is not shown after a restart.
+STATE_SECONDS = 86400
+# upgrade() requires this as the last line of a replacement, so a copy cut
+# short by an interrupted write is never run. Keep it out of every other line.
+END_MARKER = b"# End of refresh.py. The worker restarts only into a copy that ends with this line."
 # A journal file larger than this shows "?" instead of a count.
 MAX_FILE_BYTES = 1 << 20
 LOG_BYTES = 1 << 16
+# The prompt reader stops at a line of this many characters or more.
+READER_LINE = 8192
 CONFIG_ERRORS = (OSError, ValueError, TypeError, AttributeError, RuntimeError)
 SCRIPT = Path(__file__).absolute()
 
@@ -138,12 +147,26 @@ def todoist_count(data):
     return len(ids)
 
 
+def asana_checked(text):
+    # Epoch seconds and a timestamp with a UTC offset each name one instant.
+    # The local form without an offset is read as the first of the two times
+    # it can mean in the hour that repeats when clocks go back.
+    if re.fullmatch("[0-9]{1,12}", text):
+        return int(text)
+    try:
+        return datetime.strptime(text, "%Y-%m-%d %H:%M").timestamp()
+    except ValueError:
+        checked = datetime.fromisoformat(text)
+        if checked.tzinfo is None:
+            raise ValueError("expected a UTC offset") from None
+        return checked.timestamp()
+
+
 def tracker_count(quire):
     if quire.asana:
         text = read_small(quire.root / ".cache/asana").decode()
         values = dict(line.split("=", 1) for line in text.splitlines())
-        checked = datetime.strptime(values["checked"], "%Y-%m-%d %H:%M")
-        age = time.time() - checked.timestamp()
+        age = time.time() - asana_checked(values["checked"])
         return int(values["overdue"]), not (-60 <= age <= 2 * TRACKER_SECONDS)
     if quire.todoist:
         data = query("td", "filter", "view", quire.todoist, "--all", "--json")
@@ -155,23 +178,88 @@ def tracker_count(quire):
     return data["total_count"], False
 
 
+STATE = re.compile(rb"1\t([0-9a-f]{64})\t([0-9]{1,9})\t([0-9]{1,12})\n")
+
+
+def tracker_key(quire):
+    # Name what is counted, so a stored count is never shown for another
+    # filter, repository or Asana file under the same label.
+    if quire.asana:
+        setting = ["asana", str(quire.root)]
+    elif quire.todoist:
+        setting = ["todoist", quire.todoist]
+    else:
+        setting = ["issues", quire.issues]
+    return sha256(json.dumps(setting).encode()).hexdigest()
+
+
+def load_state(path, key):
+    """Return the stored (count, time read) for this tracker setting, or None.
+
+    The file sits in the journal, so it is untrusted. Only a whole match of
+    the one-line format, the expected key and a recent time are accepted.
+    """
+    try:
+        match = STATE.fullmatch(read_small(path))
+    except (OSError, ValueError):
+        return None
+    if not match or match[1].decode() != key:
+        return None
+    count, read = int(match[2]), int(match[3])
+    # Allow the same clock skew as the Asana file.
+    if not -60 <= time.time() - read <= STATE_SECONDS:
+        return None
+    return count, read
+
+
 class Tracker:
-    def __init__(self, quire):
+    def __init__(self, quire, cache=None):
         self.quire = quire
         self.last_good = None
         self.next_check = 0
         self.badge = "-"
+        # Without a cache directory the last count lives in memory only.
+        self.state = cache / f"tracker-{quire.label}" if cache else None
+        self.stored = None
+        self.loaded = False
+
+    def restore(self):
+        # Read here, on the first poll, so the cache has been checked first.
+        self.loaded = True
+        if self.state:
+            self.stored = load_state(self.state, tracker_key(self.quire))
+            if self.stored:
+                self.last_good = self.stored[0]
+
+    def store(self, count):
+        # The Asana file is read every cycle. Write when the count changes
+        # and otherwise once per tracker interval.
+        now = int(time.time())
+        if not self.state or count >= 10**9:
+            return
+        if self.stored and self.stored[0] == count and 0 <= now - self.stored[1] < TRACKER_SECONDS:
+            return
+        try:
+            replace_file(self.state, f"1\t{tracker_key(self.quire)}\t{count}\t{now}\n")
+            self.stored = count, now
+        except OSError:
+            # The badge does not depend on the stored copy.
+            pass
 
     def read(self):
         w = self.quire
         if not (w.asana or w.todoist or w.issues) or time.monotonic() < self.next_check:
             return self.badge
+        if not self.loaded:
+            self.restore()
         prefix = "a" if w.asana else "t" if w.todoist else "i"
         try:
             count, stale = tracker_count(w)
             if type(count) is not int or count < 0:
                 raise ValueError("invalid count")
             self.last_good = count
+            if not stale:
+                self.store(count)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
             stale = True
         if self.last_good is None:
@@ -187,11 +275,13 @@ class Tracker:
 
 def load_trackers(config, previous=()):
     # Preserve poll deadlines and last-good counts only for unchanged entries.
+    # A new or changed entry starts from the count stored in the cache.
     by_label = {tracker.quire.label: tracker for tracker in previous}
+    cache = config.parent / ".cache/quire"
     trackers = []
     for quire in load(config):
         old = by_label.get(quire.label)
-        trackers.append(old if old and old.quire == quire else Tracker(quire))
+        trackers.append(old if old and old.quire == quire else Tracker(quire, cache))
     return trackers
 
 
@@ -233,7 +323,25 @@ def row(tracker):
     badge = tracker.read()
     committed, dirty = git_state(w.root) if w.git else ("-", 0)
     expires = int(time.time()) + 3 * LOCAL_SECONDS
-    return f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\t{committed}\t{dirty}\n"
+    line = f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\t{committed}\t{dirty}"
+    # Bash cannot resolve its working directory while drawing a prompt, so
+    # give it the resolved path to compare as well. Leave the field out when
+    # it names nothing new, holds a character the row format cannot carry,
+    # or would make the line too long to read. Bytes are never fewer than
+    # the characters Bash counts.
+    # A path the system refuses outright, such as one holding a NUL, has no
+    # resolved form. A target whose name is not valid text resolves to a
+    # string the cache file cannot encode, which is also a ValueError.
+    # Neither row may cost the other badges their refresh.
+    try:
+        physical = os.path.realpath(w.root)
+        physical.encode(locale.getpreferredencoding(False))
+    except (OSError, ValueError):
+        physical = str(w.root)
+    if (physical != str(w.root) and not any(c in physical for c in "\t\n\r")
+            and len(os.fsencode(f"{line}\t{physical}")) < READER_LINE):
+        line += f"\t{physical}"
+    return line + "\n"
 
 
 def replace_file(path, text):
@@ -294,6 +402,8 @@ class Log:
     def __init__(self, cache):
         self.path = cache / "log"
         self.last = None
+        # Digest of the last replacement script that upgrade() declined.
+        self.refused = None
 
     def write(self, message):
         # A failure that repeats every cycle is recorded once.
@@ -329,7 +439,45 @@ def refresh(trackers, cache):
     replace_file(cache / "counts", "".join(row(tracker) for tracker in trackers))
 
 
+def darwin_start(pid):
+    """Return the start time of a live process in microseconds, or None.
+
+    proc_pidinfo() fills struct proc_bsdinfo from <sys/proc_info.h>. The
+    structure is 136 bytes: pbi_status at offset 4, pbi_pid at 12 and the
+    start time as 64-bit seconds and microseconds at 120 and 128. The call
+    fails for a missing process, a zombie and another user's process, so a
+    shell running as another user never counts as live.
+    """
+    if not 0 < pid < 1 << 31:
+        return None
+    try:
+        import ctypes
+        proc_pidinfo = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+        proc_pidinfo.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                                 ctypes.c_void_p, ctypes.c_int)
+        proc_pidinfo.restype = ctypes.c_int
+        info = ctypes.create_string_buffer(136)
+        if proc_pidinfo(pid, 3, 0, info, 136) != 136:  # PROC_PIDTBSDINFO
+            return None
+    except (ImportError, OSError, AttributeError):
+        return None
+    seconds, microseconds = struct.unpack_from("QQ", info, 120)
+    # The kernel refuses this call for a zombie today. Check the state as
+    # well, so a zombie stays dead if a later release starts answering.
+    if struct.unpack_from("I", info, 4)[0] == 5:  # SZOMB
+        return None
+    return seconds * 1_000_000 + microseconds
+
+
 def shell_marker(cache, pid):
+    """Name the registration file for a live process, or return None.
+
+    The name holds the PID and the process start time, so a later process
+    that reuses the PID gets a different name. A zombie is not live.
+    """
+    if sys.platform == "darwin":
+        start = darwin_start(int(pid))
+        return None if start is None else cache / f"shell-{int(pid)}-{start}"
     # Linux stat field 22 distinguishes a shell from a reused PID. The
     # process name in parentheses may itself contain spaces and ')'.
     try:
@@ -353,6 +501,24 @@ def active_shells(cache):
     return active
 
 
+def detach():
+    """Carry on in a child that leads a new session with no terminal.
+
+    The parent exits at once so the shell that launched it gets its prompt
+    back. It skips exit handlers and buffers, which now belong to the child.
+    """
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    if null > 2:
+        os.close(null)
+
+
 def worker_lock(path, resume):
     if not resume:
         return open_lock(path)
@@ -363,11 +529,19 @@ def worker_lock(path, resume):
     return os.fdopen(fd, "a")
 
 
-def upgrade(script, original, root, lock, idle_since):
+def upgrade(script, original, root, lock, idle_since, log=None):
     try:
         source = script.read_bytes()
         digest = sha256(source).hexdigest()
-        if digest == original or not source.strip():
+        if digest == original:
+            return
+        # An empty file or a prefix of the file does not end with the marker.
+        if source.rstrip().rsplit(b"\n", 1)[-1] != END_MARKER:
+            # Say so once for each such file, not on every cycle.
+            if log and log.refused != digest:
+                log.refused = digest
+                log.write(f"upgrade: ignored a {script.name} that does not end with its closing line "
+                          f"(sha256 {digest[:12]})")
             return
         compile(source, str(script), "exec")
         # Keep the same open file description across exec. A new terminal
@@ -457,7 +631,7 @@ def watch(root, registration, lock, resume, original):
             return
         fcntl.flock(registration, fcntl.LOCK_UN)
         try:
-            upgrade(SCRIPT, original, root, lock, idle_since)
+            upgrade(SCRIPT, original, root, lock, idle_since, log)
             if usable:
                 try:
                     trackers = load_trackers(config, trackers)
@@ -480,6 +654,8 @@ def main():
     mode.add_argument("--watch", action="store_true")
     mode.add_argument("--diagnose", action="store_true",
                       help="check configuration and cache locks without refreshing")
+    parser.add_argument("--detach", action="store_true",
+                        help="with --watch, check the cache, then keep running in a new session")
     parser.add_argument("--shell-pid", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--resume", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -514,6 +690,29 @@ def main():
             lock = stack.enter_context(worker_lock(cache / "lock", args.resume))
         except OSError as exc:
             parser.error(f"cannot open the cache locks: {exc}")
+        if args.detach and args.watch and not args.resume:
+            # Errors up to here reach the launching terminal. Opening the
+            # locks writes nothing when they exist, so prove that the shell
+            # registration can be written before nobody is left to tell.
+            try:
+                with tempfile.TemporaryFile(dir=cache):
+                    pass
+            except OSError as exc:
+                parser.error(f"cannot use the cache: {exc}")
+            # A file that does not load is reported and the worker starts
+            # anyway. It registers this shell and waits for a repair, as a
+            # worker that was already running does.
+            try:
+                load_trackers(config)
+            except CONFIG_ERRORS as exc:
+                print(f"{parser.prog}: cannot load {config}: {exc}\n"
+                      "The watcher shows no new counts until the file is repaired.", file=sys.stderr)
+            # Detach before waiting for a lock, which another shell may
+            # hold for a while.
+            try:
+                detach()
+            except OSError as exc:
+                parser.error(f"cannot detach the worker: {exc}")
         try:
             flags = fcntl.LOCK_EX if args.watch else fcntl.LOCK_EX | fcntl.LOCK_NB
             fcntl.flock(registration, flags)
@@ -528,6 +727,9 @@ def main():
             # Check write access even if the lock files already existed.
             with tempfile.TemporaryFile(dir=cache):
                 print("Configuration valid and cache writable. No refresh is running.")
+            if shell_marker(cache, os.getpid()) is None:
+                print("This system does not show when a process started, so a watcher "
+                      "cannot see its shells and exits after five minutes.")
         elif args.watch:
             watch(root, registration, lock, args.resume, original)
         else:
@@ -536,3 +738,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+# End of refresh.py. The worker restarts only into a copy that ends with this line.

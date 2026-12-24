@@ -11,23 +11,31 @@ fi
 _QUIRE_PROMPT_DIR=$(CDPATH='' builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && builtin pwd -P) || return 1
 
 _quire_prompt_read() {
-    local root mode label tasks inbox badge expires committed dirty parts stale marks days rows=0
+    local root mode label tasks inbox badge expires committed dirty physical later
+    local parts stale marks days named rows=0
+    # $2 is the resolved form of the registered directory, or empty.
+    local here=${1%/.cache/quire/counts} real=${2-}
     [[ -f $1 && -r $1 ]] || return 0
 
     # Only Bash builtins here. Treat cache contents as data, never shell code.
-    # Bound the work per prompt: at most 64 lines of fewer than 8184 characters
+    # Bound the work per prompt: at most 64 lines of fewer than 8192 characters
     # from each file. A final line without a newline is never rendered.
     while (( rows++ < 64 )) &&
-            IFS=$'\t' read -r -n 8192 root mode label tasks inbox badge expires committed dirty; do
+            IFS=$'\t' read -r -n 8192 root mode label tasks inbox badge expires committed dirty physical later; do
         # A read that hit the limit stopped inside a line, so what follows is
-        # not the start of a row. The eight separators are not in the fields.
+        # not the start of a row. The eight separators are not in the fields,
+        # nor is the one before each of the last two. Only lengths are added
+        # up here. No field's text reaches arithmetic.
         if (( ${#root} + ${#mode} + ${#label} + ${#tasks} + ${#inbox} + ${#badge} +
-              ${#expires} + ${#committed} + ${#dirty} >= 8184 )); then
+              ${#expires} + ${#committed} + ${#dirty} +
+              ${#physical} + (${#physical} > 0) + ${#later} + (${#later} > 0) >= 8184 )); then
             break
         fi
+        # The tenth field is absent or an absolute path. `later` holds any
+        # fields after it and is never used, so a newer cache still renders.
         [[ $label =~ ^[a-z][a-z0-9]*$ && $tasks =~ ^([0-9]+|[?])$ &&
            $inbox =~ ^([0-9]+|[?])$ && $badge =~ ^(-|[ati]([?]|[0-9]+[~]?))$ &&
-           $expires =~ ^[0-9]{1,12}$ ]] || continue
+           $expires =~ ^[0-9]{1,12}$ && ( -z $physical || $physical == /* ) ]] || continue
         # Git marks need both fields. Anything else, including the `-` and `0`
         # of disabled marks and the absent fields of old caches, shows none.
         marks=
@@ -40,7 +48,20 @@ _quire_prompt_read() {
         if (( EPOCHSECONDS > 10#$expires )); then stale=' ~'; fi
         case $mode in
             always) ;;
-            local) [[ $PWD == "$root" || $PWD == "$root/"* ]] || continue ;;
+            local)
+                # Bash cannot resolve $PWD here without a subshell, so compare
+                # it as text with each name known for the directory: the
+                # configured path, its resolved path, and the same directory
+                # under the name this shell registered. Quoting keeps every
+                # path a literal string, never a pattern.
+                physical=${physical:-$root}
+                named=
+                if [[ $real && ( $physical == "$real" || $physical == "$real/"* ) ]]; then
+                    named=$here${physical#"$real"}
+                fi
+                [[ $PWD == "$root" || $PWD == "$root/"* ||
+                   $PWD == "$physical" || $PWD == "$physical/"* ||
+                   ( $named && ( $PWD == "$named" || $PWD == "$named/"* ) ) ]] || continue ;;
             attention) [[ $inbox != 0 || $badge != - || $tasks == '?' || $marks || $stale ]] || continue ;;
             *) continue ;;
         esac
@@ -54,10 +75,10 @@ _quire_prompt_read() {
 }
 
 quire_prompt_update() {
-    local dir
+    local index
     QUIRE_PROMPT=
-    for dir in "${_QUIRE_PROMPT_DIRS[@]}"; do
-        _quire_prompt_read "$dir/.cache/quire/counts"
+    for index in "${!_QUIRE_PROMPT_DIRS[@]}"; do
+        _quire_prompt_read "${_QUIRE_PROMPT_DIRS[index]}/.cache/quire/counts" "${_QUIRE_PROMPT_REAL[index]-}"
     done
     # A hook that ran before this one may have assigned PS1 afresh. Leave PS1
     # alone when it already places the badges. Single quotes defer expansion
@@ -81,23 +102,31 @@ quire_prompt_enable() {
     fi
     if (( $# == 2 )); then
         # The worker takes a per-journal lock. Other shells can safely try too.
-        if [[ ! -x $HOME/.venv/default/bin/python ]] || ! command -v setsid >/dev/null; then
-            echo 'Watcher startup needs setsid and ~/.venv/default/bin/python' >&2
+        if [[ ! -x $HOME/.venv/default/bin/python ]]; then
+            echo 'Watcher startup needs ~/.venv/default/bin/python' >&2
             return 1
         fi
         if [[ $2 == --diagnose ]]; then
-            # Wait for the same launcher and interpreter to report startup errors.
-            setsid -f -w "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" --diagnose
+            # Run the same interpreter in the foreground to report startup errors.
+            "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" --diagnose
             return
         fi
-        setsid -f "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" \
-            --watch --shell-pid "$BASHPID" \
-            </dev/null >/dev/null 2>&1 || return 1
+        # The worker checks its cache, then detaches itself and lets this
+        # command return. An unusable cache is reported here on stderr.
+        "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" "$root" \
+            --watch --detach --shell-pid "$BASHPID" </dev/null >/dev/null || return 1
     fi
     for dir in "${_QUIRE_PROMPT_DIRS[@]}"; do
         if [[ $dir -ef $root ]]; then registered=1; fi
     done
     if [[ ! $registered ]]; then _QUIRE_PROMPT_DIRS+=("$root"); fi
+    # Resolve the directory once, here, where a subshell is allowed. The two
+    # arrays share indexes, which Bash supplies, so no path is a subscript.
+    local index physical
+    physical=$(CDPATH='' builtin cd -P -- "$root" >/dev/null && builtin pwd -P) || physical=
+    for index in "${!_QUIRE_PROMPT_DIRS[@]}"; do
+        if [[ ${_QUIRE_PROMPT_DIRS[index]} -ef $root ]]; then _QUIRE_PROMPT_REAL[index]=$physical; fi
+    done
     for hook in "${PROMPT_COMMAND[@]}"; do
         if [[ $hook == quire_prompt_update ]]; then hooked=1; fi
     done
