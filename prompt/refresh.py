@@ -330,10 +330,10 @@ def row(tracker):
     # it names nothing new, holds a character the row format cannot carry,
     # or would make the line too long to read. Bytes are never fewer than
     # the characters Bash counts.
-    # A path the system refuses outright has no resolved form. A target
-    # whose name is not valid text resolves to a string the cache file
-    # cannot encode, which is also a ValueError. Neither row may cost the
-    # other badges their refresh.
+    # A target whose name is not valid text resolves to a string the cache
+    # file cannot encode, which is a ValueError. Resolving does not raise
+    # for any path that loads today, but an error there must cost one field
+    # and not the other badges their refresh.
     try:
         physical = os.path.realpath(w.root)
         physical.encode(locale.getpreferredencoding(False))
@@ -405,6 +405,8 @@ class Log:
         self.last = None
         # Digest of the last replacement script that upgrade() declined.
         self.refused = None
+        # Labels of the entries last reported as left out of the cache.
+        self.skipped = []
 
     def write(self, message):
         # A failure that repeats every cycle is recorded once.
@@ -659,6 +661,14 @@ def watch(root, registration, lock, resume, original):
                     # avoid querying trackers the user may be removing.
                     log.error("config", exc)
                 else:
+                    # Say which rows are left out when that changes, not on
+                    # every cycle. Labels only: the path is journal data.
+                    skipped = [tracker.quire.label for tracker in unwritable(trackers)]
+                    if skipped != log.skipped:
+                        log.skipped = skipped
+                        if skipped:
+                            log.write(f"refresh: left out {' '.join(skipped)}: "
+                                      "the cache file cannot encode the path")
                     refresh(trackers, cache)
                     log.last = None
         except Exception as exc:
@@ -697,6 +707,13 @@ def main():
             trackers = load_trackers(config)
         except CONFIG_ERRORS as exc:
             parser.error(f"cannot load {config}: {exc}")
+        if args.diagnose:
+            # Before the lock probe, so a running watcher does not hide it.
+            for tracker in unwritable(trackers):
+                # ASCII, because the terminal may not encode the name either.
+                print(f"{tracker.quire.label}: no badge is written, because the path "
+                      f"{str(tracker.quire.root)!a} cannot be encoded as "
+                      f"{locale.getpreferredencoding(False)}.", flush=True)
     try:
         cache = prepare_cache(root)
     except (CacheError, OSError) as exc:
@@ -746,11 +763,6 @@ def main():
             # Check write access even if the lock files already existed.
             with tempfile.TemporaryFile(dir=cache):
                 print("Configuration valid and cache writable. No refresh is running.")
-            for tracker in unwritable(trackers):
-                # ASCII, because the terminal may not encode the name either.
-                print(f"{tracker.quire.label}: no badge is written, because the path "
-                      f"{str(tracker.quire.root)!a} cannot be encoded as "
-                      f"{locale.getpreferredencoding(False)}.")
             if shell_marker(cache, os.getpid()) is None:
                 print("This system does not show when a process started, so a watcher "
                       "cannot see its shells and exits after five minutes.")

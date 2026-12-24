@@ -230,14 +230,23 @@ The worker reads `quire.toml` each cycle. It holds a per-journal lock and
 atomically replaces `.cache/quire/counts`. A failed write removes its
 temporary file. An entry whose `path` holds a tab, newline, carriage
 return or NUL is invalid, and the file then does not load, like one with
-any other invalid entry. The reader splits rows on the first three and
-Bash's `read` drops the fourth, so such a row would name another directory.
+any other invalid entry. The reader ends a field at a tab and a row at a
+newline, and Bash's `read` drops a NUL, so a row with one of those would
+name another directory. A carriage return would pass the reader. The
+worker refuses it because tools that read text by lines, Python's
+`splitlines` among them, end a line there.
+
 Each enabled entry produces one tab-separated row with these fields in
 order, except an entry whose path cannot be encoded for the cache file.
 That happens when a directory name is not valid text in the worker's
 locale, usually the registered directory itself, since `quire.toml` can
 only hold valid text. Its row is left out so that the other rows are still
-written, and `--diagnose` names it.
+written, and its tracker is not polled. `counts` is replaced whole, so a
+badge that was showing for such an entry disappears at the next refresh. It
+does not age to `~` first, as the rows of a file that stops loading do. If
+every entry is left out, `counts` is written empty and no badge shows.
+`--diagnose` names each such entry, whether or not a watcher is running,
+and the watcher writes their labels to its log when the set changes.
 
 1. Logical absolute path used to match Bash's `$PWD`
 2. Visibility mode
@@ -430,9 +439,9 @@ timer runs and it exits after five minutes.
 `quire_prompt_enable DIR --diagnose` runs the interpreter in the foreground
 and shows its errors in the terminal. It validates the current configuration
 before probing both cache locks without blocking. If the locks are free it
-checks cache write access and lists the entries whose path the cache file
-cannot encode. It never registers a shell, polls trackers or replaces
-counts.
+checks cache write access. It lists the entries whose path the cache file
+cannot encode before the probe, so a running watcher does not hide them.
+It never registers a shell, polls trackers or replaces counts.
 
 ## Invariants
 
@@ -513,8 +522,10 @@ tracker request is waiting on the network.
   nothing to the terminal. The [diagnostic check](../prompt/README.md#diagnose-a-missing-or-stale-badge)
   reports current conditions.
 - A `tracker-LABEL` file stays in the cache after its label is removed from
-  `quire.toml`. It is a few bytes and is never read for another label or
-  setting.
+  `quire.toml`, and while its entry is left out because its path cannot be
+  encoded. It is a few bytes and is never read for another label or
+  setting. If the entry is written again within a day, the stored count is
+  used as after any restart.
 - A running worker does not restart into a `refresh.py` without the closing
   marker, such as a checkout of a commit from before the marker existed. It
   keeps running the newer code until it is stopped.

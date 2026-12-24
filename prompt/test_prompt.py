@@ -420,9 +420,11 @@ class PromptTests(unittest.TestCase):
         # A directory whose name is not valid UTF-8 reaches the worker as a
         # string the cache file cannot hold. macOS refuses to create such a
         # name, so build the entry directly.
-        bad = refresh.Tracker(refresh.Quire("bad", Path("/gone\udcff/journal"), "always"))
+        bad = refresh.Tracker(refresh.Quire("bad", Path("/gone\udcff/journal"), "always", issues="o/r"))
         trackers = [bad, *self.configure('[inf]\npath="infra"\nvisibility="always"')]
         refresh.refresh(trackers, self.cache)
+        # No row is written, so its tracker is not asked either.
+        self.query.assert_not_called()
         rows = [line.split("\t") for line in self.counts.read_text().splitlines()]
         self.assertEqual([row[2:5] for row in rows], [["inf", "1", "0"]])
         self.assertEqual(self.render(), "[inf 1] > ")
@@ -436,6 +438,28 @@ class PromptTests(unittest.TestCase):
         self.assertIn(r"'/gone\udcff/journal'", output.getvalue())
         self.assertNotIn("inf: ", output.getvalue())
         self.assertTrue(output.getvalue().isascii())
+        # A running worker notes the entry once and again when the set changes.
+        self.config.write_text("")
+        loaded = [trackers, trackers, trackers, trackers[1:], trackers]
+        with patch.object(refresh, "load_trackers", side_effect=lambda *args: loaded.pop(0)):
+            self.watch_cycles(self.base, *[lambda: None] * 4)
+        self.assertFalse(loaded)
+        log = (self.cache / "log").read_text()
+        self.assertEqual(log.count("refresh: left out bad: the cache file cannot encode the path\n"), 2)
+        self.assertEqual(len(log.splitlines()), 2)
+        self.assertNotIn("gone", log)
+        self.query.assert_not_called()
+
+    def test_resolving_error_costs_only_the_resolved_path(self):
+        (self.base / "plain").symlink_to(self.base / "infra")
+        trackers = self.configure('[inf]\npath="plain"\nvisibility="local"')
+        for error in (OSError(63, "File name too long"), ValueError("embedded null byte")):
+            with patch.object(refresh.os.path, "realpath", side_effect=error):
+                refresh.refresh(trackers, self.cache)
+            fields = self.counts.read_text().rstrip("\n").split("\t")
+            self.assertEqual(fields[:6], [str(self.base / "plain"), "local", "inf", "1", "0", "-"])
+            self.assertEqual(len(fields), 9)
+            self.counts.unlink()
 
     def test_journal_path_outside_the_locale_encoding_keeps_the_other_badges(self):
         # A real run of the same failure on any system: with an ASCII locale
@@ -456,6 +480,15 @@ class PromptTests(unittest.TestCase):
         self.assertIn(b"bad: ", result.stdout)
         self.assertNotIn(b"inf: ", result.stdout)
         self.assertTrue(result.stdout.isascii())
+        # A watcher holding the lock must not hide the entry.
+        with open(root / ".cache/quire/registration", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root, "--diagnose"],
+                                    env=env, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"already running", result.stderr)
+        self.assertNotIn(b"Configuration valid", result.stdout)
+        self.assertIn(b"bad: ", result.stdout)
 
     def test_journal_directory_named_in_bytes_keeps_the_other_badges(self):
         # The same case with a real directory, where the file system allows

@@ -225,12 +225,14 @@ superseded run. Local pushes never wait for these checks.
   registered one that shares the start of its name, registered directories
   named with `*`, `?` and `[`, and three journals registered together with
   two behind symlinks. The worker must leave out a resolved path with a
-  tab, one the cache file cannot encode, one that would reach the line
+  tab, one the cache file cannot encode and one that would reach the line
   limit counted in bytes. A configured path with a NUL must stop the file
   loading, be named by a one-time refresh and by `--diagnose`, and leave a
   running worker's rows as they were. An entry whose own path cannot be
-  encoded must be left out, named by `--diagnose`, and leave the other
-  rows written. One test builds the entry in Python and one runs the
+  encoded must be left out, not have its tracker polled, be named by
+  `--diagnose` with and without the lock held, be logged by a watcher once
+  for each change, and leave the other rows written. A resolving call
+  that raises must cost only the tenth field. One test builds the entry in Python and one runs the
   worker in an ASCII locale on a directory with an accented name. A third
   makes a directory with a name that is not UTF-8 and is skipped where the
   file system refuses it, as on macOS, so only Linux runs it. Reader
