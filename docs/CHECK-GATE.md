@@ -443,9 +443,19 @@ badge checks. It finds `td` and `gh` through two guard scripts the check
 puts first on its `PATH`. Each passes on the exact command the check has
 just run itself and answers anything else with status 97, so a worker
 changed to ask for something else reaches no tracker and its badge shows
-`?`. Where the check calls the worker's code in its own process, to
-count an answer or read the Asana file, that code cannot start a
-program: an attempt is refused and the check fails.
+`?`. Each tracker is therefore asked twice, once by the check and once
+by the worker, and both times it is the same read.
+
+The check also loads the worker's code into its own process, to count
+an answer and to read the Asana file. While that code is loaded and
+called, `PATH` names no directory, so a program it starts by name is not
+found, whichever way it is started. Its query function and its
+`subprocess` module refuse outright, and the check then fails. A program
+started by its full path is not stopped, there or in the worker's run.
+
+A check whose directory would hold a colon or a newline, as under such a
+`TMPDIR`, exits 2 before it runs anything, because `PATH` cannot name
+the guard directory.
 
 - `todoist read` and `github read` run the read with the worker's time
   limit of 15 seconds and count the answer with the worker's own code.
@@ -536,9 +546,10 @@ A full pass needs `--todoist`, `--asana` and `--start-agent`.
   the agent's process group and to nothing else, so that the check can
   never end a process it did not start. Such a process outlives the
   check.
-- A worker that reaches a tracker without `td` or `gh` on `PATH`, for
-  example through a full path or a library. The guards only stand in
-  front of those two names.
+- A worker that reaches a tracker without looking up `td` or `gh` on
+  `PATH`, for example through a full path or a library. The guards only
+  stand in front of those two names, and the empty `PATH` in the check's
+  own process only stops programs started by name.
 - A watcher. The worker runs once, in the foreground, so the ten-minute
   polling, the stored count after a restart and a tracker that fails
   after it has answered are left to the suites.
@@ -579,8 +590,12 @@ directory.
 
 The commands the script holds must equal what the worker's code hands to
 its query function, and other commands must be refused where commands
-are started. Worker code that starts a program itself, in three ways,
-must be refused in the script's process. The guard must pass on the
+are started. Worker code that asks its query function or `subprocess`
+module for a program must be refused in the script's process, and code
+that starts `td` through `os.system`, `os.spawnvp` or a function taken
+from `subprocess` beforehand must not reach the stand-in. A `TMPDIR`
+with a colon in its name must stop the script with status 2 and leave
+nothing. The guard must pass on the
 approved command, with a name full of shell syntax, and answer 97 to a
 longer, shorter or different one. A copy of the toolkit whose worker
 would add a task must fail the badge check with no such call in the
@@ -596,7 +611,8 @@ killed and reported with signal 9. A check sent `SIGTERM`, `SIGHUP` or
 `SIGINT` while an agent that ignores `SIGHUP` is running must leave no
 agent, print the summary and the directory, name the check it did not
 reach and exit with 128 plus the signal. A `SIGINT` during a tracker
-read must do the same. An error raised inside the script must leave the
+read must do the same, and a `SIGTERM` during the worker's run must
+also leave no `td` that the worker started. An error raised inside the script must leave the
 summary, with the kind of error and none of its text.
 
 No test covers a `SIGKILL` of the check itself, which leaves the agent

@@ -49,7 +49,10 @@ calls=0
 if [ -f "$dir/$name.calls" ]; then read -r calls < "$dir/$name.calls"; fi
 calls=$((calls + 1))
 echo "$calls" > "$dir/$name.calls"
-if [ -f "$dir/$name.sleep" ]; then exec /bin/sleep 5; fi
+if [ -f "$dir/$name.sleep" ] || [ -f "$dir/$name.sleep.$calls" ]; then
+    echo "$$" > "$dir/$name.pid"
+    exec /bin/sleep 5
+fi
 out=$dir/$name.out
 if [ -f "$out.$calls" ]; then out=$out.$calls; fi
 if [ -f "$dir/$name.err" ]; then /bin/cat "$dir/$name.err" >&2; fi
@@ -447,6 +450,46 @@ class LiveCheckTests(unittest.TestCase):
                       "github badge, asana badge, agent start.", output)
         self.assertEqual(self.log("gh"), [])
 
+    def test_interrupted_worker_leaves_no_tool_running(self):
+        # The second call is the worker's, through the guard.
+        self.answer("td.sleep.2", "")
+        check = subprocess.Popen([sys.executable, "-B", str(SCRIPT), "--todoist", FILTER], env=self.env,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(check.kill)
+        limit = time.monotonic() + 60
+        while not ((self.fake / "td.pid").exists() and (self.fake / "td.pid").read_text().strip()):
+            self.assertLess(time.monotonic(), limit)
+            self.assertIsNone(check.poll())
+            time.sleep(0.05)
+        pid = int((self.fake / "td.pid").read_text())
+        os.kill(pid, 0)
+        check.send_signal(signal.SIGTERM)
+        output = check.communicate(timeout=30)[0]
+        self.assertEqual(check.returncode, 128 + signal.SIGTERM, output)
+        limit = time.monotonic() + 2
+        while True:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            self.assertLess(time.monotonic(), limit, "the tool outlived the check")
+            time.sleep(0.05)
+        self.assertIn("interrupted by SIGTERM. Not reached: todoist badge, github badge, asana badge, agent start.",
+                      output)
+        self.assertEqual(held(next(self.tmp.iterdir()), FILTER), [])
+
+    def test_directory_that_path_cannot_name_stops_the_check(self):
+        (self.tmp / "a:b").mkdir()
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--todoist", FILTER],
+                                env=dict(self.env, TMPDIR=str(self.tmp / "a:b")), capture_output=True, text=True,
+                                timeout=60)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("so the guard scripts could not go on PATH. No check ran and nothing was left.",
+                      result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(list((self.tmp / "a:b").iterdir()), [])
+        self.assertEqual(self.log("td") + self.log("gh"), [])
+
     def test_agent_that_ignores_sigterm_is_killed_and_reported(self):
         self.answer("agent.mode", "stubborn\n")
         output = self.check("--start-agent", "--agent", "agent", "--exit-seconds", "1", status=1)
@@ -626,6 +669,28 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(report.results[0].status, "failed")
                 self.assertIn("which the check refused", printed.getvalue())
                 self.assertNotIn(PLANT, output + printed.getvalue())
+        # Started by name some other way, a program is not found.
+        taken = subprocess.run
+
+        def bound(quire):
+            try:
+                taken(["td", "task", "add", PLANT])
+            except OSError:
+                pass
+            return 2, False
+
+        def system(quire):
+            os.system("td task add x 2> /dev/null")
+            return 2, False
+
+        def spawned(quire):
+            os.spawnvp(os.P_WAIT, "td", ["td", "task", "add", PLANT])
+            return 2, False
+
+        for count in (bound, system, spawned):
+            with self.subTest(count=count.__name__), mock.patch.object(refresh, "tracker_count", count):
+                self.assertEqual(live_check.worker_count(self.base, {}, todoist="x"), 2)
+                self.assertEqual(os.environ["PATH"], self.env["PATH"])
         # A query that still answers is the one case that counts.
         with mock.patch.object(refresh, "tracker_count", lambda quire: (refresh.query("td")["n"], False)):
             self.assertEqual(live_check.worker_count(self.base, {"n": 4}, todoist="x"), 4)

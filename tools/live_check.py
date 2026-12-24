@@ -19,7 +19,12 @@ The refresh worker, which the badge checks run once, finds `td` and `gh`
 through two guard scripts placed first on its PATH. Each passes on the one
 command the check has just run itself and answers anything else with
 status 97, so a worker that asked for something else would reach no
-tracker. With no --todoist filter the check runs `td inbox --all --json`
+tracker. The check also loads the worker's code into its own process, to
+count answers and read the Asana file. While that code is loaded and
+called, PATH names no directory, so it can start no program by name, and
+its query function and subprocess module refuse outright. Neither measure
+stops a program started by its full path or a request made without a
+program. With no --todoist filter the check runs `td inbox --all --json`
 instead, another listing, because the worker's read needs the name of a
 saved filter. Each tool is also asked for its version. Quire sends nothing
 to Asana: it reads a file that another program keeps, so --asana takes a
@@ -77,7 +82,28 @@ import traceback
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "prompt"))
-import refresh  # noqa: E402
+
+
+@contextlib.contextmanager
+def no_programs_by_name():
+    """Leave PATH naming no directory while the worker's code runs here.
+
+    Whatever that code starts by name, by any route, is then not found. A
+    program named by its full path is not stopped.
+    """
+    saved = os.environ.get("PATH")
+    os.environ["PATH"] = os.devnull
+    try:
+        yield
+    finally:
+        if saved is None:
+            del os.environ["PATH"]
+        else:
+            os.environ["PATH"] = saved
+
+
+with no_programs_by_name():
+    import refresh  # noqa: E402
 
 # The worker gives each tracker command this long.
 TRACKER_SECONDS = 15
@@ -127,7 +153,7 @@ exec "$QUIRE_LIVE_CHECK_AGENT" "$@"
 
 
 class Refused(Exception):
-    """The worker's code tried to start a program inside this process."""
+    """The worker's code asked its query function or subprocess module for a program."""
 
 
 class Interrupted(BaseException):
@@ -206,16 +232,19 @@ class NoCommands:
 
 @contextlib.contextmanager
 def worker_code(answer=refuse):
-    """Call into prompt/refresh.py without letting it start a program.
+    """Call into prompt/refresh.py with no program in reach by name.
 
     Tracker commands are run by run_read alone. Whatever the worker's code
-    does with its query function or the subprocess module in here raises
-    Refused, except that query returns the answer when one is given.
+    does with its query function or its subprocess module in here raises
+    Refused, except that query returns the answer when one is given. A
+    program it starts by name some other way is not found, because PATH
+    names no directory. One started by its full path is not stopped.
     """
     saved = refresh.query, refresh.subprocess
     refresh.query, refresh.subprocess = answer, NoCommands()
     try:
-        yield
+        with no_programs_by_name():
+            yield
     finally:
         refresh.query, refresh.subprocess = saved
 
@@ -461,13 +490,21 @@ def refresh_once(journal, base, approved):
     guard = write_guards(base, approved, env.get("PATH"))
     env["PATH"] = f"{guard}{os.pathsep}{env.get('PATH', '')}"
     try:
-        worker = subprocess.run([sys.executable, "-B", str(ROOT / "prompt/refresh.py"), str(journal)],
-                                timeout=4 * TRACKER_SECONDS, stdin=subprocess.DEVNULL, capture_output=True,
-                                env=env)
-    except subprocess.TimeoutExpired:
-        return f"the refresh worker did not finish in {4 * TRACKER_SECONDS} s", {}
+        # In a process group of its own, so that the tool it starts can be
+        # ended with it at the time limit and when the check is interrupted.
+        worker = subprocess.Popen([sys.executable, "-B", str(ROOT / "prompt/refresh.py"), str(journal)],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  env=env, start_new_session=True)
     except OSError as exc:
         return f"the refresh worker could not run ({type(exc).__name__})", {}
+    try:
+        worker.wait(timeout=4 * TRACKER_SECONDS)
+    except subprocess.TimeoutExpired:
+        return f"the refresh worker did not finish in {4 * TRACKER_SECONDS} s", {}
+    finally:
+        if worker.poll() is None:
+            signal_group(worker.pid, signal.SIGKILL)
+            worker.wait()
     if worker.returncode:
         return f"the refresh worker exited with status {worker.returncode}", {}
     script = 'source "$1/shell.sh" && quire_add "$2" --prompt && printf "%s\\n" "$QUIRE_PROMPT"'
@@ -805,6 +842,15 @@ def main(arguments=None):
         base = Path(os.path.realpath(tempfile.mkdtemp(prefix="quire-live-check.")))
     except OSError as exc:
         print(f"Could not make a temporary directory: {type(exc).__name__}", file=sys.stderr)
+        return 2
+    if os.pathsep in str(base) or "\n" in str(base):
+        # The guards go first on the worker's PATH, which cannot name such
+        # a directory, and the agent's record is read line by line.
+        with contextlib.suppress(OSError):
+            base.rmdir()
+        print(f"The temporary directory's path holds a {os.pathsep!r} or a newline, so the guard scripts could "
+              "not go on PATH. No check ran and nothing was left. Set TMPDIR to a directory without one.",
+              file=sys.stderr)
         return 2
     journal = base / "livecheck"
     report = Report()
