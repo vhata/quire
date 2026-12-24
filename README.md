@@ -104,21 +104,20 @@ Try a read-only command from any directory. Here's what the handmade journal sho
 
 ```console
 $ garden todo plant
-
 === planting ===
-
 ## Now
-
 - [ ] Measure the beds
 ```
 
 | Command | What it does |
 | --- | --- |
 | `garden now` | Prints `NOW.md`, your handpicked priorities. |
-| `garden todo [project]` | Shows project TODO files. Filter by any part of a project directory name. |
+| `garden todo [--all] [project]` | Shows the open work in project TODO files. Filter by any part of a project directory name. |
 | `garden pick [n] [project]` | Samples up to five open actions at random by default. |
 | `garden dump 'Check the seed trays'` | Adds one line to `inbox.md` and commits it locally. The first 60 characters go into the commit subject. |
 | `garden protect` | Enables secret checks for local Git commits in this journal. |
+
+`todo` leaves out blank lines, finished `[x]` items with the lines indented under them, and `##` or deeper headings with nothing left below. Bulleted and numbered items count alike, so `1. [x]` is finished and `1. [ ]` is open. No open item is ever left out: a finished item stays when a line that reads as an open `[ ]` item is indented under it. A project with nothing left isn't listed, so the command prints nothing when no work is open. A fenced code block that is closed is printed as written. A fence that is never closed, or not closed before the end of the finished item it sits under, is treated as ordinary text. `garden todo --all` prints each file whole apart from its title. Put `--` before a project text that starts with a dash, as in `garden todo -- -old`.
 
 Registration checks for `projects/` and `inbox.md`. For `dump`, the journal must be its own Git repository with a committed inbox, on a branch with no merge or rebase in progress. `inbox.md` must be a regular, writable file. Resolve pending inbox edits first. Unrelated staged files stay staged. If the commit fails, `dump` puts the inbox back, reports that nothing was captured and prints your line so you can retry.
 

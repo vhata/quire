@@ -4,6 +4,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import random
 import re
 import secrets
 import shutil
@@ -1593,7 +1594,7 @@ exec '{real}' "$@"
             garden pick
             printf '%s' "$QUIRE_PROMPT"
         """)
-        self.assertEqual(output, "\n=== one ===\n- [ ] Visit garden\n1. [one] Visit garden\n[gdn 1 !] ")
+        self.assertEqual(output, "=== one ===\n- [ ] Visit garden\n1. [one] Visit garden\n[gdn 1 !] ")
 
     def tool_variants(self, name, gnu_name):
         """Yield PATH values using the default tool, then the GNU one where it differs."""
@@ -1629,18 +1630,25 @@ exec '{real}' "$@"
                 saw_gnu_sed = saw_gnu_sed or "GNU" in subprocess.run(
                     ["sed", "--version"], env=dict(self.env, PATH=path), text=True,
                     capture_output=True, stdin=subprocess.DEVNULL).stdout
-                output = self.listing("todo", path)
+                output = self.listing("todo", path, "--all")
                 self.assertIn("\n=== -old ===\n- [ ] Old task\n", output)
                 self.assertIn(f"\n=== {crafted} ===\n- [ ] Crafted task\n", output)
                 self.assertIn("\n=== one ===\n- [ ] Visit garden\n", output)
                 self.assertNotIn("decoy", output)
                 self.assertEqual(list(self.first.rglob("PWNED")), [])
-                self.assertEqual(self.listing("todo", path, "-old"),
+                self.assertEqual(self.listing("todo", path, "--all", "--", "-old"),
                                  "\n=== -old ===\n- [ ] Old task\n")
-                self.assertEqual(self.listing("todo", path, "-e"),
+                self.assertEqual(self.listing("todo", path, "--all", "--", "-e"),
                                  f"\n=== {crafted} ===\n- [ ] Crafted task\n")
         for label, path in self.tool_variants("awk", "gawk"):
             with self.subTest(awk=label):
+                # The order of the projects follows the locale.
+                self.assertEqual(sorted(self.listing("todo", path).split("\n\n")), [
+                    f"=== {crafted} ===\n- [ ] Crafted task", "=== -old ===\n- [ ] Old task",
+                    "=== a=b ===\n- [ ] Assigned task", "=== back\\tslash ===\n- [ ] Escaped task",
+                    "=== one ===\n- [ ] Visit garden\n"])
+                self.assertEqual(self.listing("todo", path, "--", "-old"), "=== -old ===\n- [ ] Old task\n")
+                self.assertEqual(self.listing("todo", path, "a=b"), "=== a=b ===\n- [ ] Assigned task\n")
                 picked = [line.split(". ", 1)[1] for line in self.listing("pick", path, "9").splitlines()]
                 self.assertEqual(sorted(picked), [
                     "[-e1e touch PWNED #] Crafted task", "[-old] Old task", "[a=b] Assigned task",
@@ -1651,6 +1659,338 @@ exec '{real}' "$@"
                 self.assertEqual(list(self.first.rglob("PWNED")), [])
         if not saw_gnu_sed:
             self.skipTest("no GNU sed to exercise option parsing")
+
+    def todo(self, *args, status=0):
+        """Run todo in the first journal and return its output, or its errors when it fails."""
+        # Bash lists the projects in the order of the locale, so fix one.
+        result = subprocess.run([TOOLKIT / "bin/todo", *args], cwd=self.first, env=dict(self.env, LC_ALL="C"),
+                                capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+        self.assertEqual(result.returncode, status, result.stderr)
+        if status:
+            self.assertEqual(result.stdout, b"")
+            return result.stderr.decode()
+        self.assertEqual(result.stderr, b"")
+        return result.stdout.decode()
+
+    def project(self, name, text):
+        directory = self.first / "projects" / name
+        directory.mkdir(exist_ok=True)
+        (directory / "TODO.md").write_bytes(text.encode())
+
+    def test_todo_leaves_out_blank_lines_and_the_title(self):
+        self.project("one", "# One\n\n## Now\n\n- [ ] Dig\n \t\n\n- [ ] Sow\n\n## Waiting on\n\n- Ana, seeds\n")
+        self.assertEqual(self.todo(), "=== one ===\n## Now\n- [ ] Dig\n- [ ] Sow\n## Waiting on\n- Ana, seeds\n")
+        # Only a first line is a title. A later first-level heading stays, even with nothing under it.
+        self.project("one", "Intro\n# One\n\n- [ ] Dig\n# Last\n")
+        self.assertEqual(self.todo(), "=== one ===\nIntro\n# One\n- [ ] Dig\n# Last\n")
+        # A last line with no newline is finished with one.
+        self.project("one", "- [ ] Dig")
+        self.assertEqual(self.todo(), "=== one ===\n- [ ] Dig\n")
+
+    def test_todo_leaves_out_finished_items_with_what_is_under_them(self):
+        self.project("one", (
+            "- [x] Dash\n"
+            "* [X] Star\n"
+            "+ [x] Plus\n"
+            "  continued\n"
+            "\n"
+            "  after a blank line\n"
+            "  - plain child\n"
+            "    - [x] finished grandchild\n"
+            "-   [x]\n"
+            "- [ ] Open\n"
+            "  continued\n"
+            "  - [x] finished child\n"
+            "    its note\n"
+            "\t- [x] finished child after a tab\n"
+            "  - [ ] open child\n"
+            "- [x]not a checkbox\n"
+            "- [x ] nor this\n"
+            "1. [x] Numbered\n"
+            "   its note\n"
+            "2) [X] Numbered with a bracket\n"
+            "1.[x] nor this\n"
+            "-[x] nor this\n"
+            "- [x] Last\n"
+            "back at the margin\n"))
+        self.assertEqual(self.todo(), (
+            "=== one ===\n"
+            "- [ ] Open\n"
+            "  continued\n"
+            "  - [ ] open child\n"
+            "- [x]not a checkbox\n"
+            "- [x ] nor this\n"
+            "1.[x] nor this\n"
+            "-[x] nor this\n"
+            "back at the margin\n"))
+
+    def test_todo_keeps_a_finished_item_above_an_open_one(self):
+        self.project("one", (
+            "- [x] Parent\n"
+            "  its note\n"
+            "  - [x] finished child\n"
+            "    gone\n"
+            "  - [x] finished child with open work\n"
+            "    - [ ] open grandchild\n"
+            "  - plain child\n"
+            "- [x] Parent of a numbered item\n"
+            "  1. [ ] numbered open child\n"
+            "  2) [ ] another\n"
+            "  3. [x] finished\n"
+            "- [x] Parent of plain items only\n"
+            "  - plain child\n"
+            "- [x] Parent of a fence\n"
+            "  ```\n"
+            "  - [ ] in a fence, and still shown\n"
+            "  ```\n"
+            "  - [x] finished child\n"
+            "- [x] Parent of another fence\n"
+            "  ```\n"
+            "  - [x] finished\n"
+            "  ```\n"))
+        self.assertEqual(self.todo(), (
+            "=== one ===\n"
+            "- [x] Parent\n"
+            "  its note\n"
+            "  - [x] finished child with open work\n"
+            "    - [ ] open grandchild\n"
+            "  - plain child\n"
+            "- [x] Parent of a numbered item\n"
+            "  1. [ ] numbered open child\n"
+            "  2) [ ] another\n"
+            "- [x] Parent of a fence\n"
+            "  ```\n"
+            "  - [ ] in a fence, and still shown\n"
+            "  ```\n"))
+
+    def test_todo_leaves_out_headings_with_nothing_left(self):
+        self.project("one", (
+            "# One\n"
+            "## Now\n"
+            "\n"
+            "- [x] Done\n"
+            "## Later\n"
+            "### Soon\n"
+            "- [x] Done\n"
+            "### Someday\n"
+            "- [ ] Prune\n"
+            "#### Notes\n"
+            "## Waiting on\n"
+            "### Nobody\n"
+            "\n"
+            "## Watching\n"
+            "- Frost\n"
+            "##Not a heading\n"
+            "### Empty at the end\n"
+            "## \n"))
+        self.assertEqual(self.todo(), (
+            "=== one ===\n"
+            "## Later\n"
+            "### Someday\n"
+            "- [ ] Prune\n"
+            "## Watching\n"
+            "- Frost\n"
+            "##Not a heading\n"))
+        # A first-level heading ends the section above it and is itself kept.
+        self.project("one", "## Now\n# Part two\n- [ ] Dig\n")
+        self.assertEqual(self.todo(), "=== one ===\n# Part two\n- [ ] Dig\n")
+
+    def test_todo_keeps_fenced_code_as_it_is(self):
+        fence = (
+            "```sh\n"
+            "- [x] not an item\n"
+            "\n"
+            "## not a heading\n"
+            "~~~\n"
+            "``\n"
+            "````  \n")
+        tilde = (
+            "~~~~\n"
+            "```\n"
+            "\n"
+            "~~~\n"
+            "~~~~~\n")
+        self.project("one", "## Now\n\n" + fence + "\n## Later\n" + tilde + "\n## Watching\n- [x] Done\n  ```\n\n  gone\n  ```\n"
+                     "- [ ] Open\n  ```\n\n  kept\n  ```\n")
+        self.assertEqual(self.todo(), (
+            "=== one ===\n## Now\n" + fence + "## Later\n" + tilde + "## Watching\n"
+            "- [ ] Open\n  ```\n\n  kept\n  ```\n"))
+
+    def test_todo_never_hides_work_after_a_fence_that_is_not_closed(self):
+        tick, tilde = "```", "~~~"
+        for fence in (tick, tilde):
+            for pad in ("  ", "\t"):
+                with self.subTest(fence=fence, pad=pad):
+                    # A fence left open under a finished item goes with that item and no further.
+                    self.project("one", f"## Work\n- [x] Done with notes\n{pad}{fence}\n{pad}some output\n\n"
+                                        "- [ ] Open after an unclosed fence\n")
+                    self.assertEqual(self.todo(), "=== one ===\n## Work\n- [ ] Open after an unclosed fence\n")
+                    # A closing fence shorter than its opener closes nothing.
+                    self.project("one", f"## Work\n- [x] Done\n{pad}{fence}{fence[0]}\n{pad}out\n{pad}{fence}\n"
+                                        "- [ ] Open\n## Later\n- [ ] Another\n")
+                    self.assertEqual(self.todo(), "=== one ===\n## Work\n- [ ] Open\n## Later\n- [ ] Another\n")
+                    # Nor does a line that only starts like a fence open one.
+                    self.project("one", f"## Work\n- [x] Fixed the parser\n{pad}{fence}tick{fence} was the culprit\n"
+                                        "- [ ] Still to do\n## Later\n- [ ] Another\n")
+                    self.assertEqual(self.todo(),
+                                     "=== one ===\n## Work\n- [ ] Still to do\n## Later\n- [ ] Another\n")
+                    # A fence under a finished item ends with the item, even when it closes further on.
+                    self.project("one", f"- [x] Done\n{pad}{fence}\n- [ ] Open\n\n{pad}{fence}\n## Later\n- [x] Done\n")
+                    self.assertEqual(self.todo(), f"=== one ===\n- [ ] Open\n{pad}{fence}\n")
+                    # Under an open item or at the margin, a fence left open is text, and so is what follows.
+                    self.project("one", f"## Now\n- [ ] Open\n{pad}{fence}\n{pad}out\n\n- [x] Done\n## Empty\n"
+                                        f"## Later\n{fence}sh\n\n- [x] Done\n- [ ] Last\n")
+                    self.assertEqual(self.todo(), f"=== one ===\n## Now\n- [ ] Open\n{pad}{fence}\n{pad}out\n"
+                                                  f"## Later\n{fence}sh\n- [ ] Last\n")
+        # A backtick after the opening run means the line opens nothing, so the blank line goes.
+        self.project("one", "``` a`b\n\n```\n")
+        self.assertEqual(self.todo(), "=== one ===\n``` a`b\n```\n")
+        self.project("one", "~~~ a~b\n\n~~~\n")
+        self.assertEqual(self.todo(), "=== one ===\n~~~ a~b\n\n~~~\n")
+        # A fence left open at the end of one project does not reach into the next.
+        self.project("a", "- [ ] First\n```\n")
+        self.project("b", "\n- [x] Done\n\n- [ ] Second\n## Empty\n")
+        self.project("one", "- [x] Done\n")
+        self.assertEqual(self.todo(), "=== a ===\n- [ ] First\n```\n\n=== b ===\n- [ ] Second\n")
+
+    def test_todo_is_quick_on_many_fences_that_never_close(self):
+        # Searching the rest of the file for each closing line took minutes on files this size.
+        # The helper stops a run after two minutes, far above what a loaded machine needs.
+        count = 20000
+        self.project("one", "```sh\n- [ ] x\n" * count)
+        self.assertEqual(self.todo(), "=== one ===\n" + "```sh\n- [ ] x\n" * count)
+        # Closing lines that are all too short for the openers above them.
+        self.project("one", "````x\n" * count + "```\n- [ ] x\n" * count + "```\n\n```\n")
+        self.assertEqual(self.todo(), "=== one ===\n" + "````x\n" * count + "```\n- [ ] x\n" * count + "```\n\n```\n")
+        self.project("one", "~~~~\n" + "- [x] Done\n  ~~~ sh\n  ~~~~~~ sh\n" * count + "~~~\n\n~~~~\n")
+        self.assertEqual(self.todo(), "=== one ===\n~~~~\n" + "- [x] Done\n  ~~~ sh\n  ~~~~~~ sh\n" * count
+                         + "~~~\n\n~~~~\n")
+
+    def test_todo_keeps_a_heading_above_what_is_left_after_a_dropped_heading(self):
+        self.project("one", "## A\n- [x] done\n  ## inner\n- [ ] open\n## B\n- [x] done\n ## C\n- kept\n")
+        self.assertEqual(self.todo(), "=== one ===\n## A\n- [ ] open\n## B\n- kept\n")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read any file")
+    def test_todo_fails_on_a_file_it_cannot_read(self):
+        self.project("two", "- [ ] Second\n")
+        (self.first / "projects/one/TODO.md").chmod(0)
+        self.addCleanup((self.first / "projects/one/TODO.md").chmod, 0o644)
+        for args in ((), ("--all",)):
+            with self.subTest(args=args):
+                failed = subprocess.run([TOOLKIT / "bin/todo", *args], cwd=self.first, env=self.env, text=True,
+                                        capture_output=True, stdin=subprocess.DEVNULL)
+                # --all ends with the status of sed, as it always has: 1 from BSD sed and 2 from GNU sed.
+                self.assertIn(failed.returncode, (1, 2) if args else (1,))
+                self.assertNotEqual(failed.stderr, "")
+        self.assertEqual(self.todo("two"), "=== two ===\n- [ ] Second\n")
+
+    def test_todo_shows_every_open_item_of_generated_files(self):
+        pieces = ["- [ ] open", "- [x] done", "* [X] done", "1. [ ] numbered", "2) [x] numbered done", "- plain",
+                  "text", "", "", "```", "```", "````", "```sh", "``` a`b", "~~~", "~~~~", "## Now", "### Sub",
+                  "# Top", "  ## inner", "\\"]
+        pads = ["", "", "", " ", "  ", "    ", "\t", "      "]
+        choose = random.Random(20261224)
+        shutil.rmtree(self.first / "projects/one")
+        files = {}
+        for number in range(300):
+            lines = [choose.choice(pads) + choose.choice(pieces) + choose.choice(["", "", "\r"])
+                     for _ in range(choose.randrange(1, 14))]
+            files[f"p{number:03}"] = lines
+            self.project(f"p{number:03}", "".join(line + "\n" for line in lines))
+        shown = {}
+        for block in self.todo().split("\n=== "):
+            name, _, rest = block.removeprefix("=== ").partition(" ===\n")
+            shown[name] = rest.split("\n")
+        opened = re.compile(r"[ \t]*([-*+]|[0-9]+[.)])[ \t]+\[ \]")
+        for name, lines in files.items():
+            with self.subTest(lines=lines):
+                rest = iter(lines)
+                printed = [line for line in shown.get(name, []) if line]
+                # What is printed is lines of the file, in the file's order.
+                self.assertTrue(all(line in rest for line in printed), printed)
+                self.assertEqual([line for line in lines if opened.match(line)],
+                                 [line for line in printed if opened.match(line)])
+
+    def test_todo_prints_nothing_for_a_project_with_no_open_work(self):
+        self.project("one", "# One\n\n## Now\n\n- [x] Done\n\n## Later\n")
+        self.assertEqual(self.todo(), "")
+        self.assertEqual(self.todo("one"), "")
+        self.assertEqual(self.todo("no such project"), "")
+        self.assertEqual(self.todo("--all", "no such project"), "")
+        # Emptied, empty and title-only projects leave no gap between the others.
+        self.project("a", "- [ ] First\n")
+        self.project("b", "")
+        self.project("c", "# Title\n")
+        self.project("d", "- [x] Done\n")
+        self.project("e", "\n- [ ] Last\n\n")
+        (self.first / "projects/f").mkdir()
+        self.assertEqual(self.todo(), "=== a ===\n- [ ] First\n\n=== e ===\n- [ ] Last\n")
+        shutil.rmtree(self.first / "projects")
+        (self.first / "projects").mkdir()
+        self.assertEqual(self.todo(), "")
+        self.assertEqual(self.todo("--all"), "")
+
+    def test_todo_reads_carriage_returns_and_odd_bytes_and_names(self):
+        self.project("one", "# One\r\n\r\n## Now\r\n- [x] Done\r\n  note\r\n- [ ] Open\r\n## Later\r\n\r\n```\r\n\r\n```\r\n")
+        self.assertEqual(self.todo().encode(), b"=== one ===\n## Now\r\n- [ ] Open\r\n## Later\r\n```\r\n\r\n```\r\n")
+        (self.first / "projects/one/TODO.md").write_bytes(b"- [ ] caf\xe9\n- [x] \xff\n")
+        shown = subprocess.run([TOOLKIT / "bin/todo"], cwd=self.first, env=self.env, capture_output=True,
+                               stdin=subprocess.DEVNULL, check=True)
+        self.assertEqual((shown.stdout, shown.stderr), (b"=== one ===\n- [ ] caf\xe9\n", b""))
+        shutil.rmtree(self.first / "projects/one")
+        for name in ("-n", "two words", "new\nline", "a=b", "--all"):
+            self.project(name, f"# Title\n\n- [ ] In {name}\n- [x] Done\n")
+        self.assertEqual(self.todo(), (
+            "=== --all ===\n- [ ] In --all\n\n=== -n ===\n- [ ] In -n\n\n=== a=b ===\n- [ ] In a=b\n\n"
+            "=== new\nline ===\n- [ ] In new\nline\n\n=== two words ===\n- [ ] In two words\n"))
+        self.assertEqual(self.todo("o w"), "=== two words ===\n- [ ] In two words\n")
+        self.assertEqual(self.todo("w\nl"), "=== new\nline ===\n- [ ] In new\nline\n")
+        self.assertEqual(self.todo("--", "--all"), "=== --all ===\n- [ ] In --all\n")
+
+    def test_todo_all_prints_each_file_whole(self):
+        files = {
+            "-dash": "# Dash\n\n## Now\n\n- [x] Done\n  note\n\n- [ ] Open\n\n## Later\n",
+            "empty": "",
+            "one": "Not a title\n# One\n\n```\n\n```\n- [X] Done\r\n",
+            "title": "# Title\n",
+            "two words": "\n# Two\n- [x] Done\n",
+        }
+        for name, text in files.items():
+            self.project(name, text)
+        (self.first / "projects/no file").mkdir()
+
+        def whole(*names):
+            # What todo printed before it had a compact form.
+            return "".join(f"\n=== {name} ===\n" + (files[name].split("\n", 1)[1] if files[name].startswith("# ")
+                                                    else files[name]) for name in names)
+
+        self.assertEqual(self.todo("--all").encode(), whole(*files).encode())
+        self.assertEqual(self.todo("--all", "--all"), whole(*files))
+        for args in (("--all", "o"), ("o", "--all"), ("--all", "--", "o")):
+            with self.subTest(args=args):
+                self.assertEqual(self.todo(*args), whole("one", "two words"))
+        # After -- a second --all is one text too many.
+        self.assertIn("usage: todo", self.todo("--", "o", "--all", status=2))
+        self.assertEqual(self.todo("--all", "--", "-dash"), whole("-dash"))
+        self.assertEqual(self.todo("--", "-dash"), "=== -dash ===\n## Now\n- [ ] Open\n")
+        self.assertEqual(self.todo("--", "o"),
+                         "=== one ===\nNot a title\n# One\n```\n\n```\n\n=== two words ===\n# Two\n")
+        through_quire = self.run_quire(TOOLKIT, self.first, "todo", "one", "--all")
+        self.assertEqual((through_quire.returncode, through_quire.stdout), (0, whole("one").replace("\r\n", "\n")))
+
+    def test_todo_refuses_arguments_it_does_not_know(self):
+        for args in (("one", "two"), ("--all", "one", "two"), ("-a",), ("--al",), ("--all=yes",), ("--help",),
+                     ("-old",), ("--", "one", "two"), ("--", "--", "one"), ("one", "")):
+            with self.subTest(args=args):
+                self.assertEqual(self.todo(*args, status=2), "usage: todo [--all] [--] [project]\n")
+        # A single dash and an empty text are project texts, and -- may stand alone.
+        self.project("-", "- [ ] In a dash\n")
+        self.assertEqual(self.todo("-"), "=== - ===\n- [ ] In a dash\n")
+        self.assertEqual(self.todo(""), self.todo())
+        self.assertEqual(self.todo("--"), self.todo())
+        self.assertEqual(self.todo("--", ""), self.todo())
+        helped = self.run_quire(TOOLKIT, self.first, "help")
+        self.assertIn("garden todo [--all] [--] [name]  List open work", helped.stdout)
 
     def test_separate_prompt_caches(self):
         for root in self.first, self.second:

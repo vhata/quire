@@ -1,16 +1,203 @@
 #!/usr/bin/env bash
-# Show active projects whose directory names contain the optional search text.
+# Show the open work of active projects whose directory names contain the
+# optional search text. --all prints each TODO file whole instead.
 set -eu
-if (( $# > 1 )); then
-    echo 'usage: todo [project]' >&2
+usage() {
+    echo 'usage: todo [--all] [--] [project]' >&2
     exit 2
-fi
+}
+all=0 options=1 given=0 filter=
+for argument; do
+    if (( options )) && [[ $argument == --all ]]; then
+        all=1
+    elif (( options )) && [[ $argument == -- ]]; then
+        options=0
+    elif (( options )) && [[ $argument == -?* ]]; then
+        usage
+    elif (( given )); then
+        usage
+    else
+        filter=$argument given=1
+    fi
+done
 cd -- ./projects
-# The ./ prefix keeps a project name starting with - from reaching sed as options.
+# The ./ prefix keeps a project name starting with - from reaching sed or awk
+# as options, and one containing = from reaching awk as an assignment.
+files=()
 for file in ./[!.]*/TODO.md; do
     project=${file#./}
     project=${project%/TODO.md}
-    [[ -f $file && $project == *"${1-}"* ]] || continue
-    printf '\n=== %s ===\n' "$project"
-    sed '1{/^# /d;}' "$file"
+    [[ -f $file && $project == *"$filter"* ]] || continue
+    files+=("$file")
 done
+(( ${#files[@]} )) || exit 0
+if (( all )); then
+    for file in "${files[@]}"; do
+        project=${file#./}
+        printf '\n=== %s ===\n' "${project%/TODO.md}"
+        sed '1{/^# /d;}' "$file"
+    done
+    exit
+fi
+
+# Each file is held whole, because whether a line stays can depend on later
+# lines: a finished item stays when an open one is nested under it, a fence
+# counts only when it is closed, and a heading goes when nothing under it
+# stays. No rule drops an open item. Lines are matched as bytes and printed
+# as they are, so a carriage return or a byte outside UTF-8 passes.
+LC_ALL=C awk '
+    # Width of the leading white space, with tab stops every four columns.
+    function width(text,    at, character, columns, size) {
+        columns = 0
+        size = length(text)
+        for (at = 1; at <= size; at++) {
+            character = substr(text, at, 1)
+            if (character == " ") columns++
+            else if (character == "\t") columns += 4 - columns % 4
+            else break
+        }
+        return columns
+    }
+    # Length of the run of one character that starts the text.
+    function run(text, character,    at) {
+        for (at = 1; substr(text, at, 1) == character; at++) { }
+        return at - 1
+    }
+    # Length of the fence that the text opens, or 0. The rest of a line
+    # that opens a backtick fence holds no backtick.
+    function opens(text,    character, size) {
+        character = substr(text, 1, 1)
+        if (character != "`" && character != "~") return 0
+        size = run(text, character)
+        if (size < 3 || (character == "`" && index(substr(text, size + 1), "`"))) return 0
+        return size
+    }
+    # Name the kind of each line. A finished item owns the lines after it
+    # that are indented further, blank lines aside. A fence must close
+    # before the end of the innermost finished item it opens under, or of
+    # the file. One that does not is plain text, and so are the lines after
+    # it, so an unclosed fence never hides an item or a heading.
+    function classify(    at, below, depth, fence_end, character, size, hashes) {
+        depth = 0
+        limit[0] = count
+        fence_end = 0
+        # For each line, the next line after it that could close a fence.
+        split("", failed_size)
+        split("", failed_limit)
+        for (character = "`"; character != ""; character = character == "`" ? "~" : "") {
+            below = 0
+            failed_limit[character] = -1
+            for (at = count; at >= 1; at--) {
+                next_closer[character, at] = below
+                if (closer[at] && substr(bare[at], 1, 1) == character) below = at
+            }
+        }
+        for (at = 1; at <= count; at++) {
+            while (depth && at > limit[depth]) depth--
+            level[at] = 0
+            if (at <= fence_end) {
+                kind[at] = "code"
+            } else if (bare[at] == "") {
+                kind[at] = "blank"
+            } else if (bare[at] ~ /^([-*+]|[0-9]+[.)])[ \t]+\[[xX]\]([ \t]|$)/) {
+                kind[at] = "done"
+                last[at] = at
+                for (below = at + 1; below <= count; below++) {
+                    if (bare[below] == "") continue
+                    if (indent[below] <= indent[at]) break
+                    last[at] = below
+                }
+                if (last[at] > at) limit[++depth] = last[at]
+            } else {
+                kind[at] = "text"
+                size = opens(bare[at])
+                hashes = run(bare[at], "#")
+                if (size) {
+                    # Only lines that can close a fence of this character
+                    # are visited. A search that fails is remembered, and
+                    # one it covers is not repeated: it started later, for
+                    # a fence at least as long, with no later limit. That
+                    # keeps a file of fences that never close quick.
+                    character = substr(bare[at], 1, 1)
+                    if (size < failed_size[character] || limit[depth] > failed_limit[character]) {
+                        for (below = next_closer[character, at]; below && below <= limit[depth];
+                                below = next_closer[character, below]) {
+                            if (closer[below] >= size) {
+                                kind[at] = "code"
+                                fence_end = below
+                                break
+                            }
+                        }
+                        if (kind[at] == "text") {
+                            failed_size[character] = size
+                            failed_limit[character] = limit[depth]
+                        }
+                    }
+                } else if (hashes >= 1 && hashes <= 6 && indent[at] <= 3 &&
+                        substr(bare[at], hashes + 1) ~ /^([ \t]|$)/) {
+                    kind[at] = "heading"
+                    level[at] = hashes
+                }
+            }
+        }
+    }
+    function show(    at, below, has_open, left) {
+        classify()
+        # Drop each finished item with the lines it owns, unless one of them
+        # reads as an open item, even inside a fence. Then the item stays as
+        # the parent of that line and the lines under it are judged alone.
+        at = 1
+        while (at <= count) {
+            if (kind[at] == "done") {
+                has_open = 0
+                for (below = at + 1; below <= last[at]; below++) if (bare[below] ~ open_item) has_open = 1
+                if (!has_open) {
+                    for (below = at; below <= last[at]; below++) dropped[below] = 1
+                    at = last[at] + 1
+                    continue
+                }
+            }
+            at++
+        }
+        # Drop each heading below the first level that has nothing left
+        # before the next remaining heading of its own level or a higher one.
+        left = 0
+        for (at = 1; at <= count; at++) {
+            if (kind[at] == "blank") dropped[at] = 1
+            if (dropped[at]) continue
+            if (level[at] >= 2) {
+                dropped[at] = 1
+                for (below = at + 1; below <= count; below++) {
+                    if (dropped[below] || kind[below] == "blank") continue
+                    if (!level[below]) dropped[at] = 0
+                    if (!level[below] || level[below] <= level[at]) break
+                }
+            }
+            if (!dropped[at]) left++
+        }
+        if (left) {
+            if (shown++) print ""
+            print "=== " project " ==="
+            for (at = 1; at <= count; at++) if (!dropped[at]) print line[at]
+        }
+        count = 0
+        split("", dropped)
+    }
+    BEGIN { open_item = "^([-*+]|[0-9]+[.)])[ \t]+\\[ \\]([ \t]|$)" }
+    FNR == 1 {
+        if (project != "") show()
+        project = substr(FILENAME, 3, length(FILENAME) - 10)
+        if (/^# /) next
+    }
+    {
+        line[++count] = $0
+        bare[count] = $0
+        sub(/\r$/, "", bare[count])
+        indent[count] = width(bare[count])
+        sub(/^[ \t]+/, "", bare[count])
+        # The length of a line that is only a run of one fence character.
+        closer[count] = 0
+        if (bare[count] ~ /^(```+|~~~+)[ \t]*$/) closer[count] = run(bare[count], substr(bare[count], 1, 1))
+    }
+    END { if (project != "") show() }
+' "${files[@]}" || exit 1
