@@ -7,9 +7,9 @@ Entries that cannot be started yet carry a `Blocked by:` line naming what would
 unblock them.
 
 **Ready** holds features and follow-ups. **Bugs and security** holds defects
-from the audit of 2026-12-23, most severe first. Each was reproduced in a
-disposable journal unless its entry says otherwise, and all of them are ready
-to start. Ids run in one sequence across the sections.
+from the audit of 2026-12-23 at commit `df71b51`, most severe first. Each was
+reproduced in a disposable journal unless its entry says otherwise, and all
+of them are ready to start. Ids run in one sequence across the sections.
 
 **If you are an agent working here:** before you stop to ask a question, check
 whether it belongs in this file instead. Write the entry with its `Blocked by:`
@@ -87,6 +87,19 @@ pseudo-terminal with a disposable `--rcfile` that sources `shell.sh`,
 registers two journals and prints a prompt. Check that the badges render, the
 commands exist and an existing `PROMPT_COMMAND` still runs. Update "What the
 gate cannot see" in the check gate guide.
+
+### Q35 — Keep agent worktrees out of the check gate
+
+Worktrees created inside the checkout, such as `.claude/worktrees/`, are
+untracked there, so `./check` in the main checkout scans them. A file with
+trailing whitespace in a worktree fails `test_whitespace` in
+[test_repository.py](tests/test_repository.py) for the main checkout, and
+Gitleaks and Ruff read every worktree's copy of the code as well.
+
+Choose one ignored directory for worktrees, add it to `.gitignore`, skip it
+in the whitespace walk and the Gitleaks scan, and name it in the
+[review guide](docs/REVIEW.md) and the [check gate guide](docs/CHECK-GATE.md).
+Test that a bad file there does not fail the gate.
 
 ## Bugs and security
 
