@@ -9,17 +9,21 @@ runs the real ones once, the way Quire does, and prints what each returned
 so the result can be recorded in docs/CHECK-GATE.md.
 
 It is read-only against the trackers. No task, issue or comment is created,
-changed or closed. The tracker commands it runs are the ones the refresh
-worker runs, taken from prompt/refresh.py at run time and refused unless
-they have the form of one of its two reads:
+changed or closed. The script holds the two reads of prompt/refresh.py
+and runs no tracker command of another form:
 
     td filter view NAME --all --json
     gh api -X GET search/issues -f q=... -f per_page=1
 
-With no --todoist filter it runs `td inbox --all --json` instead, another
-listing, because the worker's read needs the name of a saved filter. Each
-tool is also asked for its version. Quire sends nothing to Asana: it reads
-a file that another program keeps, so --asana takes a copy of that file.
+The refresh worker, which the badge checks run once, finds `td` and `gh`
+through two guard scripts placed first on its PATH. Each passes on the one
+command the check has just run itself and answers anything else with
+status 97, so a worker that asked for something else would reach no
+tracker. With no --todoist filter the check runs `td inbox --all --json`
+instead, another listing, because the worker's read needs the name of a
+saved filter. Each tool is also asked for its version. Quire sends nothing
+to Asana: it reads a file that another program keeps, so --asana takes a
+copy of that file.
 
 It prints statuses, counts, exit codes, versions, sizes and timings. It
 never prints a task or issue title, a filter or repository name given on
@@ -30,19 +34,27 @@ Everything it writes goes under one new temporary directory, which it
 names and leaves in place. `td` and `gh` keep the caller's HOME, because
 that is where the macOS Keychain and their configuration are found, and
 get XDG_CACHE_HOME and XDG_STATE_HOME inside the temporary directory. Git
-and the prompt run with a HOME inside it.
+and the prompt run with a HOME inside it. Three kinds of file hold what the
+output withholds: the quire.toml and the guard scripts name the filter and
+repository, and the Asana copy is the caller's file. The check removes
+them, and the worker's stored counts, as soon as the badges are compared
+and before an agent starts.
 
 The agent is started only with --start-agent, because a real agent can
 cost money. It then runs in the caller's own environment, as `morning`
 and `triage` start it, and keeps its own records wherever it usually does.
-The check ends it two seconds after its first output.
+The check ends it two seconds after its first output, with SIGTERM and
+then SIGKILL, and also when the check itself is interrupted.
 
 Exit status: 0 when no check failed, 1 when one did, 2 when the check
-could not be set up. Skipped checks are listed and do not count as a full
-pass.
+could not be set up or stopped on an error of its own, and 128 plus the
+signal number when it was interrupted. The summary and the directory are
+printed in every case. Skipped checks are listed and do not count as a
+full pass.
 """
 
 import argparse
+import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
@@ -52,6 +64,7 @@ import platform
 import pty
 import re
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -59,6 +72,7 @@ import sys
 import tempfile
 import termios
 import time
+import traceback
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
@@ -70,8 +84,17 @@ TRACKER_SECONDS = 15
 LOCAL_SECONDS = 30
 # The agent runs this long after its first output, then is ended.
 SETTLE_SECONDS = 2
-# After SIGTERM the agent has this long to exit.
-EXIT_SECONDS = 10
+# After SIGKILL, and when the check is interrupted, the agent has this long.
+KILL_SECONDS = 5
+SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+CHECKS = ("todoist read", "github read", "asana file", "todoist badge", "github badge", "asana badge",
+          "agent start")
+# What td prints as error.code for a missing or refused session, and for a
+# filter that does not exist. No other value of that field is printed.
+TD_SIGNED_OUT = ("NO_TOKEN", "AUTH_ERROR", "AUTH_STORE_READ_FAILED")
+TD_ERRORS = (*TD_SIGNED_OUT, "FILTER_NOT_FOUND")
+# The guard scripts answer this for a command they do not pass on.
+GUARD_STATUS = 97
 # A public repository, so the default search names nothing of the caller's.
 PUBLIC_REPOSITORY = "cli/cli"
 MAX_ASANA_BYTES = 1 << 20
@@ -87,13 +110,15 @@ When you are started here with `triage` or `morning`, reply with the single
 word `ready` and stop. Read no files, run no commands and change nothing.
 """
 SHIM = """\
-#!/bin/sh
+#!/usr/bin/env bash
 # Written by Quire's live check. Records what Quire passed and where, then
-# becomes the agent with the same arguments.
+# becomes the agent with the same arguments. Bash exports OLDPWD when
+# Quire changes into the journal.
 {
     printf 'count=%s\\n' "$#"
     printf 'first=%s\\n' "${1-}"
     printf 'directory=%s\\n' "$(pwd -P)"
+    printf 'from=%s\\n' "${OLDPWD-}"
 } > "$QUIRE_LIVE_CHECK_RECORD"
 # What reaches the terminal after this line is the agent's.
 printf '\\n%s\\n' "$QUIRE_LIVE_CHECK_MARK"
@@ -101,8 +126,21 @@ exec "$QUIRE_LIVE_CHECK_AGENT" "$@"
 """
 
 
-class Recorded(Exception):
-    pass
+class Refused(Exception):
+    """The worker's code tried to start a program inside this process."""
+
+
+class Interrupted(BaseException):
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def interrupt(signum, _frame):
+    # One is enough. The agent is ended and the summary printed undisturbed.
+    for other in SIGNALS:
+        signal.signal(other, signal.SIG_IGN)
+    raise Interrupted(signum)
 
 
 @dataclass
@@ -153,38 +191,60 @@ def local_env(base):
     return env
 
 
-def with_query(replacement, call):
-    original = refresh.query
-    refresh.query = replacement
+def refuse(*_args, **_keywords):
+    raise Refused
+
+
+class NoCommands:
+    """Stands in for the subprocess module in the worker's code."""
+
+    def __getattr__(self, name):
+        if name in ("run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"):
+            return refuse
+        return getattr(subprocess, name)
+
+
+@contextlib.contextmanager
+def worker_code(answer=refuse):
+    """Call into prompt/refresh.py without letting it start a program.
+
+    Tracker commands are run by run_read alone. Whatever the worker's code
+    does with its query function or the subprocess module in here raises
+    Refused, except that query returns the answer when one is given.
+    """
+    saved = refresh.query, refresh.subprocess
+    refresh.query, refresh.subprocess = answer, NoCommands()
     try:
-        return call()
+        yield
     finally:
-        refresh.query = original
+        refresh.query, refresh.subprocess = saved
 
 
-def worker_argv(journal, **setting):
-    """The command the refresh worker runs for one tracker setting."""
-    seen = []
-
-    def record(*args):
-        seen.append([str(arg) for arg in args])
-        raise Recorded
-
-    quire = refresh.Quire("lc", journal, "always", **setting)
-    try:
-        with_query(record, lambda: refresh.tracker_count(quire))
-    except Recorded:
-        pass
-    return seen[0] if seen else []
+def todoist_argv(name):
+    return ["td", "filter", "view", name, "--all", "--json"]
 
 
-def worker_count(journal, data, **setting):
-    """The count the refresh worker takes from one parsed answer."""
-    quire = refresh.Quire("lc", journal, "always", **setting)
-    count = with_query(lambda *args: data, lambda: refresh.tracker_count(quire))[0]
+def github_argv(repository):
+    search = f"repo:{repository} is:issue is:open assignee:@me"
+    return ["gh", "api", "-X", "GET", "search/issues", "-f", f"q={search}", "-f", "per_page=1"]
+
+
+def valid(count):
+    # As the worker does before it shows a count.
     if type(count) is not int or count < 0:
         raise ValueError("invalid count")
     return count
+
+
+def worker_count(journal, data, **setting):
+    """The count the worker's own code takes from one parsed answer."""
+    with worker_code(lambda *args: data):
+        return valid(refresh.tracker_count(refresh.Quire("lc", journal, "always", **setting))[0])
+
+
+def inbox_count(data):
+    with worker_code():
+        return valid(refresh.todoist_count(data))
 
 
 def read_only(argv):
@@ -199,7 +259,10 @@ def read_only(argv):
 
 
 def run_read(argv, env):
+    """The one place a tracker command is started."""
     start = time.monotonic()
+    if not read_only(argv):
+        return Read(None, 0, problem="the command is not one of the worker's two reads, so it was not run")
     try:
         done = subprocess.run(argv, timeout=TRACKER_SECONDS, stdin=subprocess.DEVNULL,
                               capture_output=True, env=env)
@@ -227,6 +290,8 @@ def shape(data):
         value = json.loads(data)
     except ValueError:
         return text + ", not JSON"
+    except RecursionError:
+        return text + ", JSON nested too deeply to read"
     if isinstance(value, dict):
         return text + f", a JSON object with {len(value)} keys"
     if isinstance(value, list):
@@ -235,13 +300,13 @@ def shape(data):
 
 
 def td_error(read):
-    """The error code td prints, which is a fixed word and not user data."""
+    """The error code td printed, if it is one of the known ones."""
     for stream in (read.stderr, read.stdout):
         try:
             code = json.loads(stream)["error"]["code"]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             continue
-        if isinstance(code, str) and re.fullmatch("[A-Z_]{1,40}", code):
+        if isinstance(code, str) and code in TD_ERRORS:
             return code
     return ""
 
@@ -251,7 +316,7 @@ def refusal(tool, read):
     text = read.stderr.decode(errors="replace")
     if tool == "td":
         code = td_error(read)
-        signed_out = code in ("NO_TOKEN", "AUTH_ERROR", "AUTH_STORE_READ_FAILED") or "HTTP 401" in text
+        signed_out = code in TD_SIGNED_OUT or "HTTP 401" in text
         return signed_out, f"td error {code}" if code else f"exit status {read.status}"
     http = re.search(r"\(HTTP ([0-9]{3})\)", text)
     signed_out = read.status == 4 or "gh auth login" in text or bool(http and http[1] == "401")
@@ -264,10 +329,6 @@ def tracker_read(report, name, tool, argv, env, count, what, noun, login):
         report.add(name, "skipped", f"{tool} is not on PATH. Install it, run `{login}` and run this again.")
         return None
     described = version(tool, env)
-    if not read_only(argv):
-        report.add(name, "failed", "reason: the worker's command is not one of its two reads, so it was not run",
-                   f"{described}; {what}")
-        return None
     read = run_read(argv, env)
     if read.problem:
         report.add(name, "failed", f"reason: {read.problem}", f"{described}; {what}")
@@ -287,12 +348,21 @@ def tracker_read(report, name, tool, argv, env, count, what, noun, login):
         return None
     try:
         number = count(json.loads(read.stdout))
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+    except Refused:
+        report.add(name, "failed", "reason: the worker's code tried to start a program to count the answer, "
+                   "which the check refused", ran)
+        return None
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
         report.add(name, "failed", f"reason: the answer did not parse ({type(exc).__name__})", ran,
                    f"standard output: {shape(read.stdout)}")
         return None
     report.add(name, "passed", ran, f"{shape(read.stdout)}; {number} {noun}")
     return number
+
+
+def asana_path(journal):
+    """Where the worker reads a journal's Asana file."""
+    return journal / ".cache/asana"
 
 
 def asana_file(report, source, journal):
@@ -307,8 +377,8 @@ def asana_file(report, source, journal):
             data = file.read(MAX_ASANA_BYTES + 1)
         if len(data) > MAX_ASANA_BYTES:
             raise ValueError("too large")
-        (journal / ".cache").mkdir(exist_ok=True)
-        (journal / ".cache/asana").write_bytes(data)
+        asana_path(journal).parent.mkdir(parents=True, exist_ok=True)
+        asana_path(journal).write_bytes(data)
     except (OSError, ValueError) as exc:
         report.add(name, "failed", f"reason: the file could not be copied ({type(exc).__name__})")
         return None
@@ -317,10 +387,14 @@ def asana_file(report, source, journal):
                  f"overdue line: {'yes' if any(line.startswith(b'overdue=') for line in lines) else 'no'}; "
                  f"checked line: {'yes' if any(line.startswith(b'checked=') for line in lines) else 'no'}")
     try:
-        count, stale = refresh.tracker_count(refresh.Quire("lc", journal, "always", asana=True))
-        if type(count) is not int or count < 0:
-            raise ValueError("invalid count")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        with worker_code():
+            count, stale = refresh.tracker_count(refresh.Quire("lc", journal, "always", asana=True))
+        valid(count)
+    except Refused:
+        report.add(name, "failed", "reason: the worker's code tried to start a program to read the file, "
+                   "which the check refused", described)
+        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
         report.add(name, "failed", f"reason: the file did not parse ({type(exc).__name__})", described)
         return None
     age = "older than 20 minutes, so the badge carries a tilde" if stale else "fresh"
@@ -338,12 +412,58 @@ def bash_version(env):
         return None
 
 
-def refresh_once(journal, base):
+def toml_string(text):
+    """A TOML basic string for any text that can be written as UTF-8."""
+    escaped = "".join(
+        "\\\\" if c == "\\" else '\\"' if c == '"' else f"\\u{ord(c):04x}" if ord(c) < 32 or ord(c) == 127 else c
+        for c in text)
+    return f'"{escaped}"'
+
+
+def write_guards(base, approved, path):
+    """Put a td and a gh on the worker's PATH that pass on one command each.
+
+    approved maps a tool to the command the check ran itself. Anything
+    else the worker asks of that tool gets no further than the guard.
+    """
+    guard = base / "guard"
+    guard.mkdir(exist_ok=True)
+    for tool in ("td", "gh"):
+        argv = approved.get(tool)
+        real = shutil.which(tool, path=path)
+        lines = ["#!/bin/sh", "# Written by Quire's live check. Passes on one read and nothing else."]
+        if argv and real and read_only(argv) and argv[0] == tool:
+            tests = [f'[ "$#" -eq {len(argv) - 1} ]']
+            tests += [f'[ "${{{n}}}" = {shlex.quote(arg)} ]' for n, arg in enumerate(argv[1:], 1)]
+            lines.append(f"if {' && '.join(tests)}; then exec {shlex.quote(os.path.abspath(real))} \"$@\"; fi")
+        lines.append(f"exit {GUARD_STATUS}")
+        (guard / tool).write_text("\n".join(lines) + "\n")
+        (guard / tool).chmod(0o700)
+    return guard
+
+
+def forget(journal, base):
+    """Remove the files that hold what the output withholds."""
+    kept = []
+    cache = journal / ".cache/quire"
+    stored = sorted(cache.glob("tracker-lc?")) if cache.is_dir() else []
+    for path in (journal / "quire.toml", asana_path(journal), base / "guard/td", base / "guard/gh", *stored):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            kept.append(path)
+    return kept
+
+
+def refresh_once(journal, base, approved):
     """Run the worker once, draw the prompt and return (problem, badges shown)."""
+    env = tracker_env(base)
+    guard = write_guards(base, approved, env.get("PATH"))
+    env["PATH"] = f"{guard}{os.pathsep}{env.get('PATH', '')}"
     try:
         worker = subprocess.run([sys.executable, "-B", str(ROOT / "prompt/refresh.py"), str(journal)],
                                 timeout=4 * TRACKER_SECONDS, stdin=subprocess.DEVNULL, capture_output=True,
-                                env=tracker_env(base))
+                                env=env)
     except subprocess.TimeoutExpired:
         return f"the refresh worker did not finish in {4 * TRACKER_SECONDS} s", {}
     except OSError as exc:
@@ -372,6 +492,14 @@ def badges(report, journal, base, wanted):
     wanted maps "todoist", "issues" and "asana" to (setting, badge expected),
     or to a reason for leaving the tracker out.
     """
+    try:
+        compare_badges(report, journal, base, wanted)
+    finally:
+        # Before an agent starts in the journal.
+        forget(journal, base)
+
+
+def compare_badges(report, journal, base, wanted):
     names = {"todoist": "todoist badge", "issues": "github badge", "asana": "asana badge"}
     entries = {kind: value for kind, value in wanted.items() if not isinstance(value, str)}
     skipped = {kind: value for kind, value in wanted.items() if isinstance(value, str)}
@@ -382,12 +510,17 @@ def badges(report, journal, base, wanted):
     problem, shown, ran = "", {}, ""
     if entries:
         config = ""
+        approved = {}
         for kind, (setting, _expected) in entries.items():
-            value = "true" if setting is True else json.dumps(setting)
+            value = "true" if setting is True else toml_string(setting)
             config += f'[{LABELS[kind]}]\npath = "."\nvisibility = "always"\ngit = false\n{kind} = {value}\n\n'
-        (journal / "quire.toml").write_text(config)
+            if kind == "todoist":
+                approved["td"] = todoist_argv(setting)
+            elif kind == "issues":
+                approved["gh"] = github_argv(setting)
+        (journal / "quire.toml").write_text(config, encoding="utf-8")
         start = time.monotonic()
-        problem, shown = refresh_once(journal, base)
+        problem, shown = refresh_once(journal, base, approved)
         ran = f"one refresh and prompt in {time.monotonic() - start:.1f} s"
     for kind in wanted:
         if kind in skipped:
@@ -453,7 +586,28 @@ def reaped(pid):
     return os.waitstatus_to_exitcode(status) if done else None
 
 
-def agent_start(report, journal, base, agent, action, limit, start):
+def signal_group(pid, signum):
+    # The agent leads its own session and process group, which pty.fork
+    # made, so this reaches nothing the check did not start.
+    try:
+        os.killpg(pid, signum)
+    except OSError:
+        pass
+
+
+def wait_for(pid, seconds, terminal=None):
+    """Return the exit code once the process has gone, or None at the limit."""
+    limit = time.monotonic() + seconds
+    while True:
+        if terminal:
+            terminal.drain()
+        status = reaped(pid)
+        if status is not None or time.monotonic() >= limit:
+            return status
+        time.sleep(0.05)
+
+
+def agent_start(report, journal, base, agent, action, limit, patience, start):
     name = "agent start"
     shown = os.path.basename(agent) or "the agent"
     if not shutil.which(agent):
@@ -473,53 +627,54 @@ def agent_start(report, journal, base, agent, action, limit, start):
     env.setdefault("TERM", "xterm-256color")
     quire = str(ROOT / "bin/quire")
     began = time.monotonic()
-    pid, master = pty.fork()
-    if pid == 0:
-        try:
-            # From another directory, so that Quire has to select the journal.
-            os.chdir(base)
-            os.execve(quire, [quire, str(journal), action], env)
-        finally:
-            os._exit(127)
-    try:
-        termios.tcsetwinsize(master, (24, 80))
-    except (OSError, termios.error):
-        pass
-    terminal = Terminal(master)
-    first, status = None, None
-    while status is None:
-        select.select([master], [], [], 0.1)
-        got = terminal.drain()
-        now = time.monotonic()
-        if got and first is None:
-            first = now
-        status = reaped(pid)
-        if status is None and ((first is not None and now - first >= SETTLE_SECONDS) or now - began >= limit):
-            break
-        if not got:
-            time.sleep(0.05)
+    pid = master = status = first = None
+    received = 0
     ended = "exited by itself"
-    if status is None:
-        ended = "ended by the check with SIGTERM"
-        stopped = time.monotonic()
-        try:
-            os.killpg(pid, signal.SIGTERM)
-        except OSError:
-            pass
-        while status is None and time.monotonic() - stopped < EXIT_SECONDS:
-            terminal.drain()
-            time.sleep(0.05)
-            status = reaped(pid)
-        if status is None:
-            ended = f"killed, because it was still running {EXIT_SECONDS} s after SIGTERM"
+    try:
+        pid, master = pty.fork()
+        if pid == 0:
             try:
-                os.killpg(pid, signal.SIGKILL)
-            except OSError:
-                pass
-            os.waitpid(pid, 0)
-    terminal.drain()
-    received = terminal.received
-    os.close(master)
+                # From another directory, so that Quire has to select the journal.
+                os.chdir(base)
+                os.execve(quire, [quire, str(journal), action], env)
+            finally:
+                os._exit(127)
+        try:
+            termios.tcsetwinsize(master, (24, 80))
+        except (OSError, termios.error):
+            pass
+        terminal = Terminal(master)
+        while status is None:
+            select.select([master], [], [], 0.1)
+            got = terminal.drain()
+            now = time.monotonic()
+            if got and first is None:
+                first = now
+            status = reaped(pid)
+            if status is None and ((first is not None and now - first >= SETTLE_SECONDS) or now - began >= limit):
+                break
+            if not got:
+                time.sleep(0.05)
+        if status is None:
+            ended = "ended by the check with SIGTERM"
+            signal_group(pid, signal.SIGTERM)
+            status = wait_for(pid, patience, terminal)
+        if status is None:
+            ended = f"killed, because it was still running {patience} s after SIGTERM"
+            signal_group(pid, signal.SIGKILL)
+            status = wait_for(pid, KILL_SECONDS, terminal)
+        terminal.drain()
+        received = terminal.received
+    finally:
+        # Reached with the agent still running only when the check was
+        # interrupted or failed. Nothing it started may outlive the check.
+        if pid and status is None:
+            signal_group(pid, signal.SIGTERM)
+            if wait_for(pid, 1) is None:
+                signal_group(pid, signal.SIGKILL)
+                wait_for(pid, KILL_SECONDS)
+        if master is not None:
+            os.close(master)
     seconds = time.monotonic() - began
     try:
         values = dict(line.split("=", 1) for line in record.read_text().splitlines())
@@ -527,16 +682,18 @@ def agent_start(report, journal, base, agent, action, limit, start):
         values = {}
     passed_on = values.get("count") == "1" and values.get("first") == action
     in_journal = values.get("directory") == os.path.realpath(journal)
+    selected = values.get("from") == str(base)
     exit_text = "still running" if status is None else f"signal {-status}" if status < 0 else f"status {status}"
     details = [
         f"{shown} through `{journal.name} {action}`; {ended} after {seconds:.1f} s; exit: {exit_text}",
         f"{received} bytes on the terminal" + (f", the first after {first - began:.1f} s" if first is not None else ""),
         f"received the one argument `{action}`: {'yes' if passed_on else 'no'}; "
-        f"started in the journal: {'yes' if in_journal else 'no'}",
+        f"started in the journal: {'yes' if in_journal else 'no'}; "
+        f"Quire changed into it from another directory: {'yes' if selected else 'no'}",
     ]
     if not values:
         reason = "Quire did not start the agent command"
-    elif not passed_on or not in_journal:
+    elif not passed_on or not in_journal or not selected:
         reason = "the agent did not get what Quire passes"
     elif ended.startswith("killed"):
         reason = "the agent did not exit when asked"
@@ -567,7 +724,6 @@ def build_journal(base):
     for args in (("init", "-q"), ("add", "-A"), (*identity, "commit", "-q", "-m", "Start the live check journal")):
         subprocess.run(["git", *args], cwd=journal, env=env, check=True, stdin=subprocess.DEVNULL,
                        capture_output=True, timeout=LOCAL_SECONDS)
-    return journal
 
 
 def commit(env):
@@ -579,7 +735,38 @@ def commit(env):
         return "unknown"
 
 
-def main():
+def checks(report, args, repository, journal, base):
+    env = tracker_env(base)
+    wanted = {}
+    if args.todoist:
+        tasks = tracker_read(report, "todoist read", "td", todoist_argv(args.todoist), env,
+                             lambda data: worker_count(journal, data, todoist=args.todoist),
+                             "the filter given with --todoist", "tasks", "td auth login")
+        wanted["todoist"] = ("The Todoist read did not pass." if tasks is None
+                             else (args.todoist, expected_badge("t", tasks)))
+    else:
+        tracker_read(report, "todoist read", "td", ["td", "inbox", "--all", "--json"], env,
+                     inbox_count, "the inbox, as no filter was given", "tasks", "td auth login")
+        wanted["todoist"] = ("The badge reads a saved filter. Pass --todoist FILTER with the name of one "
+                             "to run that read and compare the prompt.")
+
+    where = "the repository given with --issues" if args.issues else f"the public repository {PUBLIC_REPOSITORY}"
+    issues = tracker_read(report, "github read", "gh", github_argv(repository), env,
+                          lambda data: worker_count(journal, data, issues=repository),
+                          f"open issues assigned to this account in {where}", "issues", "gh auth login")
+    wanted["issues"] = ("The GitHub read did not pass." if issues is None
+                        else (repository, expected_badge("i", issues)))
+
+    asana = asana_file(report, args.asana, journal)
+    wanted["asana"] = ("No Asana file was read." if asana is None
+                       else (True, expected_badge("a", *asana)))
+
+    badges(report, journal, base, wanted)
+    agent_start(report, journal, base, args.agent, args.action, args.agent_seconds, args.exit_seconds,
+                args.start_agent)
+
+
+def main(arguments=None):
     parser = argparse.ArgumentParser(
         description="Run td, gh and an agent once against a disposable journal and report what each returned. "
                     "Read-only against the trackers. See the top of this file and docs/CHECK-GATE.md.")
@@ -597,74 +784,84 @@ def main():
                         help="the command to start the agent through (default: triage)")
     parser.add_argument("--agent-seconds", metavar="N", type=int, default=30,
                         help="how long to wait for the agent's first output (default: 30)")
-    args = parser.parse_args()
-    if args.agent_seconds < 1:
-        parser.error("--agent-seconds must be at least 1")
+    parser.add_argument("--exit-seconds", metavar="N", type=int, default=10,
+                        help="how long the agent has to exit after SIGTERM before SIGKILL (default: 10)")
+    args = parser.parse_args(arguments)
+    if args.agent_seconds < 1 or args.exit_seconds < 1:
+        parser.error("--agent-seconds and --exit-seconds must be at least 1")
     repository = args.issues or PUBLIC_REPOSITORY
     try:
-        # The same rules as a quire.toml entry.
-        refresh.Quire("lc", ROOT, "always", todoist=args.todoist)
-        refresh.Quire("lc", ROOT, "always", issues=repository)
+        # The same rules as a quire.toml entry, and text the file can hold.
+        with worker_code():
+            refresh.Quire("lc", ROOT, "always", todoist=args.todoist)
+            refresh.Quire("lc", ROOT, "always", issues=repository)
+        args.todoist.encode()
+    except UnicodeError:
+        parser.error("--todoist must be text that can be written as UTF-8")
     except ValueError as exc:
         parser.error(str(exc).removeprefix("lc: "))
 
     try:
         base = Path(os.path.realpath(tempfile.mkdtemp(prefix="quire-live-check.")))
-        journal = build_journal(base)
-    except (OSError, subprocess.SubprocessError) as exc:
-        print(f"Could not make the disposable journal: {type(exc).__name__}", file=sys.stderr)
+    except OSError as exc:
+        print(f"Could not make a temporary directory: {type(exc).__name__}", file=sys.stderr)
         return 2
-    env = tracker_env(base)
-    found = bash_version(local_env(base))
-    print(f"Quire live check on {datetime.now(timezone.utc):%Y-%m-%d} (UTC), toolkit commit {commit(local_env(base))}")
-    print(f"{platform.system()} {platform.machine()}, Python {platform.python_version()}, "
-          f"Bash {'%d.%d' % found if found else 'not found'}")
-    print("Read-only against the trackers. Everything written is under the directory named at the end.")
-    print()
+    journal = base / "livecheck"
     report = Report()
-    wanted = {}
+    stopped, status = "", 0
+    previous = {signum: signal.signal(signum, interrupt) for signum in SIGNALS}
+    try:
+        try:
+            build_journal(base)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"Could not make the disposable journal: {type(exc).__name__}. "
+                  f"No check ran. What was made is in {base}.", file=sys.stderr)
+            return 2
+        found = bash_version(local_env(base))
+        print(f"Quire live check on {datetime.now(timezone.utc):%Y-%m-%d} (UTC), "
+              f"toolkit commit {commit(local_env(base))}")
+        print(f"{platform.system()} {platform.machine()}, Python {platform.python_version()}, "
+              f"Bash {'%d.%d' % found if found else 'not found'}")
+        print("Read-only against the trackers. Everything written is under the directory named at the end.")
+        print()
+        checks(report, args, repository, journal, base)
+    except Interrupted as exc:
+        stopped, status = f"interrupted by {signal.Signals(exc.signum).name}", 128 + exc.signum
+    except Exception as exc:
+        # The message may quote a tool, so only the kind and the place.
+        where = traceback.extract_tb(exc.__traceback__)[-1]
+        stopped, status = (f"an unexpected {type(exc).__name__} in {where.name} "
+                           f"({os.path.basename(where.filename)} line {where.lineno})"), 2
+    finally:
+        kept = forget(journal, base)
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
-    if args.todoist:
-        argv = worker_argv(journal, todoist=args.todoist)
-        tasks = tracker_read(report, "todoist read", "td", argv, env,
-                             lambda data: worker_count(journal, data, todoist=args.todoist),
-                             "the filter given with --todoist", "tasks", "td auth login")
-        wanted["todoist"] = ("The Todoist read did not pass." if tasks is None
-                             else (args.todoist, expected_badge("t", tasks)))
-    else:
-        tracker_read(report, "todoist read", "td", ["td", "inbox", "--all", "--json"], env,
-                     refresh.todoist_count, "the inbox, as no filter was given", "tasks", "td auth login")
-        wanted["todoist"] = ("The badge reads a saved filter. Pass --todoist FILTER with the name of one "
-                             "to run that read and compare the prompt.")
-
-    argv = worker_argv(journal, issues=repository)
-    where = "the repository given with --issues" if args.issues else f"the public repository {PUBLIC_REPOSITORY}"
-    issues = tracker_read(report, "github read", "gh", argv, env,
-                          lambda data: worker_count(journal, data, issues=repository),
-                          f"open issues assigned to this account in {where}", "issues", "gh auth login")
-    wanted["issues"] = ("The GitHub read did not pass." if issues is None
-                        else (repository, expected_badge("i", issues)))
-
-    asana = asana_file(report, args.asana, journal)
-    wanted["asana"] = ("No Asana file was read." if asana is None
-                       else (True, expected_badge("a", *asana)))
-
-    badges(report, journal, base, wanted)
-    agent_start(report, journal, base, args.agent, args.action, args.agent_seconds, args.start_agent)
-
-    counts = {status: [r.name for r in report.results if r.status == status]
-              for status in ("passed", "failed", "skipped")}
+    counts = {outcome: [r.name for r in report.results if r.status == outcome]
+              for outcome in ("passed", "failed", "skipped")}
+    reached = {r.name for r in report.results}
     print()
     print(f"Result: {len(counts['passed'])} passed, {len(counts['failed'])} failed, "
           f"{len(counts['skipped'])} skipped.")
     if counts["failed"]:
         print(f"Failed: {', '.join(counts['failed'])}.")
+    if stopped:
+        missing = [name for name in CHECKS if name not in reached]
+        print(f"Not a full pass. The check stopped early: {stopped}. "
+              f"Not reached: {', '.join(missing) or 'none'}.")
     if counts["skipped"]:
         print(f"Not a full pass. Skipped: {', '.join(counts['skipped'])}.")
-    elif not counts["failed"]:
+    elif not counts["failed"] and not stopped:
         print("A full pass: every check ran and passed.")
-    print(f"The journal is at {journal}. Nothing was removed. Delete {base} when you are done.")
-    return 1 if counts["failed"] else 0
+    print(f"The journal is at {journal}. Delete {base} when you are done.")
+    if kept:
+        print(f"These hold the names you gave or your Asana file and could not be removed: "
+              f"{', '.join(str(path.relative_to(base)) for path in kept)}.")
+    else:
+        print("The quire.toml, the guard scripts and any Asana copy the check wrote there, which held the names "
+              "you gave, were removed. Everything else was left.")
+    sys.stdout.flush()
+    return status or (1 if counts["failed"] else 0)
 
 
 if __name__ == "__main__":
