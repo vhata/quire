@@ -235,8 +235,10 @@ superseded run. Local pushes never wait for these checks.
   directory of the same name without the newlines, and one inside that
   journal, must each be refused by `protect` and `dump` as not a journal
   root. So must a stand-in Git that leaves the final newline off its
-  answer to `--show-toplevel`, and `protect` must stop when the answer to
-  `--git-common-dir` lacks it. In a linked working tree of a bare
+  answer to `--show-toplevel`, or that prints a whole line and then
+  fails. `protect` must stop the same way for `--git-common-dir`, changing
+  nothing, and for `--git-path hooks` must not report the checks as
+  enabled. In a linked working tree of a bare
   repository whose name ends in two newlines, `protect` must install the
   hooks in that repository and store their full path, with no directory
   made beside it, and a commit that holds a token must be blocked and a

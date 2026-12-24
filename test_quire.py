@@ -1362,31 +1362,49 @@ exec '{real}' "$@"
         self.stage(root, "note.md", token + "\n")
         self.assert_commit_blocked(root, token)
 
-    def test_a_git_answer_without_its_final_newline_is_no_answer(self):
+    def test_a_git_answer_without_its_final_newline_or_from_a_failed_git_is_no_answer(self):
         root = self.first
         real = shutil.which("git", path=self.env["PATH"])
-        wrapper = self.base / "short git"
+        wrapper = self.base / "odd git"
         wrapper.mkdir()
+        # The first leaves the newline off a true answer. The others fail
+        # after printing a whole line, the true answer or another path.
         (wrapper / "git").write_text(f"""#!/bin/sh
 if [ "$1 $2" = "rev-parse $QUESTION" ]; then
-    '{real}' "$@" | tr -d '\\n'
-    exit
+    case $FAULT in
+        short) '{real}' "$@" | tr -d '\\n'; exit ;;
+        failed) '{real}' "$@"; exit 128 ;;
+        other) echo partial; exit 128 ;;
+    esac
 fi
 exec '{real}' "$@"
 """)
         (wrapper / "git").chmod(0o700)
         self.env["PATH"] = f"{wrapper}{os.pathsep}{self.env['PATH']}"
+        config = (root / ".git/config").read_bytes()
         for question, actions, message in (
                 ("--show-toplevel", (("protect",), ("dump", "lost")), "Initialize Git in the journal root first.\n"),
                 ("--git-common-dir", (("protect",),), "Cannot read the Git directory of this journal.\n")):
-            self.env["QUESTION"] = question
-            for action in actions:
-                with self.subTest(question=question, action=action[0]):
-                    refused = self.run_quire(TOOLKIT, root, *action)
-                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
-                    self.assertTrue(refused.stderr.endswith(message), refused.stderr)
-                    self.assertEqual((root / "inbox.md").read_text(), "# Inbox\n")
-                    self.assertFalse((root / ".git/hooks/pre-commit").exists())
+            for fault in "short", "failed", "other":
+                for action in actions:
+                    with self.subTest(question=question, fault=fault, action=action[0]):
+                        self.env.update(QUESTION=question, FAULT=fault)
+                        refused = self.run_quire(TOOLKIT, root, *action)
+                        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                        self.assertTrue(refused.stderr.endswith(message), refused.stderr)
+                        self.assertEqual((root / "inbox.md").read_text(), "# Inbox\n")
+                        self.assertEqual((root / ".git/config").read_bytes(), config)
+                        self.assertFalse((root / ".git/hooks/pre-commit").exists())
+                        self.assertFalse((root / "partial").exists())
+        # The last question comes after the hooks are installed. Without an
+        # answer protect does not say that the checks are enabled.
+        for fault in "short", "failed", "other":
+            with self.subTest(question="--git-path", fault=fault):
+                self.env.update(QUESTION="--git-path", FAULT=fault)
+                refused = self.run_quire(TOOLKIT, root, "protect")
+                self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                self.assertTrue(refused.stderr.endswith("Git still reads hooks from , so the checks are not enabled.\n"),
+                                refused.stderr)
         self.env["QUESTION"] = "nothing"
         self.assertEqual(self.run_quire(TOOLKIT, root, "protect").returncode, 0)
 
