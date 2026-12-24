@@ -43,8 +43,9 @@ print the name without the prefix.
 
 The worker counts bytes and splits lines on newline only, as `sed`, `awk`
 and `grep` do, so a form feed or U+2028 inside a line does not add a count.
-It opens `quire.toml`, each `TODO.md`, `inbox.md` and `.cache/asana` without
-blocking and reads only regular files of at most 1 MiB. Anything else, such
+It opens `quire.toml`, each `TODO.md`, `inbox.md`, `.cache/asana` and its
+own stored tracker counts without blocking and reads only regular files of
+at most 1 MiB. Anything else, such
 as a FIFO, a device or a larger file, gives `?` for both local counts, a
 failed tracker read or a configuration error. A symlink to a regular file is
 followed, wherever it points, because the commands follow it too and the
@@ -184,6 +185,28 @@ The reader ignores a final line with no newline. Apart from dropping a
 tenth field that would not fit, the worker does not enforce these limits
 when writing, so rows past them show no badge.
 
+After each successful tracker read the worker stores the count in
+`.cache/quire/tracker-LABEL`, replaced atomically like `counts`. The file is
+one line of four tab-separated fields: the format version `1`, a SHA-256
+digest of the tracker setting, the count and the Unix time it was read. The
+digest covers the tracker type and its filter name or repository, or for
+Asana the journal path, so the setting itself is not written to the cache.
+The worker rewrites the file when the count changes and otherwise at most
+once per tracker interval. An Asana count whose `checked` time is already
+stale is not stored.
+
+A tracker created at startup, or after its section of `quire.toml` changed,
+reads this file once before its first poll. The count is used only when the
+whole file matches that format, the count has at most nine digits, the
+digest equals the current setting's and the time is no more than a day old
+and no more than a minute ahead of the clock. Anything else, including a
+file that is not a regular file, is ignored and the badge starts at `?` as
+it would with no file. A restored count is treated as the last successful
+one, so it shows with `~` until a poll succeeds. The day limit applies when
+the file is loaded. A worker that keeps running shows its last count with
+`~` for as long as the tracker fails. A failed write of this file is
+ignored, because the badge does not depend on it.
+
 Each run of the hook also prepends `${QUIRE_PROMPT}` to `PS1` when `PS1`
 contains neither that text nor `$QUIRE_PROMPT`. This keeps the badges when
 an earlier hook assigns `PS1`. A hook that runs later must place the
@@ -203,13 +226,20 @@ It exits after five minutes with no live registrations. A registration lock
 keeps a new shell from slipping between the final check and worker exit.
 
 Apply the entire configuration together. Reuse unchanged trackers to keep
-their last counts and poll deadlines. A malformed edit pauses all polling
+their last counts and poll deadlines. A new or changed tracker starts from
+its [stored count](#prompt-cache) when the tracker setting is the same. A malformed edit pauses all polling
 until the next valid configuration so a removed tracker is never queried
 as a fallback.
 
 Each cycle also checks the contents of the installed `refresh.py`. If a
-replacement compiles, the worker uses `exec` to run it with the same PID,
-interpreter and journal lock. Pass along the idle timer and the digest of
+replacement ends with the marker comment that closes the file and compiles,
+the worker uses `exec` to run it with the same PID, interpreter and journal
+lock. A copy cut short by an interrupted write can compile and still never
+call `main()`, so the marker must be the last line and must not appear as a
+whole line anywhere else. The marker detects a truncated prefix only. A file
+that ends with it and never calls `main()` is still run. The worker keeps
+its current code, records the refused file in the log once and checks again
+on the next cycle. Pass along the idle timer and the digest of
 the checked file so another edit during startup triggers a fresh upgrade.
 Only a fresh launch clears the stop file.
 
@@ -276,8 +306,26 @@ tracker request is waiting on the network.
   line. In a run of more than 25 kB with no blank line it can cut through
   a secret and miss it. [TODO.md](../TODO.md) tracks this as Q33.
 - Detached startup is asynchronous. The [diagnostic check](../prompt/README.md#diagnose-a-missing-or-stale-badge)
-  reports current conditions. Last successful tracker counts live only in
-  worker memory.
+  reports current conditions.
+- A `tracker-LABEL` file stays in the cache after its label is removed from
+  `quire.toml`. It is a few bytes and is never read for another label or
+  setting.
+- A running worker does not restart into a `refresh.py` without the closing
+  marker, such as a checkout of a commit from before the marker existed. It
+  keeps running the newer code until it is stopped.
+- An Asana `checked` time written in local time without an offset is read
+  as the first of its two meanings in the hour that repeats when clocks go
+  back. During the second, a fresh file shows `~`. Epoch seconds and
+  timestamps with an offset do not have this problem.
+- Bash's `read` discards NUL bytes without counting them towards the
+  reader's line limit, and no builtin reports a file's size. A `counts` file
+  of several hundred megabytes of NUL bytes therefore delays each prompt
+  until it is replaced. This is accepted. The worker never writes NUL bytes
+  and replaces `counts` on every successful cycle, so the file has to be
+  planted by something that can write to the journal. It then stays while
+  no worker runs, while an invalid `quire.toml` has paused refreshes and
+  while every cycle fails, for example with an unusable cache or a failed
+  write. A successful one-time refresh, or deleting the file, clears it.
 - A watcher that finds the worker lock busy after the cache was removed
   exits, even when the holder is a one-time refresh. Register with `--watch`
   again to start a worker. A worker that takes over after a removal knows
