@@ -715,7 +715,9 @@ exec '{real}' "$@" --report-format json --report-path '{report}'."$QUIRE_SCAN_PA
                 opening = f"{rule}BEGIN {kind.removesuffix(' KEY BLOCK')} {'KEY'}"
                 opening += " BLOCK" * kind.endswith("BLOCK") + rule
                 # Alone, in a sentence, and in the one-line form of a JSON key file.
-                for text in opening, f"The file starts with `{opening}` and", f'"key": "{opening}\\nMIIE':
+                # The bundled rule ignores case, so lower and mixed case block as well.
+                for text in (opening, f"The file starts with `{opening}` and", f'"key": "{opening}\\nMIIE',
+                             opening.lower(), opening.title()):
                     blocked = self.scan_bytes("capture", text.encode() + b"\n")
                     self.assertEqual(blocked.returncode, 1)
                     self.assertEqual(blocked.stdout, b"")

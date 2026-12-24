@@ -182,6 +182,13 @@ and blocks when either reports.
 
 Whatever a single run over the unchanged input reports is therefore still
 reported, and the second run adds the matches that a cut would have split.
+The program works on bytes, so NUL bytes and invalid UTF-8 reach both runs
+unchanged. The runs share the processor time of two scans but finish
+together, and the second reads about one and a half times the content for
+text with short lines. `QUIRE_SCAN_PASS` is `whole` or `parts` in each
+run's environment so that tests can tell them apart. A missing or failing
+`perl`, a run that fails and a run that stops reading before the end of
+its input each count as a scanner failure.
 
 Gitleaks' bundled private key rule matches from the opening line of a key
 block to its closing line, so it needs the whole block in one piece. A
@@ -202,15 +209,10 @@ several.
 The opening line blocks wherever it appears, including a sentence or a
 code sample that only quotes it. The checks cannot tell a quoted line from
 the start of a key whose body was cut away, a journal has no way to allow
-a finding, and the cost of a false block is rewording one line. Public
-keys, certificates and the closing line of a block pass.
-The program works on bytes, so NUL bytes and invalid UTF-8 reach both runs
-unchanged. The runs share the processor time of two scans but finish
-together, and the second reads about one and a half times the content for
-text with short lines. `QUIRE_SCAN_PASS` is `whole` or `parts` in each
-run's environment so that tests can tell them apart. A missing or failing
-`perl`, a run that fails and a run that stops reading before the end of
-its input each count as a scanner failure.
+a finding, and the cost of a false block is rewording one line. Gitleaks
+also decodes base64, hexadecimal and percent-encoded text before applying
+its rules, so an encoded opening line blocks as well. Public keys,
+certificates and the closing line of a block pass.
 
 The staged check reads the index and never a rendered diff.
 `git diff-index --cached` lists the entries the commit adds or changes
