@@ -44,7 +44,9 @@ An older `ruff` elsewhere on `PATH` fails with an invalid `py314` target.
 ## Before a pull request is ready
 
 - Work on one branch in its own worktree and open changes as draft pull
-  requests.
+  requests. The description follows
+  [the template](.github/pull_request_template.md): why, what changed,
+  validation.
 - Get a review from an agent or person who did not write the change. A
   coordinator's own commits need one too, including changes it makes to
   another author's branch.
@@ -52,7 +54,14 @@ An older `ruff` elsewhere on `PATH` fails with an invalid `py314` target.
   out of the description, which becomes the commit message.
 - Mark the pull request ready once the review is recorded and its findings
   are fixed or answered. Merging stays with the maintainer.
-- A commit that changes only `TODO.md` may go straight to `main`.
+- Documentation and notes about how the project is run need no pull request
+  and no review. A commit that changes only this file, `README.md`,
+  `prompt/README.md`, anything under `docs/` or `TODO.md` may go straight to
+  `main` after `./check` passes. An entry whose work is being done leaves
+  `TODO.md` in the change that does the work. `JOURNAL.md` and `new-quire/`
+  are instructions that agents carry out, so they count as code.
+- Prefer independent branches to stacked pull requests, and expect open
+  branches to conflict in `TODO.md` and the guides as each one merges.
 
 The [review guide](docs/REVIEW.md) has the reviewer brief, the comment
 format, and the rules for parallel work and audits.
