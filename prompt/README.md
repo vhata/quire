@@ -22,7 +22,7 @@ quire_prompt_enable ~/garden
 
 A clean, freshly committed journal with no tasks shows `[gdn 0]`. Quire counts lines starting with `- [ ] ` in `projects/*/TODO.md` and `- ` in `inbox.md`. The prompt, `todo` and `pick` skip project directories whose names start with a dot. A `?` in place of a count means a file could not be read as a regular file of at most 1 MiB. The prompt reads only cached counts, so no badge appears before the first refresh. A trailing `~` appears after 90 seconds.
 
-Repeat the refresh command after edits, or use `quire_prompt_enable ~/garden --watch` for automatic updates on Linux with `setsid`. To keep the badge in new terminals, put the `source` and `quire_prompt_enable` lines after your usual prompt setup in `~/.bashrc`.
+Repeat the refresh command after edits, or use `quire_prompt_enable ~/garden --watch` for automatic updates on Linux or macOS. To keep the badge in new terminals, put the `source` and `quire_prompt_enable` lines after your usual prompt setup in `~/.bashrc`.
 
 `quire_prompt_enable` leaves your journal command and agent choice alone. To register both the command and badge in one step, use `quire_add ~/garden --agent claude --prompt` for Claude Code or `quire_add ~/garden --prompt` for Codex. Replace `--prompt` with `--watch` for automatic updates.
 
@@ -50,8 +50,8 @@ A hook added to `PROMPT_COMMAND` after registration runs after Quire's and can r
 
 ## Refresh and stop
 
-- `--watch` uses `setsid` and `~/.venv/default/bin/python` to start a detached worker. All terminals watching the same journal share one worker.
-- On Linux, the worker checks registered shells through `/proc` each cycle. A quiet terminal still counts, even during a long command. Five minutes after the worker notices the last watching shell has closed, it exits. Registering with `--watch` again during that time keeps it alive. Cache-only prompts never keep a worker running.
+- `--watch` starts a worker with `~/.venv/default/bin/python` and needs no other command. The worker checks its cache directory and reports a problem there in your terminal. It then moves to a session of its own with no terminal and carries on in the background. All terminals watching the same journal share one worker.
+- Each cycle the worker checks that the shells registered with it are still running. It knows a shell by its process ID and start time, which it reads from `/proc` on Linux and from the kernel through `libproc` on macOS, so a later process that reuses the ID does not count. On other systems the worker cannot see its shells and exits after five minutes. A quiet terminal still counts, even during a long command. Five minutes after the worker notices the last watching shell has closed, it exits. Registering with `--watch` again during that time keeps it alive. Cache-only prompts never keep a worker running.
 - The watcher reads `quire.toml` each cycle. Changes, including new tracker settings, take effect automatically. Only watch journals whose edits you trust. An invalid file pauses polling and leaves the last cache to go stale. Correct the file to resume. Removing it stops the watcher.
 - Changes to the installed `prompt/refresh.py` take effect on the next cycle. The worker restarts in place and polls its trackers afresh. It retries unreadable files and syntax errors on later cycles. If an incompatible update crashes at runtime, fix it and run `--watch` registration again. Updates to Bash functions still need a new shell or a fresh `source ~/src/quire/shell.sh`.
 - The watcher keeps running after a failed cycle and records the failure in `~/garden/.cache/quire/log`. If the cache directory is removed, for example by `git clean -fdx`, the watcher recreates it on its next cycle. If a new watcher has already started there, the old one exits.
@@ -63,20 +63,21 @@ When upgrading from a version without automatic reload, stop the old worker once
 
 ## Diagnose a missing or stale badge
 
-If `--watch` returned quietly and the badge stays missing or stale, run this in Bash on Linux.
+If `--watch` returned quietly and the badge stays missing or stale, run this in Bash.
 
 ```bash
 source ~/src/quire/shell.sh
 quire_prompt_enable ~/garden --diagnose
 ```
 
-The check waits for the launcher and interpreter, validates `quire.toml` and checks the cache locks. It prints errors in this terminal without starting a watcher, polling trackers or changing your prompt.
+The check runs the worker's interpreter in the foreground, validates `quire.toml` and checks the cache locks. It prints errors in this terminal without starting a watcher, polling trackers or changing your prompt.
 
 - If it reports `cannot load`, correct the indicated configuration error. An existing watcher resumes polling after the fix.
 - If it reports `cannot use the cache`, replace the symlink or file at the named path with a directory you own, or remove it and let the worker create one.
 - Read `~/garden/.cache/quire/log` for failures the watcher met while detached. Each line gives the time, the worker PID, the stage, the exception type and, for file errors, the path.
 - `Prompt refresh is already running` means another process holds a refresh lock. A watcher or a one-time refresh may be using it.
 - If no refresh is running, start one with `quire_prompt_enable ~/garden --watch`.
+- If it adds that this system does not show when a process started, a watcher there stops after five minutes. Use one-time refreshes instead.
 
 ## Settings
 

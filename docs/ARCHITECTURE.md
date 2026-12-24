@@ -149,10 +149,29 @@ for visibility, stale counts and worker lifecycle.
 
 ### Watcher lifetime
 
-Each Bash `--watch` registration passes its shell PID to the detached worker.
-Before trying to take the worker lock, each contender records that PID and
-its Linux `/proc` start time under `.cache/quire/`. This lets the worker
+Each Bash `--watch` registration runs `refresh.py --watch --detach` with
+its shell PID. The launcher needs only the interpreter. The worker checks
+`quire.toml`, prepares the cache and opens both lock files in the
+foreground, so those errors reach the terminal and the launcher returns 1.
+It then forks. The parent exits 0 at once, without running exit handlers,
+and the shell continues. The child calls `os.setsid()`, points standard
+input, output and error at `/dev/null` and only then waits for a lock.
+Later failures go to the log. A worker that replaces itself after a source
+change keeps its session and does not detach again.
+
+Before trying to take the worker lock, each contender records the shell as
+an empty file `shell-PID-START` under `.cache/quire/`. `START` is fixed for
+the life of a process: on Linux the start time in clock ticks from field
+22 of `/proc/PID/stat`, on macOS the start time in microseconds from
+`proc_pidinfo()` in `libproc`, called through `ctypes`. A registration
+counts while the process with that PID still has that start time. A
+missing process, a zombie and a process that reused the PID all fail the
+comparison and the worker removes the file. This lets the worker
 recognize PID reuse and prune dead shells without writes from the prompt.
+The value never passes through a formatted date, so the locale and time
+zone of the registering shell and of the worker do not matter. On a system
+with neither source no shell is recorded and the worker exits when the
+idle limit passes. `--diagnose` says so.
 It exits after five minutes with no live registrations. A registration lock
 keeps a new shell from slipping between the final check and worker exit.
 
@@ -186,8 +205,8 @@ the old worker exits and leaves that process as the only one. While the
 cache cannot be prepared the watcher sees no registrations, so the idle
 timer runs and it exits after five minutes.
 
-`quire_prompt_enable DIR --diagnose` waits for the launcher and interpreter
-and shows their errors in the terminal. It validates the current configuration
+`quire_prompt_enable DIR --diagnose` runs the interpreter in the foreground
+and shows its errors in the terminal. It validates the current configuration
 before probing both cache locks without blocking. If the locks are free it
 checks cache write access. It never registers a shell, polls trackers or
 replaces counts.
@@ -229,7 +248,8 @@ tracker request is waiting on the network.
 - Gitleaks reads long input in pieces and prefers to end a piece at a blank
   line. In a run of more than 25 kB with no blank line it can cut through
   a secret and miss it. [TODO.md](../TODO.md) tracks this as Q33.
-- Detached startup is asynchronous. The [diagnostic check](../prompt/README.md#diagnose-a-missing-or-stale-badge)
+- A detached worker that fails after it has checked its cache reports
+  nothing to the terminal. The [diagnostic check](../prompt/README.md#diagnose-a-missing-or-stale-badge)
   reports current conditions. Last successful tracker counts live only in
   worker memory.
 - A watcher that finds the worker lock busy after the cache was removed

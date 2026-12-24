@@ -602,7 +602,7 @@ class QuireTests(unittest.TestCase):
             PROMPT_COMMAND=existing_hook
             path=$PATH
             PATH=$PWD/no-such-directory
-            quire_add garden --watch
+            HOME=$PWD/no-such-home quire_add garden --watch
             echo "watch=$?"
             quire_add "my trips" --as travel --prompt
             echo "prompt=$?"
@@ -614,7 +614,7 @@ class QuireTests(unittest.TestCase):
         """, "test", TOOLKIT], cwd=self.base, env=self.env, text=True, capture_output=True)
         self.assertEqual(result.stdout, "watch=3\nprompt=3\nbadges= hooks=existing_hook PS1=> \ngarden\nmy trips\n")
         self.assertEqual(result.stderr.splitlines(), [
-            "Watcher startup needs setsid and ~/.venv/default/bin/python",
+            "Watcher startup needs ~/.venv/default/bin/python",
             "Registered garden without its prompt badge.",
             f"Cannot read {self.second}/quire.toml",
             "Registered travel without its prompt badge.",
