@@ -1312,10 +1312,15 @@ Path('.cache/quire/stop').touch()
         self.assertIn("quire.toml", result.stderr)
         self.assertIn("until the file is repaired", result.stderr)
         self.assertFalse((cache / "counts").exists())
+        # Repair the file only after a worker cycle has read the bad one. A
+        # repair that lands before the first cycle leaves nothing in the log.
+        log = cache / "log"
+        self.wait_for(lambda: log.exists() and "config: TOMLDecodeError" in log.read_text(),
+                      "the worker to record the bad configuration")
+        self.assertFalse((cache / "counts").exists())
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
         self.wait_for(lambda: (cache / "counts").exists() and "\tgdn\t1\t0\t" in (cache / "counts").read_text(),
                       "the worker to refresh after the repair")
-        self.assertIn("config: TOMLDecodeError", (cache / "log").read_text())
 
     def test_launch_returns_while_another_process_holds_the_locks(self):
         root = self.base / "garden"
