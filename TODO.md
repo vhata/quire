@@ -115,9 +115,11 @@ one line each. With a newline in the journal's real path, the second read
 takes the tail of the first answer, so the two directories never match. In
 a protected journal at `a<newline>b`, every Quire command then warns that
 `core.hooksPath` names a missing directory, [dump](bin/dump) refuses to
-capture, and the prompt badge shows `unchecked`, although commits there are
-checked.
+capture, although commits there are checked. The prompt badge shows
+`unchecked` too, but only when `quire.toml` reaches the journal through a
+symlink, because the configuration refuses a path that holds a newline.
 
 Read the two answers apart, for example with two calls or with NUL
 separators where Git offers them, and test a protected journal whose
-directory name holds a newline: no warning, a working `dump` and no mark.
+directory name holds a newline: no warning, a working `dump` and, with the
+badge configured through a symlink to it, no mark.

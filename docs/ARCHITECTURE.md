@@ -279,17 +279,35 @@ protect has not been run and the hooks path Git is configured with, at any
 level, names a missing directory. Status 2, where the installed hook
 blocks every commit, writes nothing.
 
-The check and the journal's other Git reads share five seconds, so a
-journal whose Git hangs costs a cycle one limit and not two. The function
-starts Git from a process substitution, where it would outlive a killed
-Bash, so the check runs in a session of its own and the worker kills that
-process group when the time runs out. A check that cannot start, has no
-time left, times out or ends with a status other than 0 to 3 leaves the
-field out. The watcher writes the reason to its log when it changes, and
-again when the check runs, and a one-time refresh prints it on standard
-error. The reason names the label and an exception type or status, never
-a path or output. The worker also leaves the field out, and the
-placeholder with it, when the line would reach the reader's length limit.
+The check has five seconds of its own, the limit each Git read before it
+has. When one of those reads times out, Git hangs in that journal and the
+check would wait on it for as long again, so the worker skips the check
+for that cycle. Reads that are slow but finish leave the check its full
+time. The function starts Git from a process substitution, where it would
+outlive a killed Bash, so the check runs in a session of its own and the
+worker kills that process group when the time runs out.
+
+A signal sent to the worker's process group does not reach that session.
+While a check runs, the worker therefore handles `SIGTERM`: it kills the
+check's process group, restores the earlier handler and sends itself the
+signal again, so it still dies of `SIGTERM`. The handler is set only for
+the length of the check and only on the main thread. `SIGINT` ends the
+check through the same cleanup as a timeout. `SIGKILL` cannot be handled,
+so a worker killed that way during a check that hangs leaves that one
+Bash and its Git running, as does a `SIGTERM` in the moment between
+starting Bash and recording it.
+
+A skipped check, one that cannot start, one that times out and one that
+ends with a status other than 0 to 3 all leave the field out. After each
+refresh the watcher writes the reason to its log unless it has already
+reported that reason since the check last ran steadily. Once the check
+has run for ten refreshes in a row, the log says so and the next failure
+is reported afresh. A check that fails on alternate cycles, or for
+alternating reasons, therefore adds one line for each reason and no more.
+A one-time refresh prints the reason on standard error. The reason names
+the label and an exception type or status, never a path or output. The
+worker also leaves the field out, and the placeholder with it, when the
+line would reach the reader's length limit.
 The reader shows `unchecked` after the Git marks for a value of `1` and
 treats any other value as no mark, so a value added later still renders
 the badge. A reader from before the field ignores it. The mark counts

@@ -7,6 +7,7 @@ import fcntl
 import itertools
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1980,6 +1981,9 @@ Path('.cache/quire/stop').touch()
         # Git says so itself.
         self.journal_command(root, "git", "config", "quire.journalHooks", self.base / "gone/journal-hooks")
         self.assertEqual(self.checks(root), ([], "[inf 1] > "))
+        # That answer is one the worker knows, so it has nothing to report.
+        self.assertIsNone(self.trackers[0].check_failure)
+        self.assertEqual(list(refresh.check_reports(self.trackers)), [])
         self.journal_command(root, HERE.parent / "bin/quire", root, "protect")
         (root / ".git/hooks/pre-commit").unlink()
         self.assert_unchecked(root)
@@ -2018,11 +2022,16 @@ Path('.cache/quire/stop').touch()
             self.assertEqual(self.checks(root, **worker), ([], "[inf 1] > "))
             return list(refresh.check_reports(self.trackers))
 
+        def working():
+            self.assert_unchecked(root)
+            return list(refresh.check_reports(self.trackers))
+
         unseen = "so the badge cannot show unchecked commits"
+        self.enterContext(patch.object(refresh, "CHECK_STEADY", 3))
         for broken, reason in (
             (patch.object(refresh, "PROTECTION", self.base / "absent.sh"), "cannot find absent.sh"),
             ({"PATH": str(self.base / "absent")}, "cannot run Bash: FileNotFoundError"),
-            (patch.object(refresh, "CHECK_SECONDS", 0), "the other Git reads left no time"),
+            (patch.object(refresh, "git_state", return_value=("-", 0, True)), "a Git read timed out"),
             ({"PATH": self.stand_in("bash", "exit 7")}, "unexpected status 7"),
         ):
             with self.subTest(reason=reason):
@@ -2031,9 +2040,28 @@ Path('.cache/quire/stop').touch()
                     self.assertEqual(reports(**worker), [f"commit check for inf: {reason}, {unseen}"])
                     # The same failure on later cycles adds nothing.
                     self.assertEqual(reports(**worker), [])
-                self.assert_unchecked(root)
-                self.assertEqual(list(refresh.check_reports(self.trackers)), ["commit check for inf: running again"])
+                    # Nor does a check that works on every other cycle.
+                    for _ in range(4):
+                        with ExitStack() as fixed:
+                            fixed.enter_context(patch.object(refresh, "PROTECTION", HERE.parent / "bin/journal-protection.sh"))
+                            fixed.enter_context(patch.object(refresh, "git_state", return_value=("-", 0, False)))
+                            self.assertEqual(working(), [])
+                            self.assertEqual(working(), [])
+                        self.assertEqual(reports(**worker), [])
+                # It is said to run again once it has for three cycles in a row.
+                self.assertEqual([working(), working(), working(), working()],
+                                 [[], [], ["commit check for inf: running again"], []])
         self.assertIsNone(tracker.check_failure)
+        # Two reasons taking turns are reported once each.
+        with patch.object(refresh, "PROTECTION", self.base / "absent.sh"):
+            first = reports()
+        self.assertEqual(len(first), 1)
+        seen = []
+        for _ in range(3):
+            seen += reports(PATH=str(self.base / "absent"))
+            with patch.object(refresh, "PROTECTION", self.base / "absent.sh"):
+                seen += reports()
+        self.assertEqual(seen, [f"commit check for inf: cannot run Bash: FileNotFoundError, {unseen}"])
 
         # A one-time refresh has no log and says so in the terminal.
         (root / "quire.toml").write_text('[inf]\nvisibility="always"\n')
@@ -2044,6 +2072,27 @@ Path('.cache/quire/stop').touch()
         self.assertEqual((result.returncode, result.stdout), (0, ""))
         self.assertEqual(result.stderr, f"refresh.py: commit check for inf: unexpected status 7, {unseen}\n")
 
+    def test_watcher_logs_a_commit_check_that_cannot_run_once(self):
+        root = self.protected("infra", "always")
+        (root / ".git/hooks/pre-commit").unlink()
+        path = os.environ["PATH"]
+
+        def no_bash():
+            self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[9:], [str(root), "1"])
+            os.environ["PATH"] = str(self.base / "absent")
+
+        def failed():
+            self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[9:], [])
+
+        try:
+            with self.own_git_settings():
+                self.watch_cycles(self.base, no_bash, failed, failed)
+        finally:
+            os.environ["PATH"] = path
+        lines = [line.split(" ", 3)[3] for line in (self.cache / "log").read_text().splitlines()]
+        self.assertEqual(lines, ["commit check for inf: cannot run Bash: FileNotFoundError, "
+                                 "so the badge cannot show unchecked commits"])
+
     def stand_in(self, name, body):
         """Put a script in place of a command and return the PATH that finds it first."""
         directory = self.base / f"stand-in {name}"
@@ -2052,48 +2101,92 @@ Path('.cache/quire/stop').touch()
         (directory / name).chmod(0o755)
         return f"{directory}{os.pathsep}{os.environ['PATH']}"
 
-    def test_commit_check_that_runs_out_of_time_leaves_no_process(self):
-        root = self.protected("infra", "always")
-        (root / ".git/hooks/pre-commit").unlink()
-        # A Git that never answers, started by Bash the way the check starts it.
+    def hanging_git(self, when='*'):
+        """Stand in a Git that never answers commands matching a pattern.
+
+        Return the PATH that finds it and the file that lists its process IDs.
+        """
         pids = self.base / "pids"
-        path = self.stand_in("git", f'echo $$ >> "{pids}"\nexec sleep 30')
-        started = time.monotonic()
-        with patch.object(refresh, "CHECK_SECONDS", 1), patch.object(refresh, "git_state", return_value=("-", 0)):
-            self.assertEqual(self.checks(root, PATH=path), ([], "[inf 1] > "))
-        self.assertLess(time.monotonic() - started, 15)
-        self.assertEqual(self.trackers[0].check_failure, "timed out")
+        real = shutil.which("git")
+        path = self.stand_in("git", f'case "$*" in {when}) echo $$ >> "{pids}"; exec sleep 30 ;; esac\n'
+                                    f'exec "{real}" "$@"')
+        return path, pids
+
+    def assert_gone(self, pids, count):
         hung = [int(pid) for pid in pids.read_text().split()]
-        self.assertEqual(len(hung), 1)
+        self.assertEqual(len(hung), count)
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
+        while hung and time.monotonic() < deadline:
             try:
                 os.kill(hung[0], 0)
             except ProcessLookupError:
-                break
-            time.sleep(0.05)
-        else:
-            self.fail("the check left its Git running")
+                hung.pop(0)
+            else:
+                time.sleep(0.05)
+        self.assertFalse(hung, "a Git process was left running")
+
+    def test_commit_check_that_runs_out_of_time_leaves_no_process(self):
+        root = self.protected("infra", "always")
+        (root / ".git/hooks/pre-commit").unlink()
+        # Only the check's own question hangs, started by Bash the way the
+        # check starts it. The Git marks are read as usual.
+        path, pids = self.hanging_git("*--git-path*")
+        started = time.monotonic()
+        with patch.object(refresh, "GIT_SECONDS", 1):
+            fields, prompt = self.checks(root, PATH=path)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual((fields, prompt), ([], "[inf 1] > "))
+        self.assertNotEqual(self.counts.read_text().split("\t")[7], "-")
+        self.assertEqual(self.trackers[0].check_failure, "timed out")
+        self.assert_gone(pids, 1)
 
     def test_hung_git_costs_a_journal_one_time_limit(self):
         root = self.protected("infra", "always")
-        used = []
+        (root / ".git/hooks/pre-commit").unlink()
+        # Every Git command hangs, as with a FIFO included from .git/config.
+        # The first read times out and the check is not started after it.
+        path, pids = self.hanging_git()
+        started = time.monotonic()
+        with patch.object(refresh, "GIT_SECONDS", 2), patch.object(refresh, "checks_off", side_effect=AssertionError):
+            self.assertEqual(self.checks(root, PATH=path), ([], "[inf 1] > "))
+        self.assertLess(time.monotonic() - started, 3.5)
+        self.assertEqual(self.trackers[0].check_failure, "a Git read timed out")
+        self.assert_gone(pids, 1)
 
-        def slow(_root):
-            time.sleep(1.2)
-            return "-", 0
+    def test_slow_git_reads_leave_the_commit_check_its_own_time(self):
+        root = self.protected("infra", "always")
+        (root / ".git/hooks/pre-commit").unlink()
+        real = refresh.git_state
 
-        def check(_root, _label, limit):
-            used.append(limit)
-            return False, None
+        def slow(path):
+            time.sleep(1.5)
+            return real(path)
 
-        with patch.object(refresh, "CHECK_SECONDS", 1), patch.object(refresh, "git_state", side_effect=slow), \
-                patch.object(refresh, "checks_off", side_effect=check):
-            self.checks(root)
-        self.assertLess(used[0], 0)
-        with patch.object(refresh, "checks_off", side_effect=check):
-            self.checks(root)
-        self.assertTrue(4 < used[1] <= 5)
+        # Reads that take longer than one limit between them, and a check
+        # that then needs most of a limit itself.
+        delayed = self.stand_in("bash", f'sleep 0.7\nexec "{shutil.which("bash")}" "$@"')
+        with patch.object(refresh, "GIT_SECONDS", 1.4), patch.object(refresh, "git_state", side_effect=slow):
+            self.assertEqual(self.checks(root, PATH=delayed), ([str(root), "1"], "[inf 1 unchecked] > "))
+        self.assertIsNone(self.trackers[0].check_failure)
+
+    def test_terminated_worker_ends_its_commit_check(self):
+        root = self.protected("infra", "always")
+        (root / "quire.toml").write_text('[inf]\nvisibility="always"\n')
+        path, pids = self.hanging_git("*--git-path*")
+        with self.own_git_settings():
+            worker = subprocess.Popen([sys.executable, "-B", HERE / "refresh.py", root],
+                                      env={**os.environ, "PATH": path}, stderr=subprocess.PIPE)
+        self.addCleanup(worker.stderr.close)
+        self.addCleanup(worker.kill)
+        deadline = time.monotonic() + 10
+        while not pids.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(pids.exists())
+        worker.terminate()
+        # The worker still dies of the signal, as it did without a handler.
+        self.assertEqual(worker.wait(10), -signal.SIGTERM)
+        self.assertEqual(worker.stderr.read(), b"")
+        self.assert_gone(pids, 1)
 
     def test_unchecked_field_follows_the_resolved_path_and_must_fit(self):
         root = self.protected("infra", "local")

@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import traceback
@@ -39,8 +40,11 @@ CONFIG_ERRORS = (OSError, ValueError, TypeError, AttributeError, RuntimeError)
 SCRIPT = Path(__file__).absolute()
 # Defines journal_protection, which the journal commands also call.
 PROTECTION = SCRIPT.parent.parent / "bin/journal-protection.sh"
-# One journal's Git reads and its commit check share this long.
-CHECK_SECONDS = 5
+# Each Git read may take this long, and so may the commit check.
+GIT_SECONDS = 5
+# The log says a commit check runs again after this many cycles without a
+# failure, so a check that fails every other cycle is not reported each time.
+CHECK_STEADY = 10
 
 
 @dataclass
@@ -227,9 +231,11 @@ class Tracker:
         self.state = cache / f"tracker-{quire.label}" if cache else None
         self.stored = None
         self.loaded = False
-        # Why the last commit check could not run, and what the log last said.
+        # Why the last commit check could not run, the reasons reported
+        # since it last ran steadily, and the cycles it has run since.
         self.check_failure = None
-        self.check_logged = None
+        self.check_logged = set()
+        self.check_steady = 0
 
     def restore(self):
         # Read here, on the first poll, so the cache has been checked first.
@@ -300,7 +306,7 @@ def git_state(root):
 
     def git(*args):
         return subprocess.check_output(
-            ["git", "--no-optional-locks", *args], cwd=root, env=env, timeout=5,
+            ["git", "--no-optional-locks", *args], cwd=root, env=env, timeout=GIT_SECONDS,
             stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
 
@@ -311,14 +317,17 @@ def git_state(root):
             # The reader takes at most 12 digits. A time more than a day ahead
             # of this clock is a wrong date or a wrong unit, not clock skew.
             if 0 <= committed < min(time.time() + 86400, 10**12):
-                return committed, int(bool(changes))
+                return committed, int(bool(changes)), False
+    except subprocess.TimeoutExpired:
+        # The third value tells row() that Git hangs in this journal.
+        return "-", 0, True
     except (OSError, ValueError, subprocess.SubprocessError):
         # Missing Git, unborn HEAD or a failed status must not hide local counts.
         pass
-    return "-", 0
+    return "-", 0, False
 
 
-def checks_off(root, label, limit):
+def checks_off(root, label):
     """Say whether a plain `git commit` in this journal would run no checks.
 
     Return that answer and, when the question could not be put, a short
@@ -341,25 +350,43 @@ def checks_off(root, label, limit):
             return False, None
         if not PROTECTION.is_file():
             return False, f"cannot find {PROTECTION.name}"
-        if limit <= 0:
-            return False, "the other Git reads left no time"
         # The function starts Git from a process substitution, where it
         # outlives a Bash that is killed. A session of its own lets a
-        # check that runs out of time be ended whole.
-        process = subprocess.Popen(
-            ["bash", "-c", script, "bash", str(PROTECTION.parent), label], cwd=root, env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        # check that runs out of time be ended whole. A signal sent to the
+        # worker's process group no longer reaches that session, so SIGTERM
+        # ends the check before it ends the worker. Python only lets its
+        # main thread set a handler.
+        running = []
+
+        def end_check():
+            for process in running:
+                if process.returncode is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+
+        def terminated(signum, _frame):
+            end_check()
+            signal.signal(signum, previous or signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+        handled = threading.current_thread() is threading.main_thread()
+        if handled:
+            previous = signal.signal(signal.SIGTERM, terminated)
         try:
-            status = process.wait(limit)
+            running.append(subprocess.Popen(
+                ["bash", "-c", script, "bash", str(PROTECTION.parent), label], cwd=root, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            ))
+            status = running[0].wait(GIT_SECONDS)
         finally:
-            if process.returncode is None:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except OSError:
-                    pass
+            end_check()
+            for process in running:
                 process.wait()
+            if handled:
+                signal.signal(signal.SIGTERM, previous or signal.SIG_DFL)
     except subprocess.TimeoutExpired:
         return False, "timed out"
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -380,12 +407,13 @@ def row(tracker):
     except (OSError, ValueError):
         tasks = inbox = "?"
     badge = tracker.read()
-    # A journal whose Git hangs spends its five seconds once, in git_state.
-    deadline = time.monotonic() + CHECK_SECONDS
-    committed, dirty = git_state(w.root) if w.git else ("-", 0)
+    committed, dirty, hung = git_state(w.root) if w.git else ("-", 0, False)
     unchecked, tracker.check_failure = False, None
-    if w.git:
-        unchecked, tracker.check_failure = checks_off(w.root, w.label, deadline - time.monotonic())
+    if hung:
+        # The check would wait on the same Git for as long again.
+        tracker.check_failure = "a Git read timed out"
+    elif w.git:
+        unchecked, tracker.check_failure = checks_off(w.root, w.label)
     expires = int(time.time()) + 3 * LOCAL_SECONDS
     line = f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\t{committed}\t{dirty}"
     # Bash cannot resolve its working directory while drawing a prompt, so
@@ -513,13 +541,23 @@ def refresh(trackers, cache):
 
 
 def check_reports(trackers):
-    """Yield a line for each badge whose commit check stopped or resumed."""
+    """Yield a line for each badge whose commit check stopped or resumed.
+
+    Call once after each refresh. A reason is reported once until the check
+    has run for CHECK_STEADY refreshes in a row, which is reported too.
+    """
     for tracker in trackers:
-        if tracker.check_failure != tracker.check_logged:
-            tracker.check_logged = tracker.check_failure
-            yield (f"commit check for {tracker.quire.label}: "
-                   + (f"{tracker.check_failure}, so the badge cannot show unchecked commits"
-                      if tracker.check_failure else "running again"))
+        label, failure = tracker.quire.label, tracker.check_failure
+        if failure:
+            tracker.check_steady = 0
+            if failure not in tracker.check_logged:
+                tracker.check_logged.add(failure)
+                yield f"commit check for {label}: {failure}, so the badge cannot show unchecked commits"
+        elif tracker.check_logged:
+            tracker.check_steady += 1
+            if tracker.check_steady >= CHECK_STEADY:
+                tracker.check_logged.clear()
+                yield f"commit check for {label}: running again"
 
 
 def darwin_start(pid):

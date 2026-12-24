@@ -205,11 +205,18 @@ superseded run. Local pushes never wait for these checks.
   `git = false` must leave the badge unmarked. A `GIT_DIR`, a `BASH_ENV`
   file and exported `git` and `source` functions in the worker's
   environment must not remove the mark. A missing helper, a missing Bash,
-  an unknown status and a spent time limit must each be reported once,
-  and once more on recovery, and a one-time refresh must print the
-  reason. A stand-in Git that never answers must be gone after the check
-  times out. A failing `protect`, as without Gitleaks, fails these tests
-  with its own message.
+  an unknown status and a Git read that timed out must each be reported
+  once, also when the check works on alternate cycles or two reasons take
+  turns, with recovery reported after three working cycles in a row. An
+  in-process watcher must write the reason to its log once in three
+  cycles, and a one-time refresh must print it. A stand-in Git that
+  answers nothing must cost one time limit, start no check and be gone
+  afterwards. One that hangs only on the check's question must be gone
+  after the check times out, and after `SIGTERM` to a one-time refresh,
+  which must still die of the signal. Git reads slower than one limit
+  must leave the mark in place. A failing `protect`, as without Gitleaks,
+  fails these tests with its own message. These tests wait on real time
+  limits of one to two seconds, and none covers `SIGKILL`.
   The cache field is checked behind a resolved path, behind the
   placeholder and at the length limit, and the reader against other
   values and rows from before the field. The mark is not tested through a
