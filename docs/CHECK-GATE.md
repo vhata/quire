@@ -66,7 +66,11 @@ superseded run. Local pushes never wait for these checks.
 - [Command tests](../test_quire.py) create temporary Git journals and check
   command names, journal isolation, agent dispatch, inbox edits, unrelated
   staged files and separate prompt caches. Two simultaneous captures meet
-  at the journal lock. A rejecting Git hook exercises capture recovery.
+  at the journal lock. A rejecting Git hook and a signal during the commit
+  both leave the inbox as it was and the next capture working. Captures are
+  refused on a detached HEAD, during a merge, rebase, cherry-pick or revert,
+  and for a symlinked or read-only inbox. The tests also check the inbox
+  file mode, today's heading below a later date and CRLF inboxes.
   Synthetic tokens exercise capture rejection, partial commits, staged
   changes and commit messages. The tests also check hook conflicts,
   inherited Git paths and scanner failures.

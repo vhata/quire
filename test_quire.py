@@ -3,9 +3,11 @@
 from pathlib import Path
 import os
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 TOOLKIT = Path(__file__).resolve().parent
@@ -118,29 +120,139 @@ class QuireTests(unittest.TestCase):
         self.assertEqual(self.command(root, "git", "show", ":NOW.md"), "garden\n")
         self.assertEqual((root / "NOW.md").read_text(), "unstaged changes\n")
 
-    def test_failed_capture_requires_recovery(self):
-        root = self.first
-        dump = (TOOLKIT / "bin/quire", root, "dump")
+    def dump(self, root, text):
+        return subprocess.run([TOOLKIT / "bin/quire", root, "dump", text], cwd=self.base, env=self.env,
+                              text=True, capture_output=True, start_new_session=True)
+
+    def reject_commits(self, root, script="exit 1"):
         hook = root / ".git/hooks/pre-commit"
         hook.parent.mkdir(exist_ok=True)
-        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.write_text(f"#!/bin/sh\n{script}\n")
         hook.chmod(0o700)
-        with self.assertRaises(subprocess.CalledProcessError) as failed:
-            self.command(self.base, *dump, "keep this")
-        self.assertIn("Saved to inbox.md, but the commit failed", failed.exception.stderr)
-        inbox = root / "inbox.md"
-        pending = inbox.read_text()
-        self.assertIn("- keep this\n", pending)
-        hook.unlink()
-        with self.assertRaises(subprocess.CalledProcessError) as refused:
-            self.command(self.base, *dump, "try later")
-        self.assertIn("existing inbox.md changes", refused.exception.stderr)
-        self.assertEqual(inbox.read_text(), pending)
-        self.assertEqual(self.command(root, "git", "show", "HEAD:inbox.md"), "# Inbox\n")
+        return hook
 
-        self.command(root, "git", "commit", "-qm", "Recover capture", "--only", "--", "inbox.md")
-        self.command(self.base, *dump, "try later")
-        self.assertEqual(self.committed_thoughts("HEAD"), ["try later", "keep this"])
+    def assert_untouched(self, root, head, content="# Inbox\n"):
+        self.assertEqual((root / "inbox.md").read_bytes(), content.encode())
+        self.assertEqual(self.command(root, "git", "rev-parse", "HEAD"), head)
+        self.assertEqual(self.command(root, "git", "status", "--porcelain", "--", "inbox.md"), "")
+        self.assertEqual([path.name for path in root.glob(".inbox*")], [])
+
+    def test_failed_commit_restores_the_inbox(self):
+        root = self.first
+        head = self.command(root, "git", "rev-parse", "HEAD")
+        self.command(root, "git", "add", "NOW.md")
+        hook = self.reject_commits(root)
+        for _ in range(2):
+            failed = self.dump(root, "keep this")
+            self.assertEqual(failed.returncode, 1)
+            self.assertIn("Nothing captured. The commit failed", failed.stderr)
+            self.assertIn("  keep this\n", failed.stderr)
+            self.assert_untouched(root, head)
+        self.assertEqual(self.command(root, "git", "diff", "--cached", "--name-only"), "NOW.md\n")
+
+        hook.unlink()
+        self.assertEqual(self.dump(root, "try later").returncode, 0)
+        self.assertEqual(self.committed_thoughts("HEAD"), ["try later"])
+
+    def test_interrupted_capture_restores_the_inbox(self):
+        # Signal the whole process group while the hook holds the commit
+        # open, as closing the terminal would.
+        root = self.first
+        head = self.command(root, "git", "rev-parse", "HEAD")
+        hook = self.reject_commits(root, "touch .git/reached; sleep 30")
+        capture = subprocess.Popen([TOOLKIT / "bin/quire", root, "dump", "interrupted"], cwd=self.base,
+                                   env=self.env, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(capture.kill)
+        deadline = time.monotonic() + 10
+        while not (root / ".git/reached").exists():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+        self.assertIn("- interrupted\n", (root / "inbox.md").read_text())
+        os.killpg(capture.pid, signal.SIGTERM)
+        self.assertEqual(capture.wait(10), 143)
+        self.assert_untouched(root, head)
+        hook.unlink()
+        self.assertEqual(self.dump(root, "afterwards").returncode, 0)
+        self.assertEqual(self.committed_thoughts("HEAD"), ["afterwards"])
+
+    def test_capture_requires_a_branch_and_no_operation_in_progress(self):
+        states = {
+            "detached": (["checkout", "-q", "--detach"], "HEAD is detached"),
+            "merge": (["merge", "-q", "side"], "A merge is in progress"),
+            "rebase": (["rebase", "-q", "side"], "A rebase is in progress"),
+            "cherry-pick": (["cherry-pick", "side"], "A cherry-pick is in progress"),
+            "revert": (["revert", "--no-edit", "HEAD~1"], "A revert is in progress"),
+        }
+        for name, (operation, reason) in states.items():
+            with self.subTest(name):
+                # Two branches change the same file so each operation stops.
+                root = self.create(name, name[:3])
+                branch = self.command(root, "git", "symbolic-ref", "--short", "HEAD").strip()
+                for target, text in (("side", "theirs\n"), (branch, "ours\n"), (branch, "later\n")):
+                    self.command(root, "git", "checkout", "-q", "-B", target, "HEAD" if target == "side" else target)
+                    (root / "NOW.md").write_text(text)
+                    self.command(root, "git", "add", "NOW.md")
+                    self.command(root, "git", "commit", "-qm", text.strip())
+                subprocess.run(["git", *operation], cwd=root, env=self.env, capture_output=True)
+                head = self.command(root, "git", "rev-parse", "HEAD")
+                refused = self.dump(root, "not now")
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn("Nothing captured. " + reason, refused.stderr)
+                self.assert_untouched(root, head)
+
+    def test_capture_refuses_a_symlinked_inbox_and_keeps_the_file_mode(self):
+        root = self.first
+        inbox = root / "inbox.md"
+        inbox.chmod(0o640)
+        self.assertEqual(self.dump(root, "kept mode").returncode, 0)
+        self.assertEqual(inbox.stat().st_mode & 0o777, 0o640)
+
+        if os.geteuid():  # root can write to a read-only file
+            inbox.chmod(0o440)
+            head = self.command(root, "git", "rev-parse", "HEAD")
+            content = inbox.read_text()
+            readonly = self.dump(root, "read-only")
+            self.assertIn("Nothing captured. inbox.md is read-only", readonly.stderr)
+            self.assert_untouched(root, head, content)
+            self.assertEqual(inbox.stat().st_mode & 0o777, 0o440)
+
+        root = self.second
+        self.command(root, "git", "mv", "inbox.md", "real.md")
+        (root / "inbox.md").symlink_to("real.md")
+        self.command(root, "git", "add", "inbox.md")
+        self.command(root, "git", "commit", "-qm", "Link the inbox")
+        head = self.command(root, "git", "rev-parse", "HEAD")
+        linked = self.dump(root, "through a link")
+        self.assertEqual(linked.returncode, 1)
+        self.assertIn("Nothing captured. inbox.md is a symbolic link", linked.stderr)
+        self.assertTrue((root / "inbox.md").is_symlink())
+        self.assert_untouched(root, head)
+
+    def test_capture_uses_todays_heading_wherever_it_is(self):
+        today = self.command(self.base, "date", "+%F").strip()
+        cases = {
+            "below a later date": (
+                f"# Inbox\n\n## 2999-01-01\n\n- future\n\n## {today}\n\n- earlier\n\n## 2000-01-01\n\n- old\n",
+                f"# Inbox\n\n## 2999-01-01\n\n- future\n\n## {today}\n\n- new\n- earlier\n\n## 2000-01-01\n\n- old\n"),
+            "above an older date": (
+                "# Inbox\n\n## 2000-01-01\n\n- old\n",
+                f"# Inbox\n\n## {today}\n\n- new\n\n## 2000-01-01\n\n- old\n"),
+            "CRLF heading": (
+                f"# Inbox\r\n\r\n## {today}\r\n\r\n- earlier\r\n",
+                f"# Inbox\r\n\r\n## {today}\r\n\r\n- new\r\n- earlier\r\n"),
+            "CRLF without dates": (
+                "# Inbox\r\n",
+                f"# Inbox\r\n\r\n## {today}\r\n\r\n- new\r\n"),
+        }
+        root = self.first
+        for name, (before, after) in cases.items():
+            with self.subTest(name):
+                (root / "inbox.md").write_bytes(before.encode())
+                self.command(root, "git", "commit", "-qm", name, "--only", "--", "inbox.md")
+                done = self.dump(root, "new")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual((root / "inbox.md").read_bytes(), after.encode())
+                self.assertEqual(self.command(root, "git", "status", "--porcelain", "--", "inbox.md"), "")
 
     def test_cli_and_existing_inbox_edits(self):
         cli = TOOLKIT / "bin/quire"
