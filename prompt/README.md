@@ -107,7 +107,7 @@ In `[ctx 38 a1 2d! inbox:1]`, `2d` means the last commit was two whole days ago.
 
 These marks appear only when the configured path is a Git worktree root with a commit. Set `git = false` in a badge's section to disable both marks and skip Git checks for that journal. A commit dated before 1970 or more than a day ahead of the clock shows no marks. The rest of the badge still appears.
 
-After upgrading, run `source ~/src/quire/shell.sh` in open terminals. Older shells skip rows with Git fields until you reload them, and show a journal configured through a symlink without its Git marks. New shells can display earlier caches while waiting for a refresh.
+After upgrading, run `source ~/src/quire/shell.sh` in open terminals. Older shells skip rows with Git fields until you reload them, and show a journal configured through a symlink without its Git marks. Sourcing alone keeps the journals a shell already registered and does not resolve their names, so a `local` badge matches the [registered name](#journals-behind-symlinks) only after `quire_prompt_enable` or `quire_add` runs again in that shell. New shells can display earlier caches while waiting for a refresh.
 
 ### Optional trackers
 
@@ -119,7 +119,7 @@ Choose at most one optional tracker per quire. All active entries refresh regard
 
 The watcher checks local files about every 30 seconds and polls remote trackers every ten minutes. The prompt reads only the atomically replaced `.cache/quire/counts` using Bash builtins. It never starts a CLI or waits for a refresh.
 
-To keep each prompt quick, the reader stops after 64 lines of each `counts` file and at any line whose fields hold more than 8183 characters. That covers 64 badges per `quire.toml` and any path Linux or macOS accepts. A journal behind a symlink has two paths on its line. If both would not fit, the worker leaves the resolved one out and the badge matches the configured path only. Later sections show no badge, so split a larger configuration across journals. A last line without a newline is ignored.
+To keep each prompt quick, the reader stops after 64 lines of each `counts` file and at any line of 8192 characters or more. That covers 64 badges per `quire.toml` and any path Linux or macOS accepts. A journal behind a symlink has two paths on its line. If both would not fit, the worker leaves the resolved one out and the badge matches the configured path only. Later sections show no badge, so split a larger configuration across journals. A last line without a newline is ignored.
 
 `inbox:2` means two items await triage. `t?` means no usable Todoist count yet. `t2~` means the last successful count was two and the latest check failed. Asana data older than 20 minutes also gets a tilde. A separate `~` marks a quire whose prompt cache is over 90 seconds old.
 

@@ -138,8 +138,14 @@ out when the path holds a tab, newline or carriage return, or when the line
 would reach the reader's length limit, and the row then matches by its
 first field alone. The reader accepts a row with no tenth field and skips a
 row whose tenth field is not an absolute path. It ignores any fields after
-the tenth. A reader from before this field takes it as part of the dirty
-flag, so it shows the badge without Git marks.
+the tenth. Tab is whitespace to Bash's `read`, so neighbouring tabs count as
+one separator and a field cannot be empty. A value written after an omitted
+tenth field would be read as the tenth field, and the row would be skipped
+unless that value were an absolute path. A change that adds an eleventh
+field must therefore write the tenth in every row, with a placeholder such
+as the first field's own path when the two are equal. A reader from before
+the tenth field takes it as part of the dirty flag, so it shows the badge
+without Git marks.
 
 Bash has no builtin that resolves `$PWD` without a subshell or a change of
 directory, so the reader compares `$PWD` as text. A `local` row matches when
@@ -153,9 +159,27 @@ Paths are compared as quoted strings and only their lengths enter
 arithmetic.
 
 The reader takes at most 64 lines from each cache file. It reads up to 8192
-characters at a time and stops at the first line whose fields hold 8184
-characters or more, because the rest of that line would otherwise be parsed
-as a row. It ignores a final line with no newline. Apart from dropping a
+characters at a time. A read that fills up has stopped inside a line, and
+the rest of that line would otherwise be parsed as a row, so the reader
+stops at the first line that could have filled a read. It cannot see how
+many characters a read took, so it adds up the lengths of the fields and
+allows for the separators between them. For a line of nine fields or more
+with single tabs, which is what the worker writes, the sum is exact and the
+reader stops at a line of 8192 characters or more, not counting the
+newline. The nine fields of such a line then hold at most 8183 characters
+and the ten fields of a line with a resolved path at most 8182. A line of
+fewer fields is charged for eight separators it does not have and stops up
+to eight characters sooner. A seven-field line stops at 8190.
+
+The sum falls short when `read` discards tabs the reader did not allow for.
+That happens with a leading or doubled tab, and when a read ends on a tab
+that follows the ninth field or a later one. Such a line can fill a read
+without being noticed, and its remainder is then parsed as a row and shown
+if it is valid. The worker never writes a line like that. A cache from
+another source can, and the reader already renders any valid cache it
+finds.
+
+The reader ignores a final line with no newline. Apart from dropping a
 tenth field that would not fit, the worker does not enforce these limits
 when writing, so rows past them show no badge.
 

@@ -241,7 +241,12 @@ def row(tracker):
     # it names nothing new, holds a character the row format cannot carry,
     # or would make the line too long to read. Bytes are never fewer than
     # the characters Bash counts.
-    physical = os.path.realpath(w.root)
+    # A path the system refuses outright, such as one holding a NUL, has no
+    # resolved form. Its row must not cost the other badges their refresh.
+    try:
+        physical = os.path.realpath(w.root)
+    except (OSError, ValueError):
+        physical = str(w.root)
     if (physical != str(w.root) and not any(c in physical for c in "\t\n\r")
             and len(os.fsencode(f"{line}\t{physical}")) < READER_LINE):
         line += f"\t{physical}"

@@ -18,7 +18,7 @@ _quire_prompt_read() {
     [[ -f $1 && -r $1 ]] || return 0
 
     # Only Bash builtins here. Treat cache contents as data, never shell code.
-    # Bound the work per prompt: at most 64 lines of fewer than 8184 characters
+    # Bound the work per prompt: at most 64 lines of fewer than 8192 characters
     # from each file. A final line without a newline is never rendered.
     while (( rows++ < 64 )) &&
             IFS=$'\t' read -r -n 8192 root mode label tasks inbox badge expires committed dirty physical later; do

@@ -111,10 +111,15 @@ superseded run. Local pushes never wait for these checks.
   A `local` badge is refreshed, registered and entered through a symlink
   and through its target in all eight combinations, and through a second
   symlink that must not match. Further tests cover a configured
-  subdirectory under the registered name, a resolved path the worker must
-  leave out, rows with a malformed tenth field or fields after it, paths
-  that look like patterns or commands, and the line limit at each field
-  count.
+  subdirectory under the registered name, a directory beside the
+  registered one that shares the start of its name, registered directories
+  named with `*`, `?` and `[`, and three journals registered together with
+  two behind symlinks. The worker must leave out a resolved path with a
+  tab, one that would reach the line limit counted in bytes, and one for a
+  configured path with a NUL, whose row must not stop the others. Reader
+  tests cover rows with a malformed tenth field or fields after it, paths
+  that look like patterns or commands, and the line limit from nine fields
+  up.
   The suite simulates idle expiry, configuration edits and recovery.
   A disposable worker replaces its own process to test source upgrades,
   lock continuity and a stop request during startup.

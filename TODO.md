@@ -159,3 +159,17 @@ Keep the cache outside the journal, keyed by the journal path, for example
 under `${XDG_CACHE_HOME:-~/.cache}/quire/`. Change the writer, the reader,
 the stop file path in the guides and the Asana file location together. Test
 that a committed `counts` file is ignored.
+
+### Q? — A configured path with a NUL is written to the cache
+
+Low. `Quire.__post_init__` in [refresh.py](prompt/refresh.py) rejects a tab,
+newline or carriage return in `path` and accepts a NUL. The worker writes
+the NUL into `counts` with `?` for both counts, and `--diagnose` reports
+the configuration valid. Bash's `read` drops the byte, so
+`path = "a\u0000b"` with `visibility = "local"` shows its badge inside the
+journal's `ab` directory.
+
+Reject NUL with the other characters so that `--diagnose` names the entry.
+That makes the whole file fail to load, as any other invalid entry does, so
+decide whether one bad section should stop the other badges refreshing.
+Test the diagnostic message and that no NUL reaches the cache.
