@@ -58,22 +58,6 @@ each case above and document the mark in the prompt guide.
 
 ## Bugs and security
 
-### Q37 — The repository gate can miss a secret in a file over 125 kB
-
-Security, low. `gitleaks dir` in [check](check) reads each file 100,000
-bytes at a time, runs on to the next blank line and cuts after 25,000 more
-bytes without one. Measured with 20,000 synthetic tokens, one per line, in
-one file: the token across byte 125,000 was not reported, then one about
-every 28.7 kB. A file of 98,400 bytes lost none. No tracked text file is
-over 50 kB today, so nothing is exposed yet. The history scan on pull
-requests has not been measured.
-
-The stream filter in [scan](bin/scan) does not apply, because Gitleaks reads
-the files itself. Fail the gate when a tracked file that Gitleaks scans is
-longer than 100,000 bytes, or pipe such files through `gitleaks stdin` in
-parts the way `scan` does. Test with a token across byte 125,000.
-
-
 ### Q34 — A committed cache renders invented badges
 
 Security, low. Left over from Q23. The worker now refuses a symlinked or
