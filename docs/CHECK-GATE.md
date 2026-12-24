@@ -96,19 +96,30 @@ same configuration. A match of up to 40,000 bytes is whole in one of them.
 Each copy starts with 100,000 newlines, so Gitleaks reads the part whole in
 its second read and never judges the type of the file by the first bytes
 of a part. A long file is scanned in parts even where the directory scan
-skips it as an executable, document or archive.
+skips it as an executable, document or archive. The copies take about four
+and a half times the space of the files. They are removed when the script
+ends, including on an interrupt, a hangup or a termination signal.
 
 The script walks the directory being checked, so it reads untracked files
-in a checkout and everything in a snapshot. It leaves out symlinks and
-directories called `.git`, `.cache` and `__pycache__`, as the whitespace
-check does. A part of `notes/long.txt` is stored as
-`notes/long.txt/40000/long.txt`: the file's path, the byte offset of the
-part, then the file's name. An allowlist that matches the start or the end
-of a path therefore applies to the parts as well, including the worktree
-skip above and the image paths in Gitleaks' default configuration. A
-pattern anchored at both ends does not match a part. A finding names that
-path, with a line counted from the offset after the 100,000 empty lines. A
-`.gitleaksignore` entry for the file does not cover its parts.
+in a checkout and everything in a snapshot. It leaves out symlinks,
+directories called `.git`, `.cache` and `__pycache__`, and
+`.claude/worktrees/` at the root, as the whitespace check does. It lists
+the files before it makes its temporary directory, so a `TMPDIR` inside
+the checkout is not copied.
+
+A part of `notes/long.txt` is stored as `40000/notes/long.txt`: the byte
+offset of the part, then the file's path. An allowlist that matches the
+end of a path or a directory anywhere in it therefore applies to the
+parts, as the image paths in Gitleaks' default configuration do. One
+anchored at the start of a path does not, which is why the script names
+the worktree directory itself. A `.gitleaksignore` entry for the file
+does not cover its parts.
+
+For each finding the script prints the file, the line in that file and the
+rule, once, and none of the text. It exits 1 for findings and 2 when the
+scan could not run, with the reason. A part's path is a few characters
+longer than the file's. A file whose own path is within those few
+characters of the system's limit fails the gate by name.
 
 ## Pull requests
 
@@ -142,11 +153,19 @@ superseded run. Local pushes never wait for these checks.
   it in the copy, in the worktree and in a directory named like the skipped
   one, pass it in the skipped directory, and refuse it through the real hook.
   Without the gate, the parts of a file of 20,000 tokens must report every
-  one where the directory scan does not. Parts that begin with the first
-  bytes of an executable, a PDF and a ZIP archive must still report a token
-  that only they hold whole. The parts of random files are compared with
-  the files for length, overlap and cover, and a walk checks which
-  directories and links are left out.
+  one where the directory scan does not. One full part scanned alone must
+  report every token in it, which fails if Gitleaks cuts the part. Parts
+  that begin with the first bytes of an executable, a PDF and a ZIP archive
+  must still report a token that only they hold whole. The parts of random
+  files are compared with the files for length, overlap, cover and the
+  lines counted before each. A walk checks which directories and links are
+  left out and that files named like a skipped directory are kept. The
+  script itself must print the file, real line and rule of each finding
+  once, pass with no long file, and exit 2 without naming a finding for a
+  missing configuration and a scanner that dies. It must scan a file at a
+  path of 803 characters, fail by name for one at the longest path the
+  system takes, ignore its own temporary directory inside the tree, and
+  leave no copies after `SIGTERM`, `SIGHUP` and `SIGINT`.
 - The [interactive test](../tests/test_interactive.py) starts Bash on a
   pseudo-terminal with an empty home directory and a disposable `--rcfile`.
   The file sets a `PROMPT_COMMAND`, sources `shell.sh` and registers two Git
@@ -322,8 +341,10 @@ test covers a match longer than 8,000 bytes inside a long run without blank
 lines, which either run can miss.
 
 In the gate, the scan of long files in parts depends on Gitleaks reading
-100,000 bytes at a time, as 8.30.1 does. The tests would notice a version
-that reads less. A match longer than 40,000 bytes in a file over 100,000
+100,000 bytes at a time, as the pinned 8.30.1 does. The test that scans
+one part alone fails when the part is cut, which it was with half the
+newlines before it. It has not been run against a Gitleaks that reads
+another length. A match longer than 40,000 bytes in a file over 100,000
 bytes can cross both a cut and the end of every part. A long file in a
 directory called `.cache` or `__pycache__` is only scanned whole, which
 includes one forced into the index there. The history scan was measured by
