@@ -123,6 +123,7 @@ tab-separated row with these fields in order.
 7. Expiry in Unix seconds
 8. HEAD committer timestamp in Unix seconds, or `-` when unavailable or disabled
 9. Dirty flag (`1` for staged, unstaged or untracked changes, otherwise `0`)
+10. Resolved physical path of the first field, written only when it differs
 
 The worker reads Git only for configured worktree roots with `git` enabled.
 It writes `-` and `0` when it cannot read both the latest commit and status,
@@ -132,11 +133,31 @@ clock or longer than 12 digits. Bash validates the pair and uses
 fields are absent, as in seven-field caches, or fail validation renders
 without Git marks. Any other invalid field skips the row.
 
+The worker resolves the tenth field on every refresh. It leaves the field
+out when the path holds a tab, newline or carriage return, or when the line
+would reach the reader's length limit, and the row then matches by its
+first field alone. The reader accepts a row with no tenth field and skips a
+row whose tenth field is not an absolute path. It ignores any fields after
+the tenth. A reader from before this field takes it as part of the dirty
+flag, so it shows the badge without Git marks.
+
+Bash has no builtin that resolves `$PWD` without a subshell or a change of
+directory, so the reader compares `$PWD` as text. A `local` row matches when
+`$PWD` is at or under the first field, the tenth field, or the same
+directory spelled under the name this shell registered.
+`quire_prompt_enable` resolves the registered directory once and keeps the
+result in `_QUIRE_PROMPT_REAL`, at the same index as the name in
+`_QUIRE_PROMPT_DIRS`. When the row's resolved path is at or under that
+directory, the reader swaps the resolved prefix for the registered name.
+Paths are compared as quoted strings and only their lengths enter
+arithmetic.
+
 The reader takes at most 64 lines from each cache file. It reads up to 8192
 characters at a time and stops at the first line whose fields hold 8184
 characters or more, because the rest of that line would otherwise be parsed
-as a row. It ignores a final line with no newline. The worker does not
-enforce these limits when writing, so rows past them show no badge.
+as a row. It ignores a final line with no newline. Apart from dropping a
+tenth field that would not fit, the worker does not enforce these limits
+when writing, so rows past them show no badge.
 
 Each run of the hook also prepends `${QUIRE_PROMPT}` to `PS1` when `PS1`
 contains neither that text nor `$QUIRE_PROMPT`. This keeps the badges when
@@ -238,5 +259,9 @@ tracker request is waiting on the network.
   only the shells that register with it.
 - The prompt renders any valid `.cache/quire/counts`, including one
   committed to a cloned journal, until a refresh replaces it.
-- For `local` visibility, use the same logical path for registration,
-  refresh and navigation. A symlink and its target can match differently.
+- A `local` badge matches three spellings of its directory: the path the
+  refresh was given, that path with every symlink resolved, and the name
+  the shell registered. A shell that arrives through any other symlink, or
+  through a path with only some of its symlinks resolved, shows no badge.
+  The registered name is resolved once, so register again after pointing
+  a symlink somewhere else.

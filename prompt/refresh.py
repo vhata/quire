@@ -25,6 +25,8 @@ IDLE_SECONDS = 300
 # A journal file larger than this shows "?" instead of a count.
 MAX_FILE_BYTES = 1 << 20
 LOG_BYTES = 1 << 16
+# The prompt reader stops at a line of this many characters or more.
+READER_LINE = 8192
 CONFIG_ERRORS = (OSError, ValueError, TypeError, AttributeError, RuntimeError)
 SCRIPT = Path(__file__).absolute()
 
@@ -233,7 +235,17 @@ def row(tracker):
     badge = tracker.read()
     committed, dirty = git_state(w.root) if w.git else ("-", 0)
     expires = int(time.time()) + 3 * LOCAL_SECONDS
-    return f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\t{committed}\t{dirty}\n"
+    line = f"{w.root}\t{w.visibility}\t{w.label}\t{tasks}\t{inbox}\t{badge}\t{expires}\t{committed}\t{dirty}"
+    # Bash cannot resolve its working directory while drawing a prompt, so
+    # give it the resolved path to compare as well. Leave the field out when
+    # it names nothing new, holds a character the row format cannot carry,
+    # or would make the line too long to read. Bytes are never fewer than
+    # the characters Bash counts.
+    physical = os.path.realpath(w.root)
+    if (physical != str(w.root) and not any(c in physical for c in "\t\n\r")
+            and len(os.fsencode(f"{line}\t{physical}")) < READER_LINE):
+        line += f"\t{physical}"
+    return line + "\n"
 
 
 def replace_file(path, text):

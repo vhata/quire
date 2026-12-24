@@ -80,14 +80,26 @@ The check waits for the launcher and interpreter, validates `quire.toml` and che
 
 ## Settings
 
-Each section of [`quire.toml`](quire.toml.example) defines one badge and requires a `visibility` mode. Labels start with a lowercase letter and can contain lowercase letters and digits. The default `path = "."` reads the journal containing the file. For multiple badges, use a different `path` in each section. Relative paths use the configuration directory. You can also use `~/` or an absolute path. Use the same logical path for registration and refresh if you enter the journal through a symlink. Keep credentials out of this file.
+Each section of [`quire.toml`](quire.toml.example) defines one badge and requires a `visibility` mode. Labels start with a lowercase letter and can contain lowercase letters and digits. The default `path = "."` reads the journal containing the file. For multiple badges, use a different `path` in each section. Relative paths use the configuration directory. You can also use `~/` or an absolute path. Keep credentials out of this file.
 
 | Mode | When it appears |
 | --- | --- |
 | `always` | Every prompt, including zero open actions |
-| `local` | In this quire or its descendants, matching Bash's logical path including any configured symlink |
+| `local` | In this quire or its descendants, under a [name Quire knows](#journals-behind-symlinks) |
 | `attention` | Inbox items, a positive tracker count, Git marks, missing data or stale counts |
 | `off` | Hidden and skipped by the worker |
+
+### Journals behind symlinks
+
+Bash keeps the path you typed in `$PWD`, and the prompt compares that text without resolving it. A `local` badge appears when `$PWD` is at or under one of three spellings of the configured directory.
+
+- The path the refresh used. This is the directory given to `refresh.py` or `--watch`, joined with the section's `path`.
+- That path with every symlink resolved.
+- The name this shell passed to `quire_prompt_enable` or `quire_add`, followed by the same subdirectory.
+
+With `~/notes` a symlink to `~/Sync/notes`, a shell that registered either name shows the badge in both when the refresh went through `~/notes`. When the refresh went through `~/Sync/notes`, the badge shows there in every shell, and under `~/notes` only in shells that registered `~/notes`.
+
+A second symlink that neither the refresh nor this shell's registration named shows no badge. Nor does a path that resolves some of its symlinks and keeps others. Use one name throughout if you are unsure. A shell remembers the first name it registered for a journal and resolves it at that moment. After pointing a symlink at another directory, run `quire_prompt_enable` again in open shells.
 
 ### Git marks
 
@@ -95,7 +107,7 @@ In `[ctx 38 a1 2d! inbox:1]`, `2d` means the last commit was two whole days ago.
 
 These marks appear only when the configured path is a Git worktree root with a commit. Set `git = false` in a badge's section to disable both marks and skip Git checks for that journal. A commit dated before 1970 or more than a day ahead of the clock shows no marks. The rest of the badge still appears.
 
-After upgrading, run `source ~/src/quire/shell.sh` in open terminals. Older shells skip rows with Git fields until you reload them. New shells can display earlier caches while waiting for a refresh.
+After upgrading, run `source ~/src/quire/shell.sh` in open terminals. Older shells skip rows with Git fields until you reload them, and show a journal configured through a symlink without its Git marks. New shells can display earlier caches while waiting for a refresh.
 
 ### Optional trackers
 
@@ -107,7 +119,7 @@ Choose at most one optional tracker per quire. All active entries refresh regard
 
 The watcher checks local files about every 30 seconds and polls remote trackers every ten minutes. The prompt reads only the atomically replaced `.cache/quire/counts` using Bash builtins. It never starts a CLI or waits for a refresh.
 
-To keep each prompt quick, the reader stops after 64 lines of each `counts` file and at any line whose fields hold more than 8183 characters. That covers 64 badges per `quire.toml` and any path Linux or macOS accepts. Later sections show no badge, so split a larger configuration across journals. A last line without a newline is ignored.
+To keep each prompt quick, the reader stops after 64 lines of each `counts` file and at any line whose fields hold more than 8183 characters. That covers 64 badges per `quire.toml` and any path Linux or macOS accepts. A journal behind a symlink has two paths on its line. If both would not fit, the worker leaves the resolved one out and the badge matches the configured path only. Later sections show no badge, so split a larger configuration across journals. A last line without a newline is ignored.
 
 `inbox:2` means two items await triage. `t?` means no usable Todoist count yet. `t2~` means the last successful count was two and the latest check failed. Asana data older than 20 minutes also gets a tilde. A separate `~` marks a quire whose prompt cache is over 90 seconds old.
 

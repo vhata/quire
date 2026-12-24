@@ -44,15 +44,6 @@ Cover restart, changed settings and a malformed state file in
 [test_prompt.py](prompt/test_prompt.py), and remove the rough edge from the
 architecture guide.
 
-### Q9 — Match `local` visibility through symlinks
-
-`local` badges compare the logical `$PWD` with the configured path as text in
-[prompt.sh](prompt/prompt.sh), so a journal reached through a symlink and
-through its target can match differently. Have the worker write the physical
-path as well, or compare both forms, without adding external commands to the
-renderer. Test registration, refresh and navigation through a symlink and
-through its target.
-
 ### Q10 — Run the watcher on macOS
 
 `--watch` needs the `setsid` command and Linux `/proc`. On macOS it refuses to
