@@ -36,30 +36,41 @@ _quire_prompt_cache() {
         fi
         base=$HOME/.cache
     fi
-    # command skips a function of the same name. GNU and BSD both print the
-    # digest first.
-    if type -P sha256sum >/dev/null; then
-        digest=$(printf %s "$1" | command sha256sum)
-    else
-        digest=$(printf %s "$1" | command shasum -a 256)
-    fi 2>/dev/null
+    # builtin and command skip functions of the same names. GNU and BSD
+    # both print the digest first. shasum is tried when sha256sum is
+    # missing, fails or prints anything else.
+    digest=$(builtin printf %s "$1" | command sha256sum 2>/dev/null)
     digest=${digest%% *}
+    if [[ ${#digest} != 64 || $digest == *[!0123456789abcdef]* ]]; then
+        digest=$(builtin printf %s "$1" | command shasum -a 256 2>/dev/null)
+        digest=${digest%% *}
+    fi
     if [[ ${#digest} != 64 || $digest == *[!0123456789abcdef]* ]]; then
         echo 'Naming the prompt cache needs sha256sum or shasum.' >&2
         return 1
     fi
-    printf '%s\n' "$base/quire/$digest"
+    builtin printf '%s\n' "$base/quire/$digest"
+}
+
+# Set REPLY to directory $2 as an absolute path, the way `cd $1` names it.
+# -L keeps symlinks and takes each `..` off the name, as the worker does
+# with the directory it is given. -P resolves symlinks. Registration and
+# quire_prompt_cache apply -L and then -P, so they name one cache. The x
+# keeps a newline that ends the name, which $(...) would drop.
+_quire_prompt_path() {
+    REPLY=$(CDPATH='' builtin cd "$1" -- "$2" >/dev/null && builtin pwd "$1" && builtin printf x) || return 1
+    REPLY=${REPLY%$'\nx'}
 }
 
 # Print where the worker keeps the counts, log and stop file for a journal.
 quire_prompt_cache() {
-    local physical
+    local REPLY
     if [[ $# != 1 || -z $1 || $1 == - ]]; then
         echo 'usage: quire_prompt_cache DIRECTORY' >&2
         return 2
     fi
-    physical=$(CDPATH='' builtin cd -P -- "$1" >/dev/null && builtin pwd -P) || return 1
-    _quire_prompt_cache "$physical"
+    _quire_prompt_path -L "$1" && _quire_prompt_path -P "$REPLY" || return 1
+    _quire_prompt_cache "$REPLY"
 }
 
 _quire_prompt_read() {
@@ -70,10 +81,11 @@ _quire_prompt_read() {
     # cannot be trusted, already checked by the caller, or empty for no colour.
     # $6 is the registered directory.
     local here=${6-} real=${2-}
-    # The worker keeps this file in a directory it made for this user alone.
-    # Show nothing from a file or directory that someone else owns or that
-    # is a symlink.
-    [[ -f $1 && -r $1 && -O $1 && ! -L $1 && -O ${1%/*} && ! -L ${1%/*} ]] || return 0
+    # The worker keeps this file in a directory it made for this user alone,
+    # inside Quire's own. Show nothing when the file or either directory
+    # belongs to someone else or is a symlink.
+    [[ -f $1 && -r $1 && -O $1 && ! -L $1 && -O ${1%/*} && ! -L ${1%/*} &&
+       -O ${1%/*/*} && ! -L ${1%/*/*} ]] || return 0
 
     # Only Bash builtins here. Treat cache contents as data, never shell code.
     # Bound the work per prompt: at most 64 lines of fewer than 8192 characters
@@ -187,12 +199,13 @@ quire_prompt_update() {
 }
 
 quire_prompt_enable() {
-    local root dir hook index physical cache registered='' hooked=''
+    local root dir hook index physical cache REPLY registered='' hooked=''
     if [[ -z ${1-} || ${1-} == - ]] || (( $# > 2 )) || [[ $# == 2 && $2 != --watch && $2 != --diagnose ]]; then
         echo 'usage: quire_prompt_enable DIRECTORY [--watch|--diagnose]' >&2
         return 2
     fi
-    root=$(CDPATH='' builtin cd -L -- "$1" >/dev/null && builtin pwd -L) || return 1
+    _quire_prompt_path -L "$1" || return 1
+    root=$REPLY
     if [[ ! -f $root/quire.toml || ! -r $root/quire.toml ]]; then
         printf 'Cannot read %s/quire.toml\n' "$root" >&2
         return 1
@@ -212,7 +225,8 @@ quire_prompt_enable() {
     # Resolve the directory and name its cache once, here, where a subshell
     # and a command are allowed. The hook may use neither. A shell that
     # cannot name the cache starts no worker.
-    physical=$(CDPATH='' builtin cd -P -- "$root" >/dev/null && builtin pwd -P) || return 1
+    _quire_prompt_path -P "$root" || return 1
+    physical=$REPLY
     cache=$(_quire_prompt_cache "$physical") || return 1
     if (( $# == 2 )); then
         # The worker checks its cache, then detaches itself and lets this

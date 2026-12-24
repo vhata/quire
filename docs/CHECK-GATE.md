@@ -396,6 +396,19 @@ superseded run. Local pushes never wait for these checks.
   journal's cache. Tests that render with an empty `PATH` empty it
   after registration, and the launcher test keeps a `PATH` that holds the
   digest command alone.
+  `quire_prompt_cache`, registration and the worker must name one cache
+  for a path that leaves a symlink through `..`, and a name ending in a
+  newline must keep it. A `sha256sum` that fails, prints a usage line or
+  prints capitals must leave the name to `shasum`, and functions called
+  `printf`, `sha256sum` and `shasum` must change nothing. `refresh.py .`
+  followed by registering `.` must show the badge from a directory
+  entered by its own name, through a symlink and, where the file system
+  ignores case, under another case. That last part is skipped elsewhere,
+  so the pull request run on Linux does not reach it. The reader must
+  also ignore a `quire` directory that is a symlink. With a simulated
+  other owner the worker must create no cache home, and a cache directory
+  made first under `umask 002` must be accepted when made as the guide
+  says and refused when made with `mkdir -p -m 700`.
 
 ## What the gate cannot see
 

@@ -100,9 +100,10 @@ printf %s "$(cd ~/garden && pwd -P)" | sha256sum    # or: shasum -a 256
 ```
 
 - `~/notes` and the directory it links to share one cache and one watcher.
-- A journal that you move or rename starts with an empty cache and shows no badge until its next refresh. The old directory stays behind and can be deleted. So can any directory under `~/.cache/quire/`: the first line of its `counts` begins with the journal it belongs to, and a refresh writes it again.
-- A shell works out the directory when it registers a journal, which runs `sha256sum` or `shasum` once. Change `XDG_CACHE_HOME` before registering, and use the same value in every shell and for one-time refreshes. Shells with different values each start a watcher of their own. With neither `XDG_CACHE_HOME` nor `HOME` set to an absolute path, registration and the worker stop with a message.
-- A shell running as another user, such as `sudo -s` with your `HOME`, shows no badges. The prompt only reads a cache that its own user owns.
+- A journal that you move or rename starts with an empty cache and shows no badge until its next refresh. The old directory stays behind and can be deleted. So can any directory under `~/.cache/quire/`, because a refresh writes it again. Each line of its `counts` begins with the path of one badge, which is the journal unless that section of `quire.toml` sets `path`.
+- A shell works out the directory when it registers a journal, which runs `sha256sum` once, or `shasum` where that is missing or fails. On the laptop where this was measured, registering one journal without `--watch` took about 2.5 ms before the cache moved, about 8 ms with `sha256sum` and 15 to 22 ms with `shasum` alone. Treat these as rough figures for one machine.
+- The directory follows the spelling of the path. On a disk that ignores case, as macOS does by default, `~/Garden` and `~/garden` are one journal with two caches, so a badge registered under one spelling shows nothing from a refresh run under the other, and each spelling gets a watcher of its own. Use one spelling in your startup file, for one-time refreshes and in scripts. `refresh.py .` takes the spelling of the shell's current directory. Change `XDG_CACHE_HOME` before registering, and use the same value in every shell and for one-time refreshes. Shells with different values each start a watcher of their own. With neither `XDG_CACHE_HOME` nor `HOME` set to an absolute path, registration and the worker stop with a message.
+- A shell running as another user, such as `sudo -s` with your `HOME`, shows no badges. The prompt only reads a cache that its own user owns, and a worker started there refuses to create one in your home.
 
 ### Upgrading from a cache inside the journal
 
@@ -128,7 +129,7 @@ The check runs the worker's interpreter in the foreground, validates `quire.toml
 - If it reports `cannot load`, correct the indicated configuration error. An existing watcher resumes polling after the fix.
 - If it says that no badge is written for a label because its path cannot be encoded, a directory in that path has a name that is not valid text in your locale. Rename the directory. The other badges are unaffected. This line appears even while a watcher is running, and the watcher notes the label in its log.
 - It prints the journal's [cache directory](#where-the-cache-is), also while a watcher is running, and the file each `asana = true` badge reads.
-- If it reports `cannot use the cache`, replace the symlink or file at the named path with a directory you own, or remove it and let the worker create one. For a directory that others can write to, run `chmod go-w` on it. If it asks for `HOME` or `XDG_CACHE_HOME`, set one to an absolute path.
+- If it reports `cannot use the cache`, replace the symlink or file at the named path with a directory you own, or remove it and let the worker create one. For a directory that others can write to, run `chmod go-w` on it. That happens to `quire` when another program makes the directories first under a umask that leaves group write on. If it asks for `HOME` or `XDG_CACHE_HOME`, set one to an absolute path.
 - If it says that `.cache/quire` or `.cache/asana` is left from an earlier version, see [the upgrade steps](#upgrading-from-a-cache-inside-the-journal).
 - Read `log` in the cache directory for failures the watcher met while detached. Each line gives the time, the worker PID and the stage. A failure adds the exception type and, for file errors, the path. A badge left out adds its label.
 - `Prompt refresh is already running` means another process holds a refresh lock. A watcher or a one-time refresh may be using it.
@@ -150,7 +151,7 @@ Each section of [`quire.toml`](quire.toml.example) defines one badge and require
 
 Bash keeps the path you typed in `$PWD`, and the prompt compares that text without resolving it. A `local` badge appears when `$PWD` is at or under one of three spellings of the configured directory.
 
-- The path the refresh used. This is the directory given to `refresh.py` or `--watch`, joined with the section's `path`.
+- The path the refresh used. This is the directory given to `refresh.py` or `--watch`, joined with the section's `path`. A relative directory such as `.` is taken from the shell's `$PWD`, symlinks included.
 - That path with every symlink resolved.
 - The name this shell passed to `quire_prompt_enable` or `quire_add`, followed by the same subdirectory.
 
@@ -180,7 +181,7 @@ With [colour](#colour-the-badges) the badge is red, and an `attention` badge app
 
 Choose at most one optional tracker per quire. All active entries refresh regardless of the current directory. Fresh zero tracker counts are hidden.
 
-- `asana = true` shows `a4` for four overdue tasks. Quire reads the file `asana` in the [cache directory](#where-the-cache-is) of the configured journal path, `"$(quire_prompt_cache ~/garden)/asana"`, and never a file inside the journal. `--diagnose` prints the full name. Supply a separate program to keep this file current, creating the directory with `mkdir -p -m 700` if it is missing, with two lines, `overdue=4` and `checked=` followed by the time of the check. Write the time as Unix seconds (`checked=1793511000`, from `date +%s`) or as an ISO 8601 timestamp with a UTC offset, for example `checked=2026-11-01T01:30:00-04:00` from `date -Iseconds`, or `checked=2026-11-01T05:30:00Z`. Other ISO 8601 spellings that Python's `datetime.fromisoformat` reads are accepted when they carry an offset. The older form `checked=YYYY-MM-DD HH:MM` in local time still works, but it is ambiguous in the hour that repeats when clocks go back, and a fresh file then shows `~` for that hour.
+- `asana = true` shows `a4` for four overdue tasks. Quire reads the file `asana` in the [cache directory](#where-the-cache-is) of the configured journal path, `"$(quire_prompt_cache ~/garden)/asana"`, and never a file inside the journal. `--diagnose` prints the full name. Supply a separate program to keep this file current, creating the directory with `(umask 077; mkdir -p "$(quire_prompt_cache ~/garden)")` if it is missing, with two lines, `overdue=4` and `checked=` followed by the time of the check. Write the time as Unix seconds (`checked=1793511000`, from `date +%s`) or as an ISO 8601 timestamp with a UTC offset, for example `checked=2026-11-01T01:30:00-04:00` from `date -Iseconds`, or `checked=2026-11-01T05:30:00Z`. Other ISO 8601 spellings that Python's `datetime.fromisoformat` reads are accepted when they carry an offset. The older form `checked=YYYY-MM-DD HH:MM` in local time still works, but it is ambiguous in the hour that repeats when clocks go back, and a fresh file then shows `~` for that hour.
 - `todoist = "Overdue infrastructure"` shows `t2` for two distinct tasks matching that saved Todoist filter. Use an existing filter restricted to the project and overdue tasks. Requires an authenticated `td`.
 - `issues = "owner/repo"` shows `i3` for three open issues assigned to you in that repository. Requires an authenticated `gh`.
 

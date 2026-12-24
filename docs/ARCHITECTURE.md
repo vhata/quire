@@ -252,17 +252,33 @@ message.
 
 The worker names the directory in `cache_dir`. The shell names it in
 `_quire_prompt_cache`, once, when a journal is registered, where it may
-start a command: `sha256sum`, or `shasum` where that is missing. The hook
+start a command: `sha256sum`, or `shasum` where that is missing, fails
+or prints anything but a digest. The hook
 only reads the result from `_QUIRE_PROMPT_CACHE`, which shares its indexes
 with `_QUIRE_PROMPT_DIRS`. `quire_prompt_cache DIR` prints the directory.
-The two sides agree because `cd -P` in Bash and `os.path.realpath` in
-Python both resolve symlinks and neither changes the case or the Unicode
-form of a name. The path is hashed as bytes, so a name that is not valid
-text in the locale gets a cache like any other.
 
-The name follows the path as it is spelled. A journal that is moved or
-renamed starts with an empty cache, as does one reached under a name that
-differs only in case on a file system that ignores case. Its stored
+Both sides reach the resolved path in the same two steps. The directory
+is first made absolute by name: a relative one is joined to the shell's
+`$PWD` and each `..` removes the name before it, as `cd -L` does. The
+worker's `logical` does this with the `PWD` it inherits when that still
+names its working directory, and otherwise with `getcwd()`.
+`_quire_prompt_path` does it in the shell, for registration and for
+`quire_prompt_cache` alike. Symlinks are resolved second, by `cd -P` and
+by `os.path.realpath`, and neither changes the case of a name that is
+not a symlink. The path is hashed as bytes, so a name
+that is not valid text in the locale, or that ends in a newline, gets a
+cache like any other.
+
+The name follows the path as it is spelled, so the two sides agree only
+when they are given the same spelling. On a file system that ignores
+case, `Journal` and `JOURNAL` are one directory with two
+caches, and a shell registered under one shows nothing from a refresh
+run under the other. Two shells that register the two spellings with
+`--watch` start two workers. A refresh started without a usable `PWD`,
+from a scheduler for example, falls back to `getcwd()`, which gives the
+name on disk and resolves symlinks in the working directory.
+
+A journal that is moved or renamed starts with an empty cache. Its stored
 tracker counts and Asana file stay in the old directory, where nothing
 reads them. A shell keeps the directory it named at registration, so a
 later change to `XDG_CACHE_HOME`, or to where a symlink points, does not
@@ -272,7 +288,11 @@ for the same journal.
 
 Every mode of the worker first checks the cache path. The cache home is
 the user's own choice and may be a symlink. It must be a directory the
-current user owns, which rules out a shared one such as `/tmp`. `quire`
+current user owns, which rules out a shared one such as `/tmp`. When it
+is missing, the worker creates it only if the nearest directory that
+does exist above it is the current user's, so a root shell that keeps
+the user's `HOME` leaves nothing behind that the user's own worker would
+then refuse. `quire`
 and the journal's directory in it must each be a real directory that the
 current user owns and that neither its group nor anyone else can write
 to. The worker creates what is missing with mode 0700 and refuses a
@@ -287,9 +307,9 @@ holds while the cache home is writable by the user alone, which the
 worker does not check.
 
 The reader shows nothing from a `counts` file unless it is a regular
-file in a real directory, each owned by the user the shell runs as and
-neither a symlink. Bash tests ownership with `-O` and has no builtin
-that reads a mode.
+file in a real directory inside a real `quire` directory, all three
+owned by the user the shell runs as and none a symlink. Bash tests
+ownership with `-O` and has no builtin that reads a mode.
 
 The worker reads `quire.toml` each cycle. It holds a per-journal lock and
 atomically replaces `counts` in the cache directory. A failed write removes its
@@ -659,7 +679,8 @@ tracker request is waiting on the network.
 - A shell running as another user, such as a root shell that keeps your
   `HOME`, cannot register with your worker and shows none of your badges,
   because the reader takes only files its own user owns. The worker it
-  launches refuses a cache it does not own and says so. On macOS your worker could not read
+  launches refuses a cache it does not own, creates none under a
+  directory it does not own, and says so. On macOS your worker could not read
   that shell's start time either, because `proc_pidinfo()` answers only
   for the caller's own processes.
 - A detached worker that fails after it has checked its cache reports
@@ -692,12 +713,14 @@ tracker request is waiting on the network.
   only the shells that register with it.
 - A cache directory is never removed. One stays behind for each journal
   that is moved, renamed or deleted, and for each cache home a journal was
-  refreshed under. Each holds a few small files, and the first field of
-  its `counts` is the path it was written for. An earlier version's
+  refreshed under. Each holds a few small files. Every row of its
+  `counts` starts with the path of one badge, which is the journal itself
+  unless that section of `quire.toml` sets `path`. An earlier version's
   `.cache/quire` and `.cache/asana` stay in the journal in the same way.
 - The reader cannot see who else may write to a cache directory. It shows
-  a `counts` file that its user owns in a directory that its user owns,
-  even where the worker would refuse that directory for its mode.
+  a `counts` file that its user owns in directories that its user owns,
+  even where the worker would refuse one of them for its mode. It does
+  not look at the cache home.
 - A `local` badge matches three spellings of its directory: the path the
   refresh was given, that path with every symlink resolved, and the name
   the shell registered. A shell that arrives through any other symlink, or

@@ -562,6 +562,40 @@ class PromptTests(unittest.TestCase):
         self.assertIn(rb"caf\udce9", result.stdout)
         self.assertNotIn(b"inf: ", result.stdout)
 
+    def test_relative_refresh_names_the_cache_the_shell_names(self):
+        # `refresh.py .` must spell the directory as the shell does. The
+        # name on disk resolves a symlink and, where the file system
+        # ignores case, can differ in case from the one that was typed.
+        base = Path(os.path.realpath(self.base))
+        real = base / "Journal"
+        shutil.copytree(base / "infra", real)
+        (real / "quire.toml").write_text('[inf]\nvisibility="always"\n')
+        (base / "shortcut").symlink_to(real)
+        spellings = ["Journal", "shortcut"]
+        if (base / "JOURNAL").exists():
+            spellings.append("JOURNAL")
+        script = r"""
+            source "$1"
+            cd -- "$2" || exit
+            "$3" -B "${1%/*}/refresh.py" . || exit
+            quire_prompt_enable .
+            printf '%s' "$QUIRE_PROMPT"
+        """
+        for spelling in spellings:
+            with self.subTest(spelling=spelling):
+                self.assertEqual(self.bash(script, base / spelling, sys.executable), (0, "[inf 1] ", ""))
+                counts = self.cache_of(base / spelling) / "counts"
+                self.assertEqual(counts.read_text().split("\t")[0], str(base / spelling))
+                counts.unlink()
+        # A PWD that does not name the working directory is not used.
+        for pwd in (str(base / "garden"), "Journal", "", str(base / "absent")):
+            with patch.dict(os.environ, PWD=pwd), patch.object(refresh.os, "getcwd", return_value="/somewhere"):
+                self.assertEqual(refresh.logical("a/../b"), Path("/somewhere/b"))
+        with patch.dict(os.environ, PWD=str(base / "absent")):
+            self.assertEqual(refresh.logical("/x/y/../z"), Path("/x/z"))
+        if len(spellings) < 3:
+            self.skipTest("this file system tells names apart by case")
+
     def test_symlinked_journal_keeps_its_logical_path(self):
         shortcut = self.base / "my journal"
         shortcut.symlink_to(self.base / "infra")
@@ -1061,6 +1095,27 @@ PY
             made = refresh.prepare_cache(root)
         self.assertEqual([path.stat().st_mode & 0o777 for path in (made, made.parent, made.parent.parent)],
                          [0o700] * 3)
+        # Nothing is created under a directory that belongs to someone else,
+        # as a root shell that keeps the user's HOME would otherwise do.
+        absent = self.base / "absent caches"
+        with patch.dict(os.environ, XDG_CACHE_HOME=str(absent / "deeper")), \
+                patch.object(refresh.os, "geteuid", return_value=os.geteuid() + 1), \
+                self.assertRaises(refresh.CacheError) as refused:
+            refresh.prepare_cache(root)
+        self.assertIn(f"{self.base} is not a directory you own", str(refused.exception))
+        self.assertFalse(absent.exists())
+        # A program that makes the directory first, for the Asana file, has
+        # to keep the group out of the ones above it. The guide's command
+        # does, whatever the umask, and plain `mkdir -p -m 700` does not.
+        for recipe, accepted in (('(umask 077; mkdir -p "$1")', True), ('mkdir -p -m 700 "$1"', False)):
+            home = self.base / f"made first {accepted}"
+            made = home / "quire" / cache.name
+            subprocess.run(["bash", "--norc", "-c", "umask 002; " + recipe, "test", made], check=True)
+            result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root], capture_output=True,
+                                    text=True, timeout=5, env=dict(os.environ, XDG_CACHE_HOME=str(home)))
+            self.assertEqual(result.returncode, 0 if accepted else 2, result.stderr)
+            self.assertEqual((made / "counts").exists(), accepted)
+            self.assertEqual(f"refusing to use {home / 'quire'}:" in result.stderr, not accepted)
         # A symlink at a lock path is not followed.
         (cache / "lock").symlink_to(target / "lock")
         result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", root],
@@ -1189,7 +1244,7 @@ PY
             PATH=$DIGEST_PATH
             for directory in "$@"; do
                 quire_prompt_cache "$directory" || exit
-                printf '\0'
+                builtin printf '\0'
             done
         """
         for locale_name in ("C", "en_US.UTF-8"):
@@ -1221,6 +1276,45 @@ PY
             with self.subTest(spelling=spelling):
                 self.assertEqual(self.bash(script, spelling, env=env)[1], named[1] + "\n\0")
                 self.assertEqual(str(refresh.cache_dir(self.base / spelling)), named[1])
+        # `..` comes off the name before symlinks are resolved, as it does
+        # for the worker and at registration, so all three name one cache.
+        (base / "outer/inner").mkdir(parents=True)
+        (base / "into").symlink_to(base / "outer/inner")
+        self.assertEqual(self.bash(script, "into/..", env=env)[1], str(self.cache_of(base)) + "\n\0")
+        self.assertNotEqual(self.cache_of(base), self.cache_of(base / "outer"))
+        (base / "quire.toml").write_text('[inf]\npath="infra"\nvisibility="always"\n')
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", "into/.."], cwd=base, check=True, timeout=5)
+        status, output, errors = self.bash(r"""
+            source "$1"
+            quire_prompt_enable into/..
+            printf '%s|%s|%s' "$QUIRE_PROMPT" "${_QUIRE_PROMPT_DIRS[0]}" "${_QUIRE_PROMPT_CACHE[0]}"
+        """, env=dict(env, PWD=str(base)))
+        self.assertEqual((status, output, errors), (0, f"[inf 1] |{base}|{self.cache_of(base)}", ""))
+        self.assertTrue((self.cache_of(base) / "counts").is_file())
+        # A newline that ends a name is part of it.
+        (base / "ends\n").mkdir()
+        self.assertEqual(self.bash(script, base / "ends\n", env=env)[1],
+                         str(self.cache_of(base / "ends\n")) + "\n\0")
+        self.assertNotEqual(self.cache_of(base / "ends\n"), self.cache_of(base / "ends"))
+        # A sha256sum that fails, or prints something that is no digest,
+        # leaves the name to shasum. Functions named like the builtins and
+        # the commands change nothing.
+        if shutil.which("shasum"):
+            for number, stub in enumerate(("exit 1", "echo 'usage: sha256sum'", "shasum -a 256 | tr a-f A-F")):
+                tools = self.base / f"stub {number}"
+                tools.mkdir()
+                (tools / "sha256sum").write_text(f"#!/bin/sh\n{stub}\n")
+                (tools / "sha256sum").chmod(0o700)
+                with self.subTest(stub=stub):
+                    path = f"{tools}{os.pathsep}{os.environ['PATH']}"
+                    self.assertEqual(self.bash(script, base / "plain", env=dict(env, DIGEST_PATH=path)),
+                                     (0, named[0] + "\n\0", ""))
+        wrapped = r"""
+            printf() { echo wrapped; }
+            sha256sum() { echo wrapped; }
+            shasum() { echo wrapped; }
+        """ + script
+        self.assertEqual(self.bash(wrapped, base / "plain", env=env), (0, named[0] + "\n\0", ""))
         # The name is taken from the bytes of the path, valid text or not.
         raw = b"/caf\xe9/\xff\n-x "
         status, output, errors = self.bash(r"""source "$1"; _quire_prompt_cache "$2" """, raw)
@@ -1364,6 +1458,14 @@ PY
         self.cache.unlink()
         elsewhere.rename(self.cache)
         self.assertEqual(self.render(), "[inf 1] > ")
+        # Nor is Quire's own directory above it, which the worker refuses too.
+        quire, moved = self.cache_home / "quire", self.cache_home / "moved"
+        quire.rename(moved)
+        quire.symlink_to(moved)
+        self.assertEqual(self.render(), "> ")
+        quire.unlink()
+        moved.rename(quire)
+        self.assertEqual(self.render(), "[inf 1] > ")
         self.counts.chmod(0)
         if os.geteuid():
             self.assertEqual(self.render(), "> ")
@@ -1383,9 +1485,9 @@ PY
         self.assertIn("\tinfra\t", (infra / "counts").read_text())
         self.assertIn("exit: the journal's resolved path changed", (infra / "log").read_text())
         self.assertFalse((infra / "stop").exists())
-        # The other journal's cache is left to a worker of its own.
-        self.assertFalse((garden / "counts").exists())
-        self.assertFalse((garden / "stop").exists())
+        # The other journal's cache is left to a worker of its own, and is
+        # not even created.
+        self.assertFalse(garden.exists())
 
     def test_watcher_exits_when_its_cache_becomes_a_symlink(self):
         self.config.write_text('[inf]\npath="infra"\nvisibility="always"')

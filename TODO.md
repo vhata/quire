@@ -41,9 +41,27 @@ lists or removes them. Each is a few small files, so this costs clutter
 and not space.
 
 Decide whether a command should list the directories whose journal no
-longer exists, taking the path from the first field of each `counts`, and
-leave the deleting to the user. A directory with no `counts`, such as one
+longer exists, and leave the deleting to the user. Each row of `counts`
+starts with the path of one badge, which is the journal only when that
+section of `quire.toml` sets no `path`, so the journal itself may need
+recording in the directory first. A directory with no `counts`, such as one
 that only holds an Asana file, has no path to check.
+
+### Q47 — Two spellings of one journal get two caches and two workers
+
+Found in review of Q34. The cache is named by the journal's path as it is
+spelled. On a file system that ignores case, which is the default on
+macOS, `~/Garden` and `~/garden` are one directory, and a
+shell registered under one spelling shows nothing from a refresh run
+under the other. Registering both with `--watch` starts two workers that
+poll the same trackers. A refresh run as `refresh.py .` now takes the
+shell's spelling from `PWD`, which covers the common case.
+
+Bash has no builtin that gives the name on disk, so a fix has to
+canonicalise where a command may run: at registration, and in the worker
+with `F_GETPATH` on macOS. Decide whether that is worth a second naming
+rule, and test on a case-insensitive volume. Until then the guides tell
+users to keep to one spelling.
 
 ### Q46 — New journals still ignore `.cache/` for a cache that has moved
 

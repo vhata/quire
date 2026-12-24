@@ -100,6 +100,24 @@ def cache_dir(root):
     return Path(base, "quire", sha256(os.fsencode(os.path.realpath(root))).hexdigest())
 
 
+def logical(directory):
+    """Make a directory name absolute as Bash's `cd -L` does.
+
+    A relative name is joined to PWD when that still names the working
+    directory, so the path is spelled as the shell that runs this spells
+    it. getcwd() gives the name on disk, which resolves symlinks and, on
+    a file system that ignores case, can differ in case from what the
+    shell hashes for the cache.
+    """
+    here = os.environ.get("PWD", "")
+    try:
+        if not here.startswith("/") or not os.path.samefile(here, "."):
+            here = os.getcwd()
+    except OSError:
+        here = os.getcwd()
+    return Path(os.path.normpath(os.path.join(here, directory)))
+
+
 def open_regular(path):
     # A journal can hold a FIFO, or a symlink to a device or a huge file.
     # Opening without blocking and checking the open descriptor leaves no
@@ -502,6 +520,14 @@ def prepare_cache(root):
     # symlink to another disk. It only has to be theirs, so a shared
     # directory such as /tmp is refused.
     base = cache.parent.parent
+    # Create nothing in a directory that belongs to someone else. A root
+    # shell that keeps the user's HOME would leave them a cache home that
+    # their own worker then refuses.
+    parent = base
+    while not os.path.exists(parent):
+        parent = parent.parent
+    if os.stat(parent).st_uid != os.geteuid():
+        raise CacheError(f"refusing to use {base}: {parent} is not a directory you own")
     os.makedirs(base, 0o700, exist_ok=True)
     status = os.stat(base)
     if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.geteuid():
@@ -785,11 +811,12 @@ def watch(root, registration, lock, resume, original):
         # Catch Exception only, here and below. KeyboardInterrupt and
         # SystemExit still end the worker.
         try:
-            if prepare_cache(root) != cache:
+            if cache_dir(root) != cache:
                 # The directory now resolves to another place, which has a
-                # cache and perhaps a worker of its own.
+                # cache and perhaps a worker of its own. Leave that alone.
                 log.write("exit: the journal's resolved path changed")
                 return
+            prepare_cache(root)
             if not (holds(registration, cache / "registration") and holds(lock, cache / "lock")):
                 if not reattach(cache, registration, lock, shells):
                     log.write("exit: another process holds the worker lock")
@@ -851,7 +878,7 @@ def main():
     parser.add_argument("--shell-pid", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--resume", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    root = Path(os.path.abspath(args.directory.expanduser()))
+    root = logical(args.directory.expanduser())
     config = root / "quire.toml"
     if not config.is_file():
         parser.error(f"cannot find {config}")
