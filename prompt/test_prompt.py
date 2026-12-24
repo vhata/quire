@@ -113,6 +113,29 @@ class PromptTests(unittest.TestCase):
         subprocess.run(["bash", "--norc", "-c", script, "test", HERE], cwd=self.base,
                        check=True, capture_output=True)
 
+    def test_wrapped_cd_and_pwd_cannot_change_the_badge_path(self):
+        (self.base / "infra/quire.toml").write_text('[inf]\nvisibility="always"\n')
+        wrappers = {
+            "function": """
+                cd() { builtin cd "$@" && echo "now in $PWD"; }
+                pwd() { echo wrapped; }
+            """,
+            # Interactive shells expand aliases. Do the same here.
+            "alias": """
+                shopt -s expand_aliases
+                alias cd='echo aliased; cd' pwd='echo aliased; pwd'
+            """,
+        }
+        for kind, wrapper in wrappers.items():
+            with self.subTest(kind=kind):
+                output = subprocess.check_output(["bash", "--norc", "-c", "set -eu" + wrapper + """
+                    source "$1/prompt.sh"
+                    [[ $_QUIRE_PROMPT_DIR -ef $1 ]]
+                    quire_prompt_enable infra
+                    [[ ${_QUIRE_PROMPT_DIRS[*]} == "$PWD/infra" ]]
+                """, "test", HERE], cwd=self.base, text=True)
+                self.assertEqual(output, "")
+
     def test_local_uses_logical_shell_path(self):
         (self.base / "shortcut").symlink_to(self.base / "infra")
         trackers = self.configure('[inf]\npath="shortcut"\nvisibility="local"')

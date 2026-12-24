@@ -69,9 +69,15 @@ superseded run. Local pushes never wait for these checks.
   at the journal lock. A rejecting Git hook exercises capture recovery.
   Synthetic tokens exercise capture rejection, partial commits, staged
   changes and commit messages. The tests also check hook conflicts,
-  inherited Git paths and scanner failures.
+  inherited Git paths and scanner failures. Registration tests cover
+  taken and unsafe names, a `--watch` with `setsid` missing from `PATH`
+  and `cd` and `pwd` wrapped by functions or aliases. Where `/bin/bash`
+  is older than 5.1, as on macOS, one test sources both shell helpers
+  with it and expects a refusal that defines nothing. It skips elsewhere.
+  Another runs each file's version check against stand-in version
+  numbers on any Bash.
 - [Prompt tests](../prompt/test_prompt.py) exercise configuration installation,
-  badge order and visibility, logical paths, existing prompt hooks, rendering
+  badge order and visibility, logical paths, wrapped `cd`, existing prompt hooks, rendering
   without external commands, malformed data and stale tracker counts.
   Two Bash shells register the same journals with `--watch`. Detached
   workers refresh local counts every second during the test. It checks
@@ -92,7 +98,8 @@ superseded run. Local pushes never wait for these checks.
 The suites use a stub agent and simulated tracker data. They cannot confirm
 live authentication, tracker permissions or an interactive agent's behavior.
 The watcher test shortens the refresh interval and uses local counts only.
-It does not exercise a live terminal's startup files.
+It does not exercise a live terminal's startup files. On Linux no test
+runs the shell helpers under a real Bash older than 5.1.
 
 Use disposable journals for additional checks. For example, after changing
 watcher startup, try the [registration loop](../README.md#choose-which-badges-to-show)
