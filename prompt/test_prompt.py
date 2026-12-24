@@ -754,7 +754,8 @@ class PromptTests(unittest.TestCase):
         for spelling in spellings:
             with self.subTest(spelling=spelling):
                 self.assertEqual(self.bash(script, base / spelling, sys.executable), (0, "[inf 1] ", ""))
-                counts = self.cache_of(base / spelling) / "counts"
+                # Every spelling reaches the cache named for the directory on disk.
+                counts = self.cache_of(real) / "counts"
                 self.assertEqual(counts.read_text().split("\t")[0], str(base / spelling))
                 counts.unlink()
         # A PWD that does not name the working directory is not used.
@@ -1215,8 +1216,17 @@ PY
                 home_aside.rename(self.cache_home)
             return restore
 
+        def cache_home_dangles():
+            self.cache_home.rename(home_aside)
+            self.cache_home.symlink_to(target / "absent")
+
+            def restore():
+                self.cache_home.unlink()
+                home_aside.rename(self.cache_home)
+            return restore
+
         for arrange in (link_cache, link_quire, dangling, plain_file, group_writable, world_writable_quire,
-                        cache_home_is_a_file):
+                        cache_home_is_a_file, cache_home_dangles):
             restore = arrange()
             try:
                 for mode in ([], ["--watch"], ["--watch", "--detach"], ["--diagnose"]):
@@ -1225,14 +1235,29 @@ PY
                                                 capture_output=True, text=True, timeout=5)
                         self.assertEqual(result.returncode, 2)
                         self.assertIn("cannot use the cache", result.stderr)
-                        if arrange is not cache_home_is_a_file:
-                            self.assertIn("refusing to use", result.stderr)
+                        self.assertIn("refusing to use", result.stderr)
                         self.assertIn(str(self.cache_home), result.stderr)
+                        # The reason is given in words, not as a system error.
+                        self.assertNotIn("Errno", result.stderr)
+                        if arrange is cache_home_dangles:
+                            self.assertIn(f"{self.cache_home} is a symlink whose target does not exist",
+                                          result.stderr)
                         self.assertEqual(list(target.iterdir()), [])
                         self.assertNotIn("Cache directory", result.stdout)
             finally:
                 restore()
 
+        # A symlink to nothing, or a file, above the cache home is named too.
+        (self.base / "dangles").symlink_to(target / "absent")
+        (self.base / "a file").write_text("")
+        for above, reason in ((self.base / "dangles", "is a symlink whose target does not exist"),
+                              (self.base / "a file", "it must be a directory you own")):
+            with patch.dict(os.environ, XDG_CACHE_HOME=str(above / "deeper")), \
+                    self.assertRaises(refresh.CacheError) as refused:
+                refresh.prepare_cache(root)
+            self.assertIn(f"refusing to use {above / 'deeper'}:", str(refused.exception))
+            self.assertIn(reason, str(refused.exception))
+        self.assertEqual(list(target.iterdir()), [])
         # A directory owned by someone else is refused too, at each level:
         # the cache home, a shared one such as /tmp included, Quire's
         # directory in it and the journal's own.
@@ -1511,6 +1536,334 @@ PY
             self.assertEqual(self.bash('source "$1"; quire_prompt_cache "$2"', bad)[0], 2)
         self.assertEqual(self.bash('source "$1"; quire_prompt_cache "$2" extra', base)[0], 2)
         self.assertEqual(self.bash('source "$1"; quire_prompt_cache "$2" 2>/dev/null', base / "absent")[0], 1)
+
+    def test_two_spellings_of_a_journal_share_one_cache(self):
+        # Where the file system ignores case, the cache is named for the
+        # directory as it is stored, whichever spelling reaches it.
+        base = Path(os.path.realpath(self.base))
+        real = base / "Journal"
+        shutil.copytree(base / "infra", real)
+        # Off macOS, and on a volume that tells case apart, a path is named as given.
+        with patch.object(refresh.sys, "platform", "linux"):
+            self.assertEqual(refresh.resolved(base / "JOURNAL"), str(base / "JOURNAL"))
+        self.assertEqual(refresh.resolved(base / "absent/Journal"), str(base / "absent/Journal"))
+        if not (base / "JOURNAL").exists():
+            self.skipTest("this file system tells names apart by case")
+        (real / "quire.toml").write_text('[inf]\nvisibility="local"\n')
+        (base / "Shortcut").symlink_to(base / "jOURNAL")
+        spellings = ["Journal", "JOURNAL", "journal", "Shortcut", "SHORTCUT", "journal/../JOURNAL/."]
+        # A path already spelled as on disk keeps the name it had before.
+        cache = self.cache_of(real)
+        self.assertEqual({refresh.cache_dir(base / spelling) for spelling in spellings}, {cache})
+        named = r"""
+            source "$1"
+            shift
+            PATH=$DIGEST_PATH
+            for directory in "$@"; do
+                quire_prompt_cache "$directory" || exit
+            done
+        """
+        for locale_name in ("C", "en_US.UTF-8"):
+            env = dict(os.environ, LC_ALL=locale_name, DIGEST_PATH=self.digest_only_path())
+            self.assertEqual(self.bash(named, *(base / spelling for spelling in spellings), env=env),
+                             (0, f"{cache}\n" * len(spellings), ""))
+        # The shell and the worker change rule together. Told that this is
+        # not macOS, each names the cache by the spelling it was given.
+        with patch.object(refresh.sys, "platform", "linux"):
+            spelled = [str(refresh.cache_dir(base / spelling)) for spelling in ("Journal", "JOURNAL")]
+        self.assertEqual(len(set(spelled)), 2)
+        self.assertEqual(self.bash("OSTYPE=linux-gnu\n" + named, base / "Journal", base / "JOURNAL", env=env),
+                         (0, "".join(f"{name}\n" for name in spelled), ""))
+        # A refresh under one spelling shows in a shell that registered
+        # another, and a `local` badge matches the name that shell uses.
+        show = r"""
+            source "$1"
+            quire_prompt_enable "$2" || exit
+            cd -- "$2/projects" || exit
+            PATH=/nonexistent
+            quire_prompt_update
+            printf '%s' "$QUIRE_PROMPT"
+        """
+        for refreshed, registered in itertools.permutations(("Journal", "JOURNAL", "journal", "SHORTCUT"), 2):
+            with self.subTest(refreshed=refreshed, registered=registered):
+                subprocess.run([sys.executable, "-B", HERE / "refresh.py", base / refreshed], check=True, timeout=5)
+                fields = (cache / "counts").read_text().rstrip("\n").split("\t")
+                self.assertEqual(fields[0], str(base / refreshed))
+                # The row carries the name on disk when the given one differs.
+                self.assertEqual(fields[9:], [] if refreshed == "Journal" else [str(real)])
+                self.assertEqual(self.bash(show, base / registered), (0, "[inf 1] ", ""))
+        self.assertEqual(sorted(path.name for path in (self.cache_home / "quire").iterdir()),
+                         sorted([self.cache.name, cache.name]))
+        self.assertEqual((cache / "journal").read_bytes(), os.fsencode(real))
+        # One cache has one lock, so the spellings cannot have a worker each.
+        with (cache / "registration").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            busy = subprocess.run([sys.executable, "-B", HERE / "refresh.py", base / "JOURNAL", "--diagnose"],
+                                  capture_output=True, text=True, timeout=5)
+        self.assertIn("already running", busy.stderr)
+        self.assertIn(f"Cache directory: {cache}\n", busy.stdout)
+        # A directory that can be entered but not listed is named the same way by both.
+        if os.geteuid():
+            (base / "Locked").mkdir()
+            (base / "Locked").chmod(0o100)
+            self.addCleanup((base / "Locked").chmod, 0o700)
+            self.assertEqual(refresh.cache_dir(base / "locked"), self.cache_of(base / "Locked"))
+            self.assertEqual(self.bash(named, base / "locked", env=env),
+                             (0, f"{self.cache_of(base / 'Locked')}\n", ""))
+
+    def test_journal_path_is_recorded_in_its_cache(self):
+        base = Path(os.path.realpath(self.base))
+        roots = [base / name for name in ("plain", "new\nline", "ends\n", " spaced ", "caf\u00e9", "tab\there")]
+        for root in roots:
+            root.mkdir()
+        try:
+            os.mkdir(os.fsencode(base) + b"/caf\xe9")
+            roots.append(Path(os.fsdecode(os.fsencode(base) + b"/caf\xe9")))
+        except OSError:
+            pass  # this file system refuses a name that is not UTF-8
+        for root in roots:
+            with self.subTest(root=root):
+                cache = refresh.prepare_cache(root)
+                record = cache / "journal"
+                # The bytes of the path and nothing more, so it reads back as it was.
+                self.assertEqual(record.read_bytes(), os.fsencode(root))
+                self.assertEqual(hashlib.sha256(record.read_bytes()).hexdigest(), cache.name)
+                self.assertEqual(refresh.read_record(record), os.fsencode(root))
+                self.assertEqual(stat.S_IMODE(record.lstat().st_mode), 0o600)
+                # An unchanged record is left alone.
+                before = record.lstat()
+                refresh.prepare_cache(root)
+                self.assertEqual((record.lstat().st_ino, record.lstat().st_mtime_ns),
+                                 (before.st_ino, before.st_mtime_ns))
+        # Every mode of the worker writes it, whatever the locale.
+        # The last name is the one that is not UTF-8, where there is one.
+        for root, mode in ((roots[4], []), (roots[-1], ["--diagnose"])):
+            (root / "quire.toml").write_text('[inf]\nvisibility="off"\n')
+            record = self.cache_of(root) / "journal"
+            record.unlink()
+            result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", os.fsencode(root), *mode],
+                                    capture_output=True, timeout=5, env=dict(os.environ, LC_ALL="C"))
+            self.assertNotIn(b"Traceback", result.stderr)
+            self.assertEqual(record.read_bytes(), os.fsencode(root))
+        # A damaged record is replaced, and so is anything else at its name.
+        # A symlink there is neither read nor written through.
+        root, record = roots[0], self.cache_of(roots[0]) / "journal"
+        outside = base / "outside"
+        outside.write_bytes(os.fsencode(root))
+        for damage in (lambda: record.write_bytes(b"/elsewhere"), lambda: record.write_bytes(b""),
+                       lambda: record.symlink_to(outside), lambda: record.symlink_to(base / "absent"),
+                       lambda: os.mkfifo(record)):
+            record.unlink()
+            damage()
+            self.assertNotEqual(refresh.read_record(record), os.fsencode(root))
+            refresh.prepare_cache(root)
+            self.assertFalse(record.is_symlink())
+            self.assertEqual(record.read_bytes(), os.fsencode(root))
+        self.assertEqual(outside.read_bytes(), os.fsencode(root))
+        self.assertFalse((base / "absent").exists())
+        # A record that cannot be written costs no badge.
+        record.unlink()
+        record.mkdir()
+        self.assertEqual(refresh.prepare_cache(root), self.cache_of(root))
+        self.assertEqual(sorted(path.name for path in self.cache_of(root).iterdir()), ["journal"])
+
+    def stale_caches(self, *args, **env):
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", "--stale-caches", *args],
+                                cwd=self.base, env=dict(os.environ, **env), capture_output=True, text=True,
+                                timeout=5)
+        return result.returncode, result.stdout, result.stderr
+
+    def test_stale_caches_are_listed_and_nothing_is_changed(self):
+        base = Path(os.path.realpath(self.base))
+        quire = self.cache_home / "quire"
+        outside = base / "outside the cache home"
+        outside.mkdir()
+
+        def journal(name):
+            root = base / name
+            root.mkdir(parents=True)
+            (root / "quire.toml").write_text('[inf]\nvisibility="always"\n')
+            return root, refresh.prepare_cache(root).name
+
+        expected = {"stale": {}, "unknown": {}}
+        live, live_cache = journal("live")
+        # A journal that was deleted, one that was renamed and one whose
+        # configuration was removed can never be refreshed into their caches.
+        root, name = journal("deleted")
+        shutil.rmtree(root)
+        expected["stale"][name] = f"journal {root} is gone"
+        root, name = journal("moved\nonce")
+        root.rename(base / "moved twice")
+        expected["stale"][name] = f"journal {str(root)!a} is gone"
+        root, name = journal("emptied")
+        (root / "quire.toml").unlink()
+        expected["stale"][name] = f"journal {root} holds no quire.toml"
+        # A path that now leads to another directory uses that one's cache.
+        root, name = journal("relinked")
+        root.rename(base / "relinked target")
+        root.symlink_to(base / "relinked target")
+        expected["stale"][name] = (f"journal {root} now resolves to {base / 'relinked target'}, "
+                                   "which has a cache of its own")
+        # A path under something that is no longer a directory is gone too.
+        root, name = journal("under/inner")
+        shutil.rmtree(base / "under")
+        (base / "under").write_text("")
+        expected["stale"][name] = f"journal {root} is gone"
+        # A directory from before the record existed, and one that only
+        # holds an Asana file, name no journal.
+        unrecorded = "no journal path is recorded in it"
+        expected["unknown"][self.cache.name] = unrecorded
+        asana = self.asana_file("garden")
+        asana.write_text("overdue=1\nchecked=1\n")
+        expected["unknown"][asana.parent.name] = unrecorded
+        # A record that does not give the directory's name is not believed.
+        root, name = journal("copied")
+        shutil.rmtree(root)
+        other = quire / hashlib.sha256(b"another").hexdigest()
+        (quire / name).rename(other)
+        expected["unknown"][other.name] = "the journal path recorded in it does not give its name"
+        # A record behind a symlink is not read.
+        root, name = journal("linked record")
+        shutil.rmtree(root)
+        (quire / name / "journal").rename(outside / "record")
+        (quire / name / "journal").symlink_to(outside / "record")
+        expected["unknown"][name] = unrecorded
+        # A symlinked entry is not followed out of the cache home, though
+        # what it leads to looks like the cache of a journal that is gone.
+        root, name = journal("linked cache")
+        shutil.rmtree(root)
+        (quire / name).rename(outside / "cache")
+        (quire / name).symlink_to(outside / "cache")
+        expected["unknown"][name] = "a symlink, which is not followed"
+        (quire / ("0" * 64)).symlink_to(outside / "absent")
+        expected["unknown"]["0" * 64] = "a symlink, which is not followed"
+        # Nor is one that others could have written to read.
+        root, name = journal("shared")
+        shutil.rmtree(root)
+        (quire / name).chmod(0o770)
+        expected["unknown"][name] = "not yours alone to write to, so nothing in it is read"
+        (quire / ("1" * 64)).write_text("")
+        expected["unknown"]["1" * 64] = "not a directory"
+        for other in ("notes", ".DS_Store", "A" * 64):
+            (quire / other).mkdir() if other == "notes" else (quire / other).write_text("")
+            expected["unknown"][other] = "not named by a digest, so Quire did not make it"
+        if os.geteuid():
+            # A journal that cannot be reached is not called gone.
+            root, name = journal("sealed/inner")
+            (base / "sealed").chmod(0)
+            self.addCleanup((base / "sealed").chmod, 0o700)
+            expected["unknown"][name] = f"journal {root} cannot be checked (EACCES)"
+
+        def snapshot(top):
+            found = {}
+            for path in sorted(top.rglob("*")):
+                status = path.lstat()
+                content = (os.readlink(path) if path.is_symlink() else
+                           path.read_bytes() if path.is_file() else None)
+                found[str(path.relative_to(top))] = (status.st_mode, status.st_mtime_ns, status.st_ino, content)
+            return found
+
+        before = snapshot(self.cache_home), snapshot(outside), snapshot(live)
+        lines = [f"{verdict}: {quire / name}\n    {reason}\n"
+                 for verdict in ("stale", "unknown") for name, reason in sorted(expected[verdict].items())]
+        entries = 1 + len(expected["stale"]) + len(expected["unknown"])
+        lines.append(f"{entries} entries in {quire}: 1 in use, {len(expected['stale'])} stale, "
+                     f"{len(expected['unknown'])} that cannot be judged.\n")
+        for locale_name in ("C", "en_US.UTF-8"):
+            with self.subTest(locale=locale_name):
+                self.assertEqual(self.stale_caches(LC_ALL=locale_name), (0, "".join(lines), ""))
+        # It deletes nothing and writes nothing.
+        self.assertEqual((snapshot(self.cache_home), snapshot(outside), snapshot(live)), before)
+        self.assertEqual(len(list(quire.iterdir())), entries)
+        self.assertIn(live_cache, [path.name for path in quire.iterdir()])
+        # The cache home may be a symlink, as for the worker.
+        linked = base / "linked caches"
+        linked.symlink_to(self.cache_home)
+        status, output, errors = self.stale_caches(XDG_CACHE_HOME=str(linked))
+        self.assertEqual((status, errors), (0, ""))
+        self.assertEqual(output, "".join(lines).replace(str(quire), str(linked / "quire")))
+
+    def test_stale_caches_needs_a_cache_home_it_can_trust(self):
+        root = self.base / "garden"
+        (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
+        quire = self.cache_home / "quire"
+        # With no caches there is nothing to list, and nothing is created.
+        for absent in (self.base / "absent", self.base / "absent/deeper"):
+            self.assertEqual(self.stale_caches(XDG_CACHE_HOME=str(absent)),
+                             (0, f"No cache directories: {absent / 'quire'} does not exist.\n", ""))
+        empty = self.base / "empty caches"
+        empty.mkdir()
+        self.assertEqual(self.stale_caches(XDG_CACHE_HOME=str(empty))[:2],
+                         (0, f"No cache directories: {empty / 'quire'} does not exist.\n"))
+        self.assertEqual(list(empty.iterdir()), [])
+        self.assertFalse((self.base / "absent").exists())
+        (empty / "quire").mkdir(mode=0o700)
+        self.assertEqual(self.stale_caches(XDG_CACHE_HOME=str(empty)),
+                         (0, f"0 entries in {empty / 'quire'}: 0 in use, 0 stale, 0 that cannot be judged.\n", ""))
+        # The mode takes no journal and goes with no other mode.
+        for extra in ([root], ["--watch"], ["--diagnose"], ["--detach"], ["--shell-pid", "1"]):
+            status, output, errors = self.stale_caches(*extra)
+            self.assertEqual((status, output), (2, ""), extra)
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py"], capture_output=True, text=True,
+                                timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("required: directory", result.stderr)
+        # The cache home is held to the worker's rules before anything in it is read.
+        target, aside = self.base / "target", self.cache_home / "aside"
+        target.mkdir()
+        (target / hashlib.sha256(b"/gone").hexdigest()).mkdir()
+        (target / hashlib.sha256(b"/gone").hexdigest() / "journal").write_bytes(b"/gone")
+
+        def link_quire():
+            quire.rename(aside)
+            quire.symlink_to(target)
+
+            def restore():
+                quire.unlink()
+                aside.rename(quire)
+            return restore
+
+        def quire_is_a_file():
+            quire.rename(aside)
+            quire.write_text("")
+
+            def restore():
+                quire.unlink()
+                aside.rename(quire)
+            return restore
+
+        def world_writable_quire():
+            quire.chmod(0o707)
+            return lambda: quire.chmod(0o700)
+
+        for arrange in (link_quire, quire_is_a_file, world_writable_quire):
+            restore = arrange()
+            try:
+                with self.subTest(arrange=arrange.__name__):
+                    status, output, errors = self.stale_caches()
+                    self.assertEqual((status, output), (2, ""))
+                    self.assertIn(f"cannot use the cache: refusing to use {quire}:", errors)
+                    self.assertNotIn("Errno", errors)
+            finally:
+                restore()
+        (self.base / "a file").write_text("")
+        (self.base / "dangles").symlink_to(self.base / "nowhere")
+        for home, reason in ((self.base / "a file", "it must be a directory you own"),
+                             (self.base / "dangles", "is a symlink whose target does not exist")):
+            status, output, errors = self.stale_caches(XDG_CACHE_HOME=str(home))
+            self.assertEqual((status, output), (2, ""))
+            self.assertIn(f"cannot use the cache: refusing to use {home}:", errors)
+            self.assertIn(reason, errors)
+        with patch.object(refresh.os, "geteuid", return_value=os.geteuid() + 1), \
+                self.assertRaises(refresh.CacheError) as refused:
+            refresh.stale_caches()
+        self.assertIn(f"refusing to use {self.cache_home}:", str(refused.exception))
+        bare = {key: value for key, value in os.environ.items() if key not in ("XDG_CACHE_HOME", "HOME")}
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", "--stale-caches"], env=bare,
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.assertIn("set HOME or XDG_CACHE_HOME to an absolute path", result.stderr)
+        self.assertFalse((self.base / "nowhere").exists())
 
     def test_journals_refreshed_together_keep_separate_caches(self):
         base = Path(os.path.realpath(self.base))
@@ -2725,7 +3078,7 @@ Path(%r).touch()
         # The cache is outside the journal, so there is nothing to ignore.
         self.assertEqual(sorted(path.name for path in root.iterdir()), before)
         self.assertEqual(sorted(path.name for path in self.cache_of(root).iterdir()),
-                         ["counts", "lock", "registration"])
+                         ["counts", "journal", "lock", "registration"])
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         status = subprocess.check_output(
             ["git", "status", "--porcelain", "--untracked-files=all", "--ignored"], cwd=root, env=env, text=True)

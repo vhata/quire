@@ -48,6 +48,14 @@ for a repository's own hooks directory. To test for a closed standard
 input use `[[ -e /dev/fd/0 ]]`. The probe `{ : <&0; } 2> /dev/null`
 succeeds on a closed descriptor (Bash 5.3 on macOS).
 
+On a macOS volume that ignores case, Bash's `pwd -P` and Python's
+`os.path.realpath` keep the case that was typed, also in POSIX mode.
+`/bin/pwd -P` and `fcntl` `F_GETPATH` give the names stored on disk and
+agree with each other. To test on a volume that tells case apart, make
+one with `hdiutil create -size 20m -fs "Case-sensitive APFS"`, attach it
+with `-nobrowse -mountpoint DIR`, point `TMPDIR` at it and detach it
+afterwards.
+
 `bash --norc -c` in a test still inherits an exported `PROMPT_COMMAND`
 from the shell that runs the suite, so unset it in a script that prints
 the hooks. The prompt suites must never reach the real `~/.cache`: give

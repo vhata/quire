@@ -45,36 +45,25 @@ installed agent to run it, because starting a real agent can cost money.
 
 ## Ready
 
-### Q45 — Cache directories of journals that are gone are never removed
+### Q50 — Two spellings still get two caches in a Linux case-folding directory
 
-Found while fixing Q34. The prompt cache of a journal is a directory under
-`~/.cache/quire/` named by the digest of the journal's path. A journal
-that is moved, renamed or deleted leaves its directory behind, and nothing
-lists or removes them. Each is a few small files, so this costs clutter
-and not space.
+Found while fixing Q47. On macOS the cache is now named by the path as
+stored on disk, which the shell reads with `/bin/pwd -P` and the worker
+with `F_GETPATH`. Linux keeps the spelling it is given. In a directory
+with case folding switched on (ext4 or F2FS with `chattr +F`), `Garden`
+and `garden` are one journal with two caches and, under `--watch`, two
+workers. This was not reproduced: no Linux machine was at hand.
 
-Decide whether a command should list the directories whose journal no
-longer exists, and leave the deleting to the user. Each row of `counts`
-starts with the path of one badge, which is the journal only when that
-section of `quire.toml` sets no `path`, so the journal itself may need
-recording in the directory first. A directory with no `counts`, such as one
-that only holds an Asana file, has no path to check.
-
-### Q47 — Two spellings of one journal get two caches and two workers
-
-Found in review of Q34. The cache is named by the journal's path as it is
-spelled. On a file system that ignores case, which is the default on
-macOS, `~/Garden` and `~/garden` are one directory, and a
-shell registered under one spelling shows nothing from a refresh run
-under the other. Registering both with `--watch` starts two workers that
-poll the same trackers. A refresh run as `refresh.py .` now takes the
-shell's spelling from `PWD`, which covers the common case.
-
-Bash has no builtin that gives the name on disk, so a fix has to
-canonicalise where a command may run: at registration, and in the worker
-with `F_GETPATH` on macOS. Decide whether that is worth a second naming
-rule, and test on a case-insensitive volume. Until then the guides tell
-users to keep to one spelling.
+The candidates are `/bin/pwd -P` in the shell and `readlink` of
+`/proc/self/fd/N` in the worker. Both report the kernel's cached name
+for the directory, and whether that is the stored name or the one first
+looked up was not established. Start by testing that on a case-folding
+directory. If neither is reliable, the fix is a scan of each parent
+directory for the entry with the same inode, on both sides, or a note in
+the guide that stays as it is. `resolved` in
+[refresh.py](prompt/refresh.py) and `_quire_prompt_path` in
+[prompt.sh](prompt/prompt.sh) are the two places, chosen by
+`sys.platform` and `$OSTYPE`.
 
 ### Q46 — New journals still ignore `.cache/` for a cache that has moved
 

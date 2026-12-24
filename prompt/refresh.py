@@ -52,6 +52,10 @@ INVALID_SHOWN = 20
 # A one-time refresh and --diagnose exit with this when a section is invalid.
 # An uncaught error exits with 1 and argparse with 2.
 INVALID_STATUS = 3
+# The file in a cache directory that holds its journal's resolved path.
+RECORD = "journal"
+# No path is longer than this, so a larger file is not a record.
+RECORD_BYTES = 1 << 16
 
 
 @dataclass
@@ -90,15 +94,11 @@ class CacheError(Exception):
     """The cache path is not a directory this user owns."""
 
 
-def cache_dir(root):
-    """Name the cache directory of the journal at root.
+def cache_home():
+    """Name the directory that holds Quire's caches.
 
-    It sits under XDG_CACHE_HOME, or HOME/.cache when that is unset, empty
-    or relative, in a directory named by the SHA-256 of the journal's
-    resolved path. Nothing in a journal can then supply the files the
-    prompt reads, a path of any length or content gives one safe name, and
-    a symlink shares the cache of its target. _quire_prompt_cache in
-    prompt.sh names the same directory. Change the two together.
+    It is XDG_CACHE_HOME, or HOME/.cache when that is unset, empty or
+    relative. _quire_prompt_cache in prompt.sh reads the same two variables.
     """
     base = os.environ.get("XDG_CACHE_HOME", "")
     if not base.startswith("/"):
@@ -106,7 +106,50 @@ def cache_dir(root):
         if not base.startswith("/"):
             raise CacheError("no place for the cache: set HOME or XDG_CACHE_HOME to an absolute path")
         base += "/.cache"
-    return Path(base, "quire", sha256(os.fsencode(os.path.realpath(root))).hexdigest())
+    return Path(base)
+
+
+def resolved(root):
+    """Return the path of a directory with symlinks resolved, as named on disk.
+
+    realpath() keeps each name as the caller spelled it. A macOS volume
+    usually ignores case, so `Garden` and `garden` are one directory there,
+    and one cache needs one name for it. F_GETPATH gives the path the
+    kernel holds for an open directory, with every name as it is stored.
+    It also folds /System/Volumes/Data/x into /x. A directory that cannot
+    be opened keeps the spelling it was given. On a volume that tells case
+    apart the two answers are the same. Other systems are left with
+    realpath(): Linux has no call that is known to give the stored name.
+
+    _quire_prompt_path in prompt.sh gets the same answer from `/bin/pwd -P`,
+    which asks the kernel in the same way. Change the two together.
+    """
+    real = os.path.realpath(root)
+    if sys.platform != "darwin":
+        return real
+    try:
+        # Searching needs no read permission, as `cd` needs none.
+        fd = os.open(real, getattr(os, "O_SEARCH", os.O_RDONLY) | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            stored = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return real
+    return os.fsdecode(stored) if stored.startswith(b"/") else real
+
+
+def cache_dir(root):
+    """Name the cache directory of the journal at root.
+
+    It sits in the cache home, in a directory named by the SHA-256 of the
+    journal's resolved path. Nothing in a journal can then supply the files
+    the prompt reads, a path of any length or content gives one safe name,
+    and a symlink shares the cache of its target, as does another spelling
+    of a name on a volume that ignores case. _quire_prompt_cache in
+    prompt.sh names the same directory. Change the two together.
+    """
+    return cache_home() / "quire" / sha256(os.fsencode(resolved(root))).hexdigest()
 
 
 def logical(directory):
@@ -114,9 +157,9 @@ def logical(directory):
 
     A relative name is joined to PWD when that still names the working
     directory, so the path is spelled as the shell that runs this spells
-    it. getcwd() gives the name on disk, which resolves symlinks and, on
-    a file system that ignores case, can differ in case from what the
-    shell hashes for the cache.
+    it, and a `local` badge matches that shell's PWD. getcwd() gives the
+    name on disk, which resolves symlinks and, on a file system that
+    ignores case, can differ in case from what the shell shows.
     """
     here = os.environ.get("PWD", "")
     try:
@@ -553,7 +596,7 @@ def row(tracker):
     # for any path that loads today, but an error there must cost one field
     # and not the other badges their refresh.
     try:
-        physical = os.path.realpath(w.root)
+        physical = resolved(w.root)
         physical.encode(locale.getpreferredencoding(False))
     except (OSError, ValueError):
         physical = str(w.root)
@@ -573,9 +616,10 @@ def row(tracker):
 
 
 def replace_file(path, text):
+    # mkstemp gives the file to this user alone, mode 0600.
     fd, temporary = tempfile.mkstemp(dir=path.parent)
     try:
-        with os.fdopen(fd, "w") as file:
+        with os.fdopen(fd, "wb" if isinstance(text, bytes) else "w") as file:
             file.write(text)
         os.replace(temporary, path)
     except BaseException:
@@ -587,8 +631,55 @@ def replace_file(path, text):
         raise
 
 
+def read_record(name, dir_fd=None):
+    """Return the journal path recorded in a cache directory, or None.
+
+    The record is a regular file of this user's that holds the bytes of
+    the path and nothing else. A symlink at its name is not followed.
+    """
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC | os.O_NOFOLLOW
+    try:
+        fd = os.open(name, flags, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        status = os.fstat(fd)
+        if (not stat.S_ISREG(status.st_mode) or status.st_uid != os.geteuid()
+                or not 0 < status.st_size <= RECORD_BYTES):
+            return None
+        data = os.read(fd, RECORD_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return data if len(data) == status.st_size else None
+
+
+def record_journal(cache, journal):
+    """Keep the journal's resolved path in its cache directory.
+
+    The directory's name is a digest, which cannot be turned back into the
+    path, so --stale-caches reads the path from here. The file holds the
+    bytes that were hashed, with no newline added and no encoding applied.
+    A path may end in a newline or hold bytes that are not text, and it
+    reads back as it was. The digest of the file is the directory's name,
+    which tells a whole record from a damaged or foreign one. It is
+    written when missing or different and replaced whole, like `counts`.
+    """
+    path = cache / RECORD
+    if read_record(path) == journal:
+        return
+    try:
+        replace_file(path, journal)
+    except OSError:
+        # No badge depends on the record. A full disk fails `counts` too,
+        # and that failure is the one reported.
+        pass
+
+
 def prepare_cache(root):
-    cache = cache_dir(root)
+    journal = os.fsencode(resolved(root))
+    cache = cache_home() / "quire" / sha256(journal).hexdigest()
     # The user chooses the directory that holds the caches, which may be a
     # symlink to another disk. It only has to be theirs, so a shared
     # directory such as /tmp is refused.
@@ -598,10 +689,17 @@ def prepare_cache(root):
     # their own worker then refuses.
     parent = base
     while not os.path.exists(parent):
+        # makedirs would report a symlink to nothing as a file that exists.
+        if os.path.islink(parent):
+            raise CacheError(f"refusing to use {base}: {parent} is a symlink whose target does not exist")
         parent = parent.parent
     if os.stat(parent).st_uid != os.geteuid():
         raise CacheError(f"refusing to use {base}: {parent} is not a directory you own")
-    os.makedirs(base, 0o700, exist_ok=True)
+    try:
+        os.makedirs(base, 0o700, exist_ok=True)
+    except (FileExistsError, NotADirectoryError):
+        # A file stands where the cache home or a directory above it should be.
+        raise CacheError(f"refusing to use {base}: it must be a directory you own") from None
     status = os.stat(base)
     if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.geteuid():
         raise CacheError(f"refusing to use {base}: it must be a directory you own")
@@ -617,7 +715,118 @@ def prepare_cache(root):
         if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.geteuid() or status.st_mode & 0o022:
             raise CacheError(f"refusing to use {path}: it must be a directory you own "
                              "that no one else can write to, not a symlink")
+    record_journal(cache, journal)
     return cache
+
+
+def printable(text):
+    # ASCII without control characters as it is, anything else escaped,
+    # because a recorded path is data and goes to a terminal.
+    return text if text.isascii() and text.isprintable() else ascii(text)
+
+
+def judge_cache(name, quire_fd):
+    """Say whether the cache directory `name` still has a journal.
+
+    Return "used", "stale" or "unknown", and for the last two a line that
+    says why. Nothing is followed out of the cache: the entry is opened
+    without following a symlink and the record inside it likewise.
+    """
+    if not re.fullmatch("[0-9a-f]{64}", name):
+        return "unknown", "not named by a digest, so Quire did not make it"
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                     dir_fd=quire_fd)
+    except OSError as exc:
+        try:
+            link = stat.S_ISLNK(os.lstat(name, dir_fd=quire_fd).st_mode)
+        except OSError:
+            link = False
+        if link:
+            return "unknown", "a symlink, which is not followed"
+        if exc.errno == errno.ENOTDIR:
+            return "unknown", "not a directory"
+        return "unknown", f"cannot be opened ({errno.errorcode.get(exc.errno, exc.errno)})"
+    try:
+        status = os.fstat(fd)
+        if status.st_uid != os.geteuid() or status.st_mode & 0o022:
+            return "unknown", "not yours alone to write to, so nothing in it is read"
+        record = read_record(RECORD, dir_fd=fd)
+    finally:
+        os.close(fd)
+    if record is None:
+        return "unknown", "no journal path is recorded in it"
+    if sha256(record).hexdigest() != name:
+        return "unknown", "the journal path recorded in it does not give its name"
+    journal = os.fsdecode(record)
+    shown = f"journal {printable(journal)}"
+    # A journal is a directory that holds quire.toml and still resolves to
+    # the recorded path. Any other answer than "not there" is not judged:
+    # a directory that cannot be searched may hold the journal still.
+    for path, missing in ((journal, "is gone"), (os.path.join(journal, "quire.toml"), "holds no quire.toml")):
+        try:
+            os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return "stale", f"{shown} {missing}"
+        except (OSError, ValueError) as exc:
+            code = errno.errorcode.get(exc.errno, exc.errno) if isinstance(exc, OSError) else type(exc).__name__
+            return "unknown", f"{shown} cannot be checked ({code})"
+        if path == journal:
+            now = resolved(journal)
+            if now != journal:
+                return "stale", f"{shown} now resolves to {printable(now)}, which has a cache of its own"
+    return "used", None
+
+
+def stale_caches():
+    """List the cache directories whose journal no longer exists.
+
+    A cache directory is never removed by Quire, so one stays behind for
+    each journal that is moved, renamed or deleted. This prints those, and
+    separately the ones that cannot be judged. It creates, changes and
+    deletes nothing. The cache home is held to the rules of prepare_cache,
+    and raises CacheError when it does not meet them.
+    """
+    quire = cache_home() / "quire"
+    base = quire.parent
+    for path in (base, quire):
+        if os.path.islink(path) and not os.path.exists(path):
+            raise CacheError(f"refusing to use {base}: {path} is a symlink whose target does not exist")
+    try:
+        status = os.stat(base)
+        if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.geteuid():
+            raise CacheError(f"refusing to use {base}: it must be a directory you own")
+        os.lstat(quire)
+    except FileNotFoundError:
+        print(f"No cache directories: {printable(str(quire))} does not exist.")
+        return
+    except NotADirectoryError:
+        raise CacheError(f"refusing to use {base}: it must be a directory you own") from None
+    refused = CacheError(f"refusing to use {quire}: it must be a directory you own "
+                         "that no one else can write to, not a symlink")
+    try:
+        quire_fd = os.open(quire, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
+            raise refused from None
+        raise
+    try:
+        # The open directory is the one checked, whatever its name leads to later.
+        status = os.fstat(quire_fd)
+        if status.st_uid != os.geteuid() or status.st_mode & 0o022:
+            raise refused
+        names = sorted(os.listdir(quire_fd))
+        found = {"used": [], "stale": [], "unknown": []}
+        for name in names:
+            verdict, reason = judge_cache(name, quire_fd)
+            found[verdict].append((name, reason))
+    finally:
+        os.close(quire_fd)
+    for verdict in ("stale", "unknown"):
+        for name, reason in found[verdict]:
+            print(f"{verdict}: {printable(str(quire / name))}\n    {reason}")
+    print(f"{len(names)} entries in {printable(str(quire))}: {len(found['used'])} in use, "
+          f"{len(found['stale'])} stale, {len(found['unknown'])} that cannot be judged.")
 
 
 def open_lock(path):
@@ -957,16 +1166,29 @@ def watch(root, registration, lock, resume, original):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path)
+    parser.add_argument("directory", type=Path, nargs="?",
+                        help="the journal, for every mode but --stale-caches")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--watch", action="store_true")
     mode.add_argument("--diagnose", action="store_true",
                       help="check configuration and cache locks without refreshing")
+    mode.add_argument("--stale-caches", action="store_true",
+                      help="list the cache directories whose journal is gone, and delete nothing")
     parser.add_argument("--detach", action="store_true",
                         help="with --watch, check the cache, then keep running in a new session")
     parser.add_argument("--shell-pid", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--resume", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.stale_caches:
+        if args.directory is not None or args.detach or args.shell_pid is not None or args.resume:
+            parser.error("--stale-caches takes no directory and no other option")
+        try:
+            stale_caches()
+        except (CacheError, OSError) as exc:
+            parser.error(f"cannot use the cache: {exc}")
+        return
+    if args.directory is None:
+        parser.error("the following arguments are required: directory")
     root = logical(args.directory.expanduser())
     config = root / "quire.toml"
     if not config.is_file():

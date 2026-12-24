@@ -57,8 +57,18 @@ _quire_prompt_cache() {
 # with the directory it is given. -P resolves symlinks. Registration and
 # quire_prompt_cache apply -L and then -P, so they name one cache. The x
 # keeps a newline that ends the name, which $(...) would drop.
+# On macOS -P also gives each name as it is stored on disk. A volume there
+# usually ignores case, so `Garden` and `garden` are one directory, and the
+# builtin would keep whichever was typed. /bin/pwd asks the kernel, as
+# `resolved` in refresh.py does with F_GETPATH. Change the two together.
+# This runs one command, so call it at registration and never from the hook.
 _quire_prompt_path() {
-    REPLY=$(CDPATH='' builtin cd "$1" -- "$2" >/dev/null && builtin pwd "$1" && builtin printf x) || return 1
+    if [[ $1 == -P && $OSTYPE == darwin* ]]; then
+        REPLY=$(CDPATH='' builtin cd -P -- "$2" >/dev/null && { /bin/pwd -P 2>/dev/null || builtin pwd -P; } &&
+                builtin printf x) || return 1
+    else
+        REPLY=$(CDPATH='' builtin cd "$1" -- "$2" >/dev/null && builtin pwd "$1" && builtin printf x) || return 1
+    fi
     REPLY=${REPLY%$'\nx'}
 }
 
