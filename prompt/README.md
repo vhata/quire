@@ -48,6 +48,30 @@ Some prompt tools assign `PS1` from a `PROMPT_COMMAND` hook each time. Quire's h
 
 A hook added to `PROMPT_COMMAND` after registration runs after Quire's and can replace `PS1` again. Register journals after that tool's setup. If that is not possible, write `${QUIRE_PROMPT}` into the template that hook assigns, in single quotes or escaped as `\${QUIRE_PROMPT}` inside double quotes. The variable is set by then because Quire's hook has already run.
 
+### Colour the badges
+
+Badges are plain text unless you set `QUIRE_PROMPT_COLOR` in the shell. Set it before or after registering; each prompt reads it again.
+
+```bash
+QUIRE_PROMPT_COLOR=1
+```
+
+Each badge then takes one of three colours, from what it shows.
+
+| Badge | Colour with `1` | Example |
+| --- | --- | --- |
+| Nothing to act on | faint | `[gdn 3]` |
+| Something to act on: inbox items, a tracker count or a Git mark | yellow | `[gdn 3 ! inbox:2]` |
+| Counts you cannot rely on: a `~` or a `?` anywhere in the badge | red | `[gdn 3 ~]`, `[gdn 3 t2~]`, `[gdn ?]` |
+
+A badge with both kinds of mark is red. To choose your own colours, give three [SGR codes](https://en.wikipedia.org/wiki/ANSI_escape_code#Select_Graphic_Rendition_parameters) separated by colons, in the same order. Each starts with a digit and holds only digits and semicolons, at most 16 characters. If any of the three does not fit, all badges stay plain.
+
+```bash
+QUIRE_PROMPT_COLOR='90:1;33:1;31'    # grey, bold yellow, bold red
+```
+
+Any other value, including `0` and an empty one, leaves the badges plain. Every badge ends by resetting colour and weight, so text that follows `${QUIRE_PROMPT}` in `PS1` needs its own colour codes. The codes are wrapped in two marker bytes so that Readline does not count them towards the width of the line. A shell started without line editing (`bash --noediting`) prints those bytes as they are.
+
 ## Refresh and stop
 
 - `--watch` starts a worker with `~/.venv/default/bin/python` and needs no other command. The worker checks that it can write to its cache directory. If it cannot, it says so in your terminal and `--watch` returns 1. It also names a `quire.toml` that does not load, then starts anyway and waits for you to repair the file. Your shell waits for these checks, which costs one Python start for each watched journal in each new terminal, about 40 ms each on the laptop where this was measured. The worker then moves to a session of its own with no terminal and carries on in the background. All terminals watching the same journal share one worker.
