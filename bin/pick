@@ -11,10 +11,14 @@ if (( $# > 1 )) || [[ $count =~ ^0+$ ]]; then
     exit 2
 fi
 cd -- ./projects
-for file in [!.]*/TODO.md; do
-    project=${file%/TODO.md}
+# The ./ prefix keeps awk from reading a project name as an option or as a
+# name=value assignment. The environment passes the name without the escape
+# processing that -v applies to backslashes.
+for file in ./[!.]*/TODO.md; do
+    project=${file#./}
+    project=${project%/TODO.md}
     [[ -f $file && $project == *"${1-}"* ]] || continue
-    awk -v project="$project" '/^- \[ \] / { print "[" project "] " substr($0, 7) }' "$file"
+    project=$project awk '/^- \[ \] / { print "[" ENVIRON["project"] "] " substr($0, 7) }' "$file"
 done | shuf -n "$count" | awk '
     {
         text = $0

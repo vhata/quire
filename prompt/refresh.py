@@ -210,7 +210,10 @@ def git_state(root):
         if (root / ".git").exists() and os.path.samefile(root, git("rev-parse", "--show-toplevel").rstrip(b"\n")):
             committed = int(git("log", "-1", "--no-show-signature", "--format=%ct", "HEAD"))
             changes = git("status", "--porcelain", "--untracked-files=normal")
-            return committed, int(bool(changes))
+            # The reader takes at most 12 digits. A time more than a day ahead
+            # of this clock is a wrong date or a wrong unit, not clock skew.
+            if 0 <= committed < min(time.time() + 86400, 10**12):
+                return committed, int(bool(changes))
     except (OSError, ValueError, subprocess.SubprocessError):
         # Missing Git, unborn HEAD or a failed status must not hide local counts.
         pass

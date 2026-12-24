@@ -7,9 +7,9 @@ Entries that cannot be started yet carry a `Blocked by:` line naming what would
 unblock them.
 
 **Ready** holds features and follow-ups. **Bugs and security** holds defects
-from the audit of 2026-12-23, most severe first. Each was reproduced in a
-disposable journal unless its entry says otherwise, and all of them are ready
-to start. Ids run in one sequence across the sections.
+from the audit of 2026-12-23 at commit `df71b51`, most severe first. Each was
+reproduced in a disposable journal unless its entry says otherwise, and all
+of them are ready to start. Ids run in one sequence across the sections.
 
 **If you are an agent working here:** before you stop to ask a question, check
 whether it belongs in this file instead. Write the entry with its `Blocked by:`
@@ -88,6 +88,19 @@ registers two journals and prints a prompt. Check that the badges render, the
 commands exist and an existing `PROMPT_COMMAND` still runs. Update "What the
 gate cannot see" in the check gate guide.
 
+### Q35 — Keep agent worktrees out of the check gate
+
+Worktrees created inside the checkout, such as `.claude/worktrees/`, are
+untracked there, so `./check` in the main checkout scans them. A file with
+trailing whitespace in a worktree fails `test_whitespace` in
+[test_repository.py](tests/test_repository.py) for the main checkout, and
+Gitleaks and Ruff read every worktree's copy of the code as well.
+
+Choose one ignored directory for worktrees, add it to `.gitignore`, skip it
+in the whitespace walk and the Gitleaks scan, and name it in the
+[review guide](docs/REVIEW.md) and the [check gate guide](docs/CHECK-GATE.md).
+Test that a bad file there does not fail the gate.
+
 ## Bugs and security
 
 ### Q13 — A `.gitleaksignore` in the journal turns the secret checks off
@@ -121,18 +134,6 @@ and `git cat-file`, and feed them to the scanner, so user configuration and
 attributes cannot change what is checked. Decide whether to keep the default
 path allowlist and record the choice in the architecture guide. Test each case
 above in [test_quire.py](test_quire.py).
-
-### Q15 — Project directory names reach `sed` as options
-
-Security, medium. [todo](bin/todo) globs `[!.]*/TODO.md` and passes each path
-to `sed` without `--` or a `./` prefix. With GNU sed, which the README asks
-for, a project named `-old` stops the listing with a usage error, and a
-crafted directory name is read as `-e SCRIPT` and runs a command when someone
-lists a hostile journal's tasks.
-
-Glob as `./[!.]*/TODO.md` and strip the prefix for display, or pass `--`. Do
-the same for the awk call in [pick](bin/pick). Test a project whose name
-starts with `-` under GNU sed.
 
 ### Q16 — Old Bash sends every command to the last journal
 
@@ -190,28 +191,6 @@ Have `bin/quire` or the refresh worker warn when the configured hooks path is
 missing, or install small stub hooks in the journal that fail closed without
 the toolkit. Say in the README that the failure is silent.
 
-### Q24 — One bad cache value hides the badge, and a large cache stalls the prompt
-
-Bug, low. The worker writes any commit time, but [prompt.sh](prompt/prompt.sh)
-accepts at most 12 digits and otherwise skips the whole row, so a far-future
-or millisecond committer date makes the badge disappear. The reader also has
-no limit: a 200,000-row `counts` file made each prompt take about nine seconds
-in one run.
-
-Have the worker write `-` and `0` for an out-of-range time and have the reader
-drop only the marks. Stop reading after a small row and byte budget. Test both
-in [test_prompt.py](prompt/test_prompt.py).
-
-### Q25 — The badge vanishes when `PROMPT_COMMAND` rebuilds `PS1`
-
-Bug, low. `quire_prompt_enable` adds `${QUIRE_PROMPT}` to `PS1` once. Prompt
-tools that assign `PS1` on every prompt remove it at the first prompt, and the
-advice to register after the usual prompt setup does not help.
-
-Have `quire_prompt_update` add the prefix back when it is missing, or document
-manual placement for dynamic prompts in the [prompt guide](prompt/README.md).
-Test with a `PROMPT_COMMAND` that assigns `PS1`.
-
 ### Q28 — `dump` duplicates date headings
 
 Bug, low. When the first dated heading in `inbox.md` is later than today, as
@@ -258,6 +237,17 @@ expanded by the agent's shell.
 
 Let `dump` read the line from stdin when it has no arguments and point the
 conventions at that form, or add explicit single-quoting guidance.
+
+### Q32 — NUL bytes in a cache file still stall the prompt
+
+Bug, low. The reader in [prompt.sh](prompt/prompt.sh) limits rows and line
+length, but Bash's `read` discards NUL bytes without counting them. A `counts`
+file holding 300 MB of NUL bytes made one prompt take about 1.4 seconds in one
+run. No builtin reports a file's size, so the reader cannot refuse the file.
+
+The worker never writes NUL bytes, so this needs a damaged or hostile cache.
+Either accept and document it, or have the worker check and replace an
+oversized `counts` file each cycle. Test with a sparse file.
 
 ### Q34 — A committed cache renders invented badges
 
