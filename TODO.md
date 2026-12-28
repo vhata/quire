@@ -76,16 +76,6 @@ with `F_GETPATH` on macOS. Decide whether that is worth a second naming
 rule, and test on a case-insensitive volume. Until then the guides tell
 users to keep to one spelling.
 
-### Q46 — New journals still ignore `.cache/` for a cache that has moved
-
-Found while fixing Q34. The by-hand recipe in [README.md](README.md) and
-step 1 of the [creation skill](new-quire/SKILL.md) put `.cache/` in a new
-journal's `.gitignore`. Quire no longer writes anything there. The rule is
-harmless and still covers an earlier version's leftovers and other tools.
-
-Decide whether new journals should start without it. If so, change the
-recipe and the skill together.
-
 ## Bugs and security
 
 ### Q43 — A journal whose directory name ends in a newline is refused

@@ -44,14 +44,13 @@ This creates a small journal and makes its first local commit. It stops if `~/ga
     cd ~/garden
     git init
     mkdir -p projects/planting
-    echo '.cache/' > .gitignore
     cp ~/src/quire/new-quire/assets/inbox.md .
     printf '# Now\n\n## Focus\n\nSpring planting\n\n## Up next\n\n1. Measure the beds\n' > NOW.md
     printf '# Planting\n\nPrepare the beds for spring.\n' > projects/planting/README.md
     printf '# Planting\n\n## Now\n\n- [ ] Measure the beds\n' > projects/planting/TODO.md
     echo '# Notes' > projects/planting/notes.md
     ~/src/quire/bin/quire . protect
-    git add .gitignore inbox.md NOW.md projects
+    git add inbox.md NOW.md projects
     git commit -m 'Start the garden journal'
 )
 ```
