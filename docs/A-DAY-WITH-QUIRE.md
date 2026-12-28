@@ -45,11 +45,8 @@ To do it by hand, remove the bullet from `inbox.md` and add it as an unchecked a
 
 ```console
 $ garden todo planting
-
 === planting ===
-
 ## Now
-
 - [ ] Measure the beds
 - [ ] Check the seed trays
 ```
