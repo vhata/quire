@@ -78,17 +78,30 @@ class Check:
     command: tuple[str, ...]
     interval: str
     seconds: int
+    label: str
+    level: str
 
 
 def parse_checks(settings):
     if not isinstance(settings, dict) or len(settings) > 16:
         raise ValueError("expected a table of at most 16 checks")
     checks = []
+    labels = set()
     for name, spec in settings.items():
         if not re.fullmatch(CHECK_NAME, name) or name == "inbox":
             raise ValueError(f"invalid check name {quoted(name)}")
-        if not isinstance(spec, dict) or spec.keys() != {"command", "interval"}:
-            raise ValueError(f"{name}: expected command and interval")
+        if not isinstance(spec, dict) or not {"command", "interval"} <= spec.keys() <= {
+                "command", "interval", "label", "level"}:
+            raise ValueError(f"{name}: expected command and interval, with optional label and level")
+        label = spec.get("label", name)
+        if not isinstance(label, str) or not re.fullmatch(CHECK_NAME, label) or label == "inbox":
+            raise ValueError(f"{name}: invalid check label")
+        if label in labels:
+            raise ValueError(f"{name}: duplicate check label {label}")
+        labels.add(label)
+        level = spec.get("level", "warning")
+        if level not in ("info", "warning", "critical"):
+            raise ValueError(f"{name}: expected info, warning or critical for level")
         command = spec["command"]
         if (not isinstance(command, list) or not command
                 or not all(isinstance(arg, str) and "\0" not in arg for arg in command)
@@ -99,7 +112,7 @@ def parse_checks(settings):
         if not match:
             raise ValueError(f"{name}: expected a positive interval such as 30m, 2h, 1d or 1w")
         seconds = int(match[1]) * {"m": 60, "h": 3600, "d": 86400, "w": 604800}[match[2]]
-        checks.append(Check(name, tuple(command), interval, seconds))
+        checks.append(Check(name, tuple(command), interval, seconds, label, level))
     return tuple(checks)
 
 
@@ -1217,22 +1230,32 @@ class Periodic:
         self.state.attempted = int(time.time())
         self.save()
 
-    def token(self):
+    def tokens(self):
+        """Return inline and separate tokens from one observation, or None for a fresh zero."""
         # A script may change between deadlines, even for a sibling of
         # a manually refreshed check. Never republish its old count as fresh.
         self.verified_script()
-        if self.problem or self.state.count is None:
-            value = "?"
-        elif self.state.error or self.due(int(time.time())):
-            value = f"{self.state.count}~"
-        elif not self.state.count:
-            return ""
+        count = self.state.count
+        if self.problem:
+            inline = separate = "?"
+        elif self.state.error:
+            # Field 12 predates the distinction between failed and overdue.
+            inline = "?" if count is None else f"{count}~"
+            separate = "!" if count is None else f"{count}!"
+        elif count is None:
+            inline = separate = "?"
+        elif self.due(int(time.time())):
+            inline = separate = f"{count}~"
+        elif not count:
+            return None
         else:
-            value = str(self.state.count)
-        return f"{self.check.name}:{value}"
+            inline = separate = str(count)
+        return f"{self.check.name}:{inline}", f"{self.check.label}:{self.check.level[0]}:{separate}"
 
     def show(self):
         prefix = f"{self.name} (every {self.check.interval})"
+        if self.check.label != self.check.name:
+            prefix += f" [prompt: {self.check.label}]"
         if self.problem:
             print(f"{prefix}  {self.problem}  {ascii(list(self.check.command))}")
         elif not self.state.attempted:
@@ -1249,16 +1272,20 @@ class Periodic:
 
 
 def with_tokens(line, checks):
-    """Add the optional twelfth field, preserving the first eleven."""
+    """Replace the two check fields, preferring the inline one if space is short."""
     fields = line.rstrip("\n").split("\t")[:11]
-    tokens = " ".join(filter(None, (check.token() for check in checks)))
+    tokens = [pair for check in checks if (pair := check.tokens())]
     if tokens and len(fields) >= 9:
         extra = fields.copy()
         if len(extra) == 9:
             extra.append(fields[0])
         if len(extra) == 10:
             extra.append("0")
-        candidate = "\t".join([*extra, tokens])
+        inline, separate = zip(*tokens)
+        candidate = "\t".join([*extra, " ".join(inline)])
+        extended = candidate + "\tv1 " + " ".join(separate)
+        if len(os.fsencode(extended)) < READER_LINE:
+            return extended + "\n"
         if len(os.fsencode(candidate)) < READER_LINE:
             return candidate + "\n"
     return "\t".join(fields) + "\n"

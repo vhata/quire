@@ -2314,6 +2314,79 @@ record.close()
         self.assertEqual(result.returncode, status, result.stderr)
         return result.stdout
 
+    def test_periodic_label_and_level_validation(self):
+        self.periodic()
+        original = self.config.read_text()
+        for setting in ('label="notes"', 'label="inbox"', 'label="Bad"', 'label="é"', 'label=""',
+                        'label="a:b"', 'label="' + 'a' * 33 + '"', 'label=false', 'level="urgent"',
+                        'level=1', 'colour="31"'):
+            with self.subTest(setting=setting):
+                self.config.write_text(original + setting + '\n[other]\nvisibility="always"\n')
+                valid, invalid = refresh.load(self.config)
+                self.assertEqual([w.label for w in valid], ["other"])
+                self.assertEqual([label for label, _ in invalid], ["work"])
+        self.config.write_text(original + 'label="' + 'a' * 32 + '"\nlevel="warning"\n')
+        self.assertFalse(refresh.load(self.config)[1])
+
+    def test_periodic_presentation_edits_and_manual_refresh(self):
+        root = self.periodic()
+        original = self.config.read_text().replace('git=false', 'git=false\ntodoist="Work"')
+        self.config.write_text(original)
+        self.query.side_effect = [[{"id": "T"}]]
+        self.checks_cli("--trust", "notes")
+
+        def fields():
+            return self.counts.read_text().rstrip("\n").split("\t")[11:]
+
+        def edit():
+            self.assertEqual(fields(), ["notes:2 invites:?", "v1 notes:w:2 invites:w:?"])
+            self.config.write_text(original.replace('[work.checks.notes]', '[work.checks.notes]\n'
+                                                    'label="n"\nlevel="info"') +
+                                   'label="inv"\nlevel="critical"\n')
+
+        def inspect():
+            self.assertEqual(fields(), ["notes:2 invites:?", "v1 n:i:2 inv:c:?"])
+            self.assertEqual(self.render(), "[work 0 t1 notes:2 invites:?] > ")
+            self.assertEqual(len((root / "runs").read_text().splitlines()), 1)
+            self.assertIn("work.notes (every 1d) [prompt: n]", self.checks_cli())
+            self.checks_cli("--refresh", "n", status=2)
+            self.checks_cli("--trust", "invites")
+            (root / "result").write_text("invalid output")
+            self.checks_cli("--refresh", "work.notes", status=1)
+            self.checks_cli("--refresh", "invites", status=1)
+            self.assertEqual(fields(), ["notes:2~ invites:?", "v1 n:i:2! inv:c:!"])
+
+        self.watch_cycles(self.base, edit, inspect)
+        self.query.assert_called_once()
+        self.assertEqual(fields(), ["notes:2~ invites:?", "v1 n:i:2! inv:c:!"])
+        (root / "result").write_text('{"count":0}')
+        self.checks_cli("--refresh", "notes")
+        self.assertEqual(fields(), ["invites:?", "v1 inv:c:!"])
+        self.checks_cli("--refresh", "invites")
+        self.assertEqual(fields(), [])
+
+    def test_periodic_tokens_share_observation_and_fit_reader_limit(self):
+        self.periodic()
+        quire = refresh.load(self.config)[0][0]
+        check = refresh.Periodic(self.cache, quire, quire.checks[0])
+        check.trust()
+        check.state.attempted = 1
+        check.state.count = 0
+        row = "/é\talways\twork\t0\t0\t-\t100\t-\t0\t/é\t1"
+        inline = row + "\tnotes:0~"
+        extended = inline + "\tv1 notes:w:0~"
+        with patch.object(check, "verified_script", wraps=check.verified_script) as verify:
+            self.assertEqual(refresh.with_tokens(row, [check]), extended + "\n")
+            verify.assert_called_once()
+        for limit, expected in ((len(os.fsencode(extended)), inline), (len(os.fsencode(inline)), row)):
+            with patch.object(refresh, "READER_LINE", limit):
+                self.assertEqual(refresh.with_tokens(extended, [check]), expected + "\n")
+        check.state.error = "timed out"
+        self.assertEqual(refresh.with_tokens(row, [check]), inline + "\tv1 notes:w:0!\n")
+        check.state.error = ""
+        check.state.count = 3
+        self.assertEqual(refresh.with_tokens(row, [check]), row + "\tnotes:3~\tv1 notes:w:3~\n")
+
     def test_periodic_intervals_survive_restart_and_failures(self):
         root = self.periodic()
         self.checks_cli("--trust", "notes")
