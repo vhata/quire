@@ -19,7 +19,7 @@ The new thought stays in the inbox until you decide what to do with it. [A day w
 
 ## Get Quire
 
-For the local commands, use Bash 5.1+, Git, standard GNU utilities (including `shuf`), `awk`, `flock` and Perl 5. Make sure Git has a name and email for local commits. Python is only needed for refreshing prompt badges and for development.
+For the local commands, use Bash 5.1+, Git, standard GNU utilities (including `shuf`), `awk`, `flock` and Perl 5. Make sure Git has a name and email for local commits. Python is only needed for prompt refreshes, periodic checks and development.
 
 Install [Gitleaks](https://github.com/gitleaks/gitleaks#installing) on your `PATH` for captures and journal commits. Quire tests with version 8.30.1. On macOS, use `brew install gitleaks`.
 
@@ -112,6 +112,7 @@ $ garden todo plant
 | --- | --- |
 | `garden now` | Prints `NOW.md`, your handpicked priorities. |
 | `garden todo [--all] [project]` | Shows the open work in project TODO files. Filter by any part of a project directory name. |
+| `garden checks` | Shows cached [periodic checks](prompt/README.md#periodic-checks) and what needs attention. |
 | `garden pick [n] [project]` | Samples up to five open actions at random by default. |
 | `garden dump 'Check the seed trays'` | Adds one line to `inbox.md` and commits it locally. The first 60 characters go into the commit subject. |
 | `garden protect` | Enables secret checks for local Git commits in this journal. |
@@ -177,6 +178,8 @@ done
 Run [`quire_watchers`](prompt/README.md#list-running-watchers) from any directory to see the journals being watched across your shells, with each worker's PID, elapsed time, CPU usage and memory.
 
 Each `quire_add` selects the agent again. For Claude Code, use `quire_add "$journal" --agent claude --watch` in the loop. Use `--prompt` instead of `--watch` to read existing caches without starting workers. The [prompt guide](prompt/README.md) covers placement, visibility, trackers and stopping a watcher.
+
+For reminders that clear when the underlying condition changes, add [periodic checks](prompt/README.md#periodic-checks). A journal can check for missing meeting notes daily or outstanding invitations weekly. Its scripts supply the counts. Use `work checks` to see the details and `work checks --refresh notes` to check again.
 
 ## Developing Quire
 

@@ -313,6 +313,11 @@ superseded run. Local pushes never wait for these checks.
   codes and for values that must leave the badges plain. No test draws a
   coloured prompt on a terminal, so that Readline measures the line
   correctly is not checked.
+  Disposable journal scripts exercise periodic check approval, revocation,
+  literal arguments, daily and weekly deadlines across restarts, catch-up,
+  malformed and oversized results, timeouts and manual refresh during a
+  watch. The tests check visibility, colour, invalid tokens and preservation
+  of unrelated tracker results. No actual external services are used.
   The `unchecked` mark is tested in journals set up by the real `protect`,
   which needs Gitleaks: a renamed journal, each installed hook deleted,
   edited and made non-executable, a hooks path in a working tree's own
