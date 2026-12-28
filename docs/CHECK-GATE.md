@@ -411,7 +411,11 @@ superseded run. Local pushes never wait for these checks.
   without the lock held and with status 3, be logged by a watcher once
   for each change, and leave the other rows written. Twenty-five such
   entries must be reported in 21 lines, with a 3,000-character label cut
-  to 40 and a path of over 3,000 characters cut to its last 200. A file
+  to 40 and a path of over 3,000 characters cut to its last 200. With
+  25 such entries, an invalid section and a usable one, the launcher
+  must print both warnings and return 0. The detached worker must log
+  the first 20 labels cut to 40 characters and the number left over on
+  one line without paths, and refresh the usable section. A file
   with an invalid section and an unencodable entry must give both
   messages and status 3, both messages and status 2 when the cache is
   unusable, and status 2 alone once it does not load. A resolving call

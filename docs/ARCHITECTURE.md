@@ -509,9 +509,9 @@ path that cannot be replaced, so a status of their own keeps missing
 badges apart from those. Status 3 from a one-time refresh means the
 other rows were written, unless another refresh held the lock. It is
 also returned when the lock is held, so a script learns of missing
-badges whether or not a watcher is running. The launcher returns 0 for a
-valid file, for invalid sections and for a file that fails whole. It
-does not name unencodable entries, which the watcher logs.
+badges whether or not a watcher is running. The launcher returns 0 even
+when it reports invalid sections, unencodable entries or a file that
+fails whole.
 
 Each enabled entry produces one tab-separated row with these fields in
 order, except an entry whose path cannot be encoded for the cache file.
@@ -524,9 +524,10 @@ does not age to `~` first, as the rows of a file that stops loading do. If
 every entry is left out, `counts` is written empty and no badge shows.
 A one-time refresh and `--diagnose` name each such entry on standard
 error, with its path in ASCII, whether or not a watcher is running, and
-exit with 3. They name the first 20 and count the rest, with a label cut
-to 40 characters, as for invalid sections. A path longer than 200
-characters is shown by its last 200 after `...`: entries of one file
+exit with 3. The launcher gives the same warning before it detaches.
+The terminal and the watcher log name the first 20 entries and count the
+rest, with a label cut to 40 characters, as for invalid sections.
+A path longer than 200 characters is shown by its last 200 after `...`: entries of one file
 share the registered directory at the start and differ at the end. The
 limit is wider than a label's so that a path of ordinary length is shown
 whole, including the directory with the unusable name. The watcher
@@ -715,10 +716,10 @@ loads `quire.toml`. A file that does not load is reported in the terminal
 and the worker starts all the same: it registers the shell and waits for
 a repair, exactly as a worker that was already running does when an edit
 goes wrong. Refusing to start would leave the shell without its badge
-hook and unknown to the worker after the repair. Invalid sections of a
-file that loads are listed in the terminal too, and the worker refreshes
-the rest. The wait is one
-interpreter start for each journal in each new shell, on Linux as well.
+hook and unknown to the worker after the repair. For a file that loads,
+the launcher lists invalid sections and entries whose paths the cache
+cannot encode in the terminal. The worker refreshes the rest. The wait is
+one interpreter start for each journal in each new shell, on Linux as well.
 Fifteen launches on one Apple silicon laptop with Python 3.15 took 39 to
 50 ms each. It then forks. The parent exits 0 at once, without running exit handlers,
 and the shell continues. The child calls `os.setsid()`, points standard

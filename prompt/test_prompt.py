@@ -2749,6 +2749,42 @@ Path(%r).touch()
         self.wait_for(lambda: (cache / "log").exists(), "the worker to log the sections")
         self.assertIn("config: left out one two: invalid settings", (cache / "log").read_text())
 
+    def test_launcher_and_watcher_bound_reports_of_paths_the_cache_cannot_encode(self):
+        root = self.base / "garden"
+        labels = ["b" * 3000, *(f"b{number}" for number in range(1, 25))]
+        (root / "quire.toml").write_text(
+            '[gdn]\nvisibility="always"\n[bad]\nvisibility="x"\n' +
+            "".join(f'[{label}]\npath="caf\u00e9"\nvisibility="always"\n' for label in labels),
+            encoding="utf-8")
+        cache = self.cache_of(root)
+        self.install_test_python()
+        self.addCleanup(self.stop_test_worker, root)
+        script = r"""
+            source "$1/prompt/prompt.sh"
+            export LC_ALL=C PYTHONUTF8=0 PYTHONCOERCECLOCALE=0
+            quire_prompt_enable "$2" --watch
+            echo "status=$?"
+            until [[ -s $2/first.running ]]; do sleep 0.03; done
+        """
+        result = self.launch(script, root)
+        self.assertEqual(result.stdout, "status=0\n")
+        self.wait_for(lambda: (cache / "counts").exists(), "the worker to refresh the valid section")
+        rows = [line.split("\t") for line in (cache / "counts").read_text().splitlines()]
+        self.assertEqual([row[2:5] for row in rows], [["gdn", "1", "0"]])
+        first = "b" * 40 + "..."
+        names = " ".join([first, *labels[1:20]])
+        with self.subTest(report="log"):
+            lines = [line.split(" ", 3)[3] for line in (cache / "log").read_text().splitlines()]
+            self.assertEqual(lines, ["config: left out bad: invalid settings, which --diagnose names",
+                                     f"refresh: left out {names} and 5 more: the cache file cannot encode the path"])
+        with self.subTest(report="terminal"):
+            self.assertIn("  bad: invalid visibility\n", result.stderr)
+            self.assertEqual(result.stderr.count("no badge is written"), 20)
+            self.assertIn(f": {first}: no badge is written", result.stderr)
+            self.assertIn(r"caf\xe9", result.stderr)
+            self.assertIn("and 5 more whose path cannot be encoded.", result.stderr)
+            self.assertTrue(result.stderr.isascii())
+
     def test_launch_returns_while_another_process_holds_the_locks(self):
         root = self.base / "garden"
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
