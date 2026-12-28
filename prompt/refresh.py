@@ -426,7 +426,8 @@ def git_state(root):
         )
 
     try:
-        if (root / ".git").exists() and os.path.samefile(root, git("rev-parse", "--show-toplevel").rstrip(b"\n")):
+        # Git ends its answer with one newline. Any before it belong to the path.
+        if (root / ".git").exists() and os.path.samefile(root, git("rev-parse", "--show-toplevel").removesuffix(b"\n")):
             committed = int(git("log", "-1", "--no-show-signature", "--format=%ct", "HEAD"))
             changes = git("status", "--porcelain", "--untracked-files=normal")
             # The reader takes at most 12 digits. A time more than a day ahead

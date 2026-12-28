@@ -17,7 +17,13 @@ fi
 marker=$(sed -n 2p "$stub")
 "$bin/scan" capture </dev/null
 
-common=$(git rev-parse --git-common-dir)
+# A linked working tree keeps its repository anywhere, so this path can
+# end in a newline as the journal's own can.
+if ! git_path rev-parse --git-common-dir; then
+    echo 'Cannot read the Git directory of this journal.' >&2
+    exit 1
+fi
+common=$REPLY
 # Ask for the repository's own hooks directory. `--git-path hooks` would
 # answer with the configured hooks path, which may be the toolkit itself.
 directory=$common/hooks
@@ -102,13 +108,17 @@ fi
 # the working tree, so a commit given only the Git directory, or made in a
 # linked working tree, would find no hooks. The price is that a moved
 # journal keeps the old path until protect runs again.
-pin=$(CDPATH='' cd -- "$directory" && pwd -P)
+# The x keeps a newline that ends the name of a directory which the hooks
+# directory links to. A command substitution would drop it.
+pin=$(CDPATH='' cd -- "$directory" && pwd -P && printf x)
+pin=${pin%$'\n'x}
 if (( ${#current[@]} != 1 )) || [[ ${current[0]} != "$pin" ]]; then
     git config --local --replace-all core.hooksPath "$pin"
     changed=1
 fi
 # Whatever the configuration held, finish only if Git now uses these hooks.
-used=$(git rev-parse --git-path hooks)
+git_path rev-parse --git-path hooks || true
+used=$REPLY
 if [[ $used != /* || ! $used -ef $directory ]]; then
     echo "Git still reads hooks from $used, so the checks are not enabled." >&2
     exit 1

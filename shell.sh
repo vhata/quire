@@ -24,7 +24,10 @@ quire_add() {
         printf 'Expected projects/ and inbox.md in %s\n' "$1" >&2
         return 1
     fi
-    root=$(CDPATH='' builtin cd -L -- "$1" >/dev/null && builtin pwd -L) || return 1
+    # A command substitution drops every newline at the end, and a directory
+    # name may end in one. The x keeps them, and goes with pwd's own newline.
+    root=$(CDPATH='' builtin cd -L -- "$1" >/dev/null && builtin pwd -L && builtin printf x) || return 1
+    root=${root%$'\n'x}
     name=${root##*/}
     shift
     while (( $# )); do

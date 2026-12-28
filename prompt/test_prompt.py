@@ -2712,6 +2712,29 @@ Path(%r).touch()
         with self.assertRaises(ValueError):
             self.configure('[inf]\nvisibility="always"\ngit="false"')
 
+    def test_git_marks_of_a_journal_whose_directory_name_ends_in_a_newline(self):
+        # The configuration refuses a path with a newline, so the badge
+        # reaches such a journal through a symlink only.
+        root = self.base / "infra\n\n"
+        (self.base / "infra").rename(root)
+        (self.base / "link").symlink_to(root)
+        trackers = self.configure('[inf]\npath="link"\nvisibility="attention"')
+        timestamp = int(time.time()) - 2 * 86400
+        self.journal_command(root, "git", "init", "-q")
+        self.journal_command(root, "git", "add", ".")
+        self.journal_command(root, "git", "commit", "-qm", "Journal", GIT_COMMITTER_DATE=f"@{timestamp} +0000")
+        for path in root, self.base / "link":
+            self.assertEqual(refresh.git_state(path), (timestamp, 0, False))
+        refresh.refresh(trackers, self.cache)
+        self.assertEqual(self.counts.read_text().rstrip("\n").split("\t")[7:9], [str(timestamp), "0"])
+        self.assertEqual(self.render("link"), "[inf 1 2d] > ")
+        (root / "notes.md").write_text("Untracked\n")
+        refresh.refresh(trackers, self.cache)
+        self.assertEqual(self.render("link"), "[inf 1 2d!] > ")
+        # The directory beside it without the newlines is not this journal.
+        (self.base / "infra/.git").mkdir(parents=True)
+        self.assertEqual(refresh.git_state(self.base / "infra"), ("-", 0, False))
+
     def test_refresh_leaves_the_journal_as_git_has_it(self):
         root = self.base / "garden"
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')

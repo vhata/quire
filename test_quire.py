@@ -52,11 +52,11 @@ class QuireTests(unittest.TestCase):
         self.command(root, "git", "commit", "-qm", "Seed inbox")
         return root
 
-    def shell(self, script):
+    def shell(self, script, *arguments):
         return self.command(self.base, "bash", "--norc", "-c", """
             set -eu
             source "$1/shell.sh"
-        """ + script, "test", TOOLKIT)
+        """ + script, "test", TOOLKIT, *arguments)
 
     def test_commands_and_capture_scope(self):
         self.command(self.first, "git", "add", "NOW.md")
@@ -1252,6 +1252,167 @@ exec '{real}' "$@"
         # A journal that has lost a hook is still reported and refused.
         (root / ".git/hooks/pre-commit").unlink()
         self.assert_unprotected(root, "the Quire pre-commit hook in this journal is missing or changed")
+
+    def test_a_journal_whose_directory_name_ends_in_a_newline_is_protected_and_captures(self):
+        # Git ends the path of the working tree with one newline, and the
+        # two before it here are part of the name.
+        token = "ghp_" + secrets.token_hex(18)
+        root = self.create("ends in\n\n", "end")
+        enabled = self.run_quire(TOOLKIT, root, "protect")
+        self.assertEqual((enabled.returncode, enabled.stdout, enabled.stderr),
+                         (0, "Enabled secret checks for staged changes and commit messages.\n", ""))
+        self.assertEqual(self.command(root, "git", "config", "--local", "-z", "core.hooksPath"),
+                         f"{(root / '.git/hooks').resolve()}\0")
+        self.stage(root, "note.md", token + "\n")
+        self.assert_commit_blocked(root, token)
+        self.command(root, "git", "reset", "-q", "--hard")
+        captured = self.run_quire(TOOLKIT, root, "dump", "kept")
+        self.assertEqual((captured.returncode, captured.stderr), (0, ""))
+        self.assertIn("- kept\n", self.command(root, "git", "show", "HEAD:inbox.md"))
+        # The directory beside it without the newlines is another one, and
+        # a directory inside a journal is still not its root.
+        for other in self.base / "ends in", root / "projects":
+            other.mkdir(exist_ok=True)
+            (other / ".git").mkdir()
+            (other / "projects").mkdir(exist_ok=True)
+            (other / "inbox.md").write_text("# Inbox\n")
+            for action in ("protect",), ("dump", "lost"):
+                with self.subTest(other=other.name, action=action[0]):
+                    refused = self.run_quire(TOOLKIT, other, *action)
+                    self.assertEqual(refused.returncode, 1)
+                    self.assertIn("Initialize Git in the journal root first.\n", refused.stderr)
+                    self.assertEqual((other / "inbox.md").read_text(), "# Inbox\n")
+
+    def test_a_registered_command_works_in_a_journal_whose_directory_name_ends_in_a_newline(self):
+        root = self.create("ends in\n\n", "end")
+        (self.base / "link").symlink_to(root)
+        script = """
+            quire_add "$2" --as ends --prompt
+            printf '%s\\0' "${_QUIRE_ROOTS[ends]}" "${_QUIRE_PROMPT_DIRS[0]}"
+            cd "$2"
+            quire_prompt_update
+            printf '%s\\0' "$QUIRE_PROMPT"
+            cd /
+        """
+        # The cache file cannot hold this path, so the worker leaves the
+        # journal's own section out and there is no badge to show.
+        worker = [sys.executable, "-B", TOOLKIT / "prompt/refresh.py"]
+        refused = subprocess.run([*worker, root], cwd=self.base, env=self.env, text=True, capture_output=True)
+        self.assertEqual((refused.returncode, refused.stdout), (3, ""))
+        self.assertIn("  end: unsupported path\n", refused.stderr)
+        output = self.shell(script + """
+            ends now
+            printf '\\0'
+            ends todo
+            printf '\\0'
+            ends dump kept
+            printf '\\0'
+            ends protect
+        """, root).split("\0")
+        # todo is compared without its blank lines, which are its layout
+        # and the newlines of the task that create() names after the journal.
+        listed = [line for line in output.pop(4).split("\n") if line]
+        self.assertEqual(listed, ["=== one ===", "- [ ] Visit ends in"])
+        self.assertEqual(output, [
+            str(root), str(root), "", "ends in\n\n\n",
+            "Committed inbox.md locally (1 waiting for triage)\n",
+            "Enabled secret checks for staged changes and commit messages.\n"])
+        self.assertIn("- kept\n", self.command(root, "git", "show", "HEAD:inbox.md"))
+        self.assertFalse((self.base / "ends in").exists())
+        # A worker started through a symlink writes the row. The badge then
+        # shows under both registrations, in the link and in the directory.
+        self.command(self.base, *worker, self.base / "link")
+        self.assertEqual(self.shell(script, root).split("\0")[2:], ["[end 1 ! inbox:1] ", ""])
+        self.assertEqual(self.shell(script + "ends now", self.base / "link").split("\0"),
+                         [str(self.base / "link")] * 2 + ["[end 1 ! inbox:1] ", "ends in\n\n\n"])
+
+    def test_protect_keeps_the_newlines_that_end_the_path_of_a_shared_repository(self):
+        # A linked working tree has its hooks in the repository it belongs to.
+        token = "ghp_" + secrets.token_hex(18)
+        store = self.base / "bare\n\n"
+        root = self.base / "tree"
+        self.command(self.base, "git", "init", "-q", "--bare", store)
+        self.command(store, "git", "worktree", "add", "-q", "--orphan", "-b", "main", root)
+        (root / "projects").mkdir()
+        (root / "inbox.md").write_text("# Inbox\n")
+        self.command(root, "git", "add", "inbox.md")
+        self.command(root, "git", "commit", "-qm", "Seed inbox")
+        enabled = self.run_quire(TOOLKIT, root, "protect")
+        self.assertEqual((enabled.returncode, enabled.stdout, enabled.stderr),
+                         (0, "Enabled secret checks for staged changes and commit messages.\n", ""))
+        self.assertEqual(self.command(root, "git", "config", "--local", "-z", "core.hooksPath"),
+                         f"{store.resolve()}/hooks\0")
+        self.assertTrue((store / "hooks/pre-commit").is_file())
+        self.assertFalse((self.base / "bare").exists())
+        self.stage(root, "note.md", token + "\n")
+        self.assert_commit_blocked(root, token)
+        self.command(root, "git", "reset", "-q", "--hard")
+        captured = self.run_quire(TOOLKIT, root, "dump", "kept")
+        self.assertEqual((captured.returncode, captured.stderr), (0, ""))
+        self.assertIn("- kept\n", self.command(root, "git", "show", "HEAD:inbox.md"))
+
+        # A hooks directory that is a link to such a directory is stored
+        # by the full path of its target.
+        root = self.first
+        shared = self.base / "shared hooks\n"
+        shutil.rmtree(root / ".git/hooks", ignore_errors=True)
+        shared.mkdir()
+        (root / ".git/hooks").symlink_to(shared)
+        enabled = self.run_quire(TOOLKIT, root, "protect")
+        self.assertEqual((enabled.returncode, enabled.stdout, enabled.stderr),
+                         (0, "Enabled secret checks for staged changes and commit messages.\n", ""))
+        self.assertEqual(self.command(root, "git", "config", "--local", "-z", "core.hooksPath"),
+                         f"{shared.resolve()}\0")
+        shown = self.run_quire(TOOLKIT, root, "todo")
+        self.assertEqual((shown.returncode, shown.stderr), (0, ""))
+        self.stage(root, "note.md", token + "\n")
+        self.assert_commit_blocked(root, token)
+
+    def test_a_git_answer_without_its_final_newline_or_from_a_failed_git_is_no_answer(self):
+        root = self.first
+        real = shutil.which("git", path=self.env["PATH"])
+        wrapper = self.base / "odd git"
+        wrapper.mkdir()
+        # The first leaves the newline off a true answer. The others fail
+        # after printing a whole line, the true answer or another path.
+        (wrapper / "git").write_text(f"""#!/bin/sh
+if [ "$1 $2" = "rev-parse $QUESTION" ]; then
+    case $FAULT in
+        short) '{real}' "$@" | tr -d '\\n'; exit ;;
+        failed) '{real}' "$@"; exit 128 ;;
+        other) echo partial; exit 128 ;;
+    esac
+fi
+exec '{real}' "$@"
+""")
+        (wrapper / "git").chmod(0o700)
+        self.env["PATH"] = f"{wrapper}{os.pathsep}{self.env['PATH']}"
+        config = (root / ".git/config").read_bytes()
+        for question, actions, message in (
+                ("--show-toplevel", (("protect",), ("dump", "lost")), "Initialize Git in the journal root first.\n"),
+                ("--git-common-dir", (("protect",),), "Cannot read the Git directory of this journal.\n")):
+            for fault in "short", "failed", "other":
+                for action in actions:
+                    with self.subTest(question=question, fault=fault, action=action[0]):
+                        self.env.update(QUESTION=question, FAULT=fault)
+                        refused = self.run_quire(TOOLKIT, root, *action)
+                        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                        self.assertTrue(refused.stderr.endswith(message), refused.stderr)
+                        self.assertEqual((root / "inbox.md").read_text(), "# Inbox\n")
+                        self.assertEqual((root / ".git/config").read_bytes(), config)
+                        self.assertFalse((root / ".git/hooks/pre-commit").exists())
+                        self.assertFalse((root / "partial").exists())
+        # The last question comes after the hooks are installed. Without an
+        # answer protect does not say that the checks are enabled.
+        for fault in "short", "failed", "other":
+            with self.subTest(question="--git-path", fault=fault):
+                self.env.update(QUESTION="--git-path", FAULT=fault)
+                refused = self.run_quire(TOOLKIT, root, "protect")
+                self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                self.assertTrue(refused.stderr.endswith("Git still reads hooks from , so the checks are not enabled.\n"),
+                                refused.stderr)
+        self.env["QUESTION"] = "nothing"
+        self.assertEqual(self.run_quire(TOOLKIT, root, "protect").returncode, 0)
 
     def test_protect_is_idempotent_and_repairs_its_own_hooks(self):
         root = self.first
