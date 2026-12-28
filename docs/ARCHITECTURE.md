@@ -305,7 +305,8 @@ shells eventually stops, so the schedule is opportunistic. No jobs accrue.
 `check-` followed by the SHA-256 of `LABEL.NAME` names a private JSON record
 in the registering journal's cache. A record holds approval for one digest
 of the label and name, resolved working directory, literal argument vector
-and interval, paired with the script digest. Approvals are local to that
+and interval, paired with the script digest. The display label and level
+are outside both the key and the approval. Approvals are local to that
 cache. The record also holds the Unix time of the last attempt, an error
 summary and the last good count and printable details. The bounded reader
 refuses symlinks. Only explicit trust creates approval. A changed definition
@@ -323,7 +324,7 @@ before starting a process. A restart then respects the interval even if
 the worker died before saving the result. The next attempt is due one
 interval after completion, or on a backwards clock jump past the stored
 time. Run older attempts first and stop starting checks after 30 seconds
-in a cycle. A manual refresh patches field 12 of a matching cached row
+in a cycle. A manual refresh replaces fields 12 and 13 of a matching row
 without moving its expiry or polling trackers. The normal refresh creates
 the rows. A listing reads atomic records without waiting on the lock.
 
@@ -583,6 +584,12 @@ which is journal data.
     Omit fresh zeroes and leave out the field when it would exceed the row
     limit. Bash validates the entire field before displaying any of it.
     An invalid twelfth field leaves the rest of the badge intact.
+13. Optional presentation data such as `v1 n:i:2 inv:c:0!`. Each entry
+    carries a display label, a level (`i`, `w` or `c`) and the result from
+    the same observation as the corresponding entry in field 12. Field
+    13 distinguishes a failed run (`!` or `N!`) from a missing result
+    (`?`) or an overdue count (`N~`). Fresh zeroes appear in neither.
+    The worker drops field 13 first if the line would be too long.
 
 The worker reads Git only for configured worktree roots with `git` enabled.
 It writes `-` and `0` when it cannot read both the latest commit and status,
@@ -590,7 +597,7 @@ or when the commit time is negative, more than a day ahead of the worker's
 clock or longer than 12 digits. Bash validates the pair and uses
 `EPOCHSECONDS` to compute whole days since the commit. A row whose Git
 fields are absent, as in seven-field caches, or fail validation renders
-without Git marks. Any other invalid field skips the row.
+without Git marks. The reader skips rows with invalid required fields.
 
 The worker resolves the tenth field on every refresh. It leaves the field
 out when the path holds a tab, newline or carriage return, cannot be
@@ -598,7 +605,7 @@ resolved or encoded for the cache file, or when the line would reach the
 reader's length limit, and the row then matches by its
 first field alone. The reader accepts a row with no tenth field and skips a
 row whose tenth field is not an absolute path. It ignores any fields after
-the twelfth. Tab is whitespace to Bash's `read`, so neighbouring tabs count as
+the thirteenth. Tab is whitespace to Bash's `read`, so neighbouring tabs count as
 one separator and a field cannot be empty. A value written after an omitted
 tenth field would be read as the tenth field, and the row would be skipped
 unless that value were an absolute path. A row with an eleventh field
@@ -688,7 +695,7 @@ another source can, and only the user's own processes can put one where
 the reader looks.
 
 The reader ignores a final line with no newline. Apart from dropping a
-tenth or eleventh field that would not fit, the worker does not enforce these limits
+field after the ninth that would not fit, the worker does not enforce these limits
 when writing, so rows past them show no badge.
 
 The Asana file is `asana` in the cache directory of the entry's
@@ -735,6 +742,24 @@ semicolons, so no cache field and no other character reaches an escape
 sequence. Each sequence sits between the bytes 001 and 002, which Readline
 takes as marking text of no width. With the variable unset the output is byte
 for byte what it was.
+
+With `QUIRE_PROMPT_CHECKS=separate`, the same cache pass collects visible
+check tokens before deciding whether an `attention` badge has anything
+else to show. The hook validates field 13 as a whole, including the count
+and status correspondence with field 12. Absent, unknown or malformed
+metadata falls back to the full names and results of field 12 at warning
+level. Only duplicate visible labels are qualified with a badge name.
+Inline rendering always reads field 12. The two modes share the same
+registration, visibility and cache bounds.
+
+The hook measures ASCII tokens before wrapping individual SGR sequences
+in Readline markers. `QUIRE_CHECKS_COLOR` uses the same validation as
+`QUIRE_PROMPT_COLOR`. The optional `quire_checks_right` hook uses the
+caller's prefix width, measured badge widths and `COLUMNS` to pad
+`QUIRE_CHECKS_PROMPT` with spaces. It selects whole tokens in descending
+urgency and displays them in their original order with a count of those
+omitted. No prompt hook invokes another process, expands `PS1` for
+measurement or moves the cursor.
 
 Change the Python writer and Bash reader together. Keep task titles and
 credentials out of the cache. See the [prompt guide](../prompt/README.md)

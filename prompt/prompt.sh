@@ -14,6 +14,7 @@ _QUIRE_PROMPT_DIR=$(CDPATH='' builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 
 # plain when $2 is empty. \001 and \002 tell Readline that the bytes between
 # them take no room on the line.
 _quire_prompt_badge() {
+    _QUIRE_BADGE_WIDTH=$(( ${_QUIRE_BADGE_WIDTH:-0} + ${#1} + 1 ))
     if [[ $2 ]]; then
         QUIRE_PROMPT+=$'\001\e['"$2"$'m\002'"$1"$'\001\e[0m\002 '
     else
@@ -93,8 +94,154 @@ _quire_prompt_valid_checks() {
         builtin test "$1" = "${1,,}"
 }
 
+# Field 13 refines the counts in field 12, in the same order. Accept it
+# only as a whole. In particular a damaged field cannot turn a failure
+# into a fresh count. Both lists belong to _quire_collect_checks.
+_quire_check_metadata() {
+    local LC_ALL=C i value alias
+    local -A aliases=()
+    [[ $1 == 'v1 '* && $1 != *'  '* && $1 != *' ' ]] &&
+        builtin test "$1" = "${1,,}" || return 1
+    IFS=' ' read -r -a presentation <<< "${1#v1 }"
+    (( ${#presentation[@]} == ${#original[@]} )) || return 1
+    for i in "${!presentation[@]}"; do
+        [[ ${presentation[i]} =~ ^[a-z][a-z0-9_-]{0,31}:[iwc]:([?!]|[1-9][0-9]{0,8}[~!]?|0[~!])$ ]] || return 1
+        alias=${presentation[i]%%:*}
+        [[ $alias != inbox && ! ${aliases[$alias]-} ]] || return 1
+        aliases[$alias]=1
+        value=${presentation[i]##*:}
+        case $value in
+            '!') value='?' ;;
+            *'!') value=${value%!}'~' ;;
+        esac
+        [[ $value == "${original[i]#*:}" ]] || return 1
+    done
+}
+
+# Only visible rows participate in name collisions. Keep tokens plain
+# until layout is known, so widths never include SGR or Readline bytes.
+_quire_collect_checks() {
+    local LC_ALL=C i word name level value
+    local -a original presentation
+    IFS=' ' read -r -a original <<< "$2"
+    # Even a hand-written cache cannot multiply a long badge label by
+    # more than the worker's limit of 16 checks per badge.
+    (( ${#original[@]} <= 16 )) || return 0
+    if ! _quire_check_metadata "$3"; then
+        presentation=()
+    fi
+    for i in "${!original[@]}"; do
+        word=${presentation[i]-}
+        if [[ $word ]]; then
+            name=${word%%:*}
+            level=${word#*:}
+            level=${level%%:*}
+            value=${word##*:}
+        else
+            name=${original[i]%%:*}
+            level=w
+            value=${original[i]#*:}
+        fi
+        case $value in
+            *'!') level=c ;;
+            '?') level=w ;;
+            *)  if [[ $4 && $value != *'~' ]]; then value+='~'; fi
+                if [[ $value == *'~' && $level == i ]]; then level=w; fi ;;
+        esac
+        if [[ ${seen[$name]-} ]]; then seen[$name]=many; else seen[$name]=one; fi
+        owners+=("$1")
+        _QUIRE_CHECK_WORDS+=("$name:$value")
+        _QUIRE_CHECK_LEVELS+=("$level")
+    done
+}
+
+_quire_valid_palette() {
+    [[ $1 == [0123456789]* && $2 == [0123456789]* && $3 == [0123456789]* &&
+       "$1$2$3" != *[!0123456789\;]* && ${#1} -le 16 && ${#2} -le 16 && ${#3} -le 16 ]]
+}
+
+_quire_append_check() {
+    case $2 in
+        i) set -- "$1" "$3" ;;
+        w) set -- "$1" "$4" ;;
+        c) set -- "$1" "$5" ;;
+        *) return 0 ;;
+    esac
+    if [[ $QUIRE_CHECKS_PROMPT ]]; then QUIRE_CHECKS_PROMPT+=' '; fi
+    if [[ $2 ]]; then
+        QUIRE_CHECKS_PROMPT+=$'\001\e['"$2"$'m\002'"$1"$'\001\e[0m\002'
+    else
+        QUIRE_CHECKS_PROMPT+="$1"
+    fi
+}
+
+# With no argument draw every token. Otherwise $1 is the number of
+# columns left, including the gap and excluding the terminal's last cell.
+_quire_draw_checks() {
+    local room=${1-} i level omitted=0 used=0 extra padding
+    local -a keep=()
+    QUIRE_CHECKS_PROMPT=
+    (( ${#_QUIRE_CHECK_WORDS[@]} )) || return 0
+    if [[ $room ]] && (( _QUIRE_CHECK_WIDTH + 2 > room )); then
+        omitted=${#_QUIRE_CHECK_WORDS[@]}
+        (( 3 + ${#omitted} <= room )) || return 0
+        # Reserve +N and its separator. Pick by urgency, draw in the
+        # original order. A shorter token can still fit after a long one.
+        for level in c w i; do
+            for i in "${!_QUIRE_CHECK_WORDS[@]}"; do
+                [[ ${_QUIRE_CHECK_LEVELS[i]} == "$level" ]] || continue
+                extra=$((omitted - 1))
+                if (( used + ${#_QUIRE_CHECK_WORDS[i]} + 1 + 3 + ${#extra} <= room )); then
+                    keep[i]=1
+                    used=$((used + ${#_QUIRE_CHECK_WORDS[i]} + 1))
+                    omitted=$extra
+                fi
+            done
+        done
+        used=$((used + 1 + ${#omitted}))
+    else
+        used=$_QUIRE_CHECK_WIDTH
+    fi
+
+    # The three SGR codes are shell settings, never cache data.
+    set -- '' '' ''
+    case ${QUIRE_CHECKS_COLOR-} in
+        1) set -- 36 33 '1;31' ;;
+        *:*:*)
+            set -- "${QUIRE_CHECKS_COLOR%%:*}" "${QUIRE_CHECKS_COLOR#*:}"
+            set -- "$1" "${2%%:*}" "${2#*:}"
+            _quire_valid_palette "$@" || set -- '' '' '' ;;
+    esac
+    level=i
+    for i in "${!_QUIRE_CHECK_WORDS[@]}"; do
+        if (( omitted )) && [[ ! ${keep[i]-} ]]; then
+            case ${_QUIRE_CHECK_LEVELS[i]} in
+                c) level=c ;;
+                w) if [[ $level == i ]]; then level=w; fi ;;
+            esac
+            continue
+        fi
+        _quire_append_check "${_QUIRE_CHECK_WORDS[i]}" "${_QUIRE_CHECK_LEVELS[i]}" "$@"
+    done
+    if (( omitted )); then _quire_append_check "+$omitted" "$level" "$@"; fi
+    if [[ $room ]]; then
+        builtin printf -v padding '%*s' "$((room - used))" ''
+        QUIRE_CHECKS_PROMPT=$padding$QUIRE_CHECKS_PROMPT
+    fi
+}
+
+# Call after quire_prompt_update with the visible column count of the
+# user's prefix. No prompt evaluation or terminal queries here.
+quire_checks_right() {
+    QUIRE_CHECKS_PROMPT=
+    [[ ${QUIRE_PROMPT_CHECKS-} == separate && ${_QUIRE_CHECK_WIDTH:-0} != 0 ]] || return 0
+    [[ $# == 1 && ${1-} && ${COLUMNS-} && $1 != *[!0123456789]* && $COLUMNS != *[!0123456789]* &&
+       ${#1} -le 6 && ${#COLUMNS} -le 5 ]] || return 0
+    _quire_draw_checks "$((10#$COLUMNS - 1 - 10#$1 - _QUIRE_BADGE_WIDTH))"
+}
+
 _quire_prompt_read() {
-    local root mode label tasks inbox badge expires committed dirty physical checks periodic later
+    local root mode label tasks inbox badge expires committed dirty physical checks periodic metadata later
     local parts stale marks days named rows=0
     # $2 is the resolved form of the registered directory, or empty. $3 to $5
     # are the colour codes for a quiet badge, one to act on and one that
@@ -112,21 +259,22 @@ _quire_prompt_read() {
     # from each file. A final line without a newline is never rendered.
     while (( rows++ < 64 )) &&
             IFS=$'\t' read -r -n 8192 root mode label tasks inbox badge expires committed dirty \
-                physical checks periodic later; do
+                physical checks periodic metadata later; do
         # A read that hit the limit stopped inside a line, so what follows is
         # not the start of a row. The eight separators are not in the fields,
-        # nor is the one before each of the last four. Only lengths are added
+        # nor is the one before each of the last five. Only lengths are added
         # up here. No field's text reaches arithmetic.
         if (( ${#root} + ${#mode} + ${#label} + ${#tasks} + ${#inbox} + ${#badge} +
               ${#expires} + ${#committed} + ${#dirty} +
               ${#physical} + (${#physical} > 0) + ${#checks} + (${#checks} > 0) +
-              ${#periodic} + (${#periodic} > 0) + ${#later} + (${#later} > 0) >= 8184 )); then
+              ${#periodic} + (${#periodic} > 0) + ${#metadata} + (${#metadata} > 0) +
+              ${#later} + (${#later} > 0) >= 8184 )); then
             break
         fi
         # The tenth field is absent or an absolute path. The eleventh is `1`
         # when commits in the journal are not checked, and any other value
-        # means no mark. The twelfth holds periodic check counts. Ignore
-        # later fields so a newer cache still renders.
+        # means no mark. The twelfth holds periodic check counts. The
+        # thirteenth optionally describes their presentation. Ignore later fields.
         [[ $label =~ ^[a-z][a-z0-9]*$ && $tasks =~ ^([0-9]+|[?])$ &&
            $inbox =~ ^([0-9]+|[?])$ && $badge =~ ^(-|[ati]([?]|[0-9]+[~]?))$ &&
            $expires =~ ^[0-9]{1,12}$ && ( -z $physical || $physical == /* ) ]] || continue
@@ -158,11 +306,17 @@ _quire_prompt_read() {
                 [[ $PWD == "$root" || $PWD == "$root/"* ||
                    $PWD == "$physical" || $PWD == "$physical/"* ||
                    ( $named && ( $PWD == "$named" || $PWD == "$named/"* ) ) ]] || continue ;;
-            attention)
-                [[ $inbox != 0 || $badge != - || $tasks == '?' || $marks ||
-                   $checks || $periodic || $stale ]] || continue ;;
+            attention) ;;
             *) continue ;;
         esac
+        if [[ $periodic && ${QUIRE_PROMPT_CHECKS-} == separate ]]; then
+            _quire_collect_checks "$label" "$periodic" "$metadata" "$stale"
+            periodic=
+        fi
+        if [[ $mode == attention ]]; then
+            [[ $inbox != 0 || $badge != - || $tasks == '?' || $marks ||
+               $checks || $periodic || $stale ]] || continue
+        fi
         parts="$label $tasks"
         if [[ $badge != - ]]; then parts+=" $badge"; fi
         if [[ $periodic ]]; then parts+=" $periodic"; fi
@@ -186,6 +340,15 @@ _quire_prompt_read() {
 
 quire_prompt_update() {
     local index
+    QUIRE_CHECKS_PROMPT=
+    _QUIRE_BADGE_WIDTH=0
+    _QUIRE_CHECK_WIDTH=0
+    if [[ ${QUIRE_PROMPT_CHECKS-} == separate ]]; then
+        local -a owners=()
+        local -A seen=()
+        _QUIRE_CHECK_WORDS=()
+        _QUIRE_CHECK_LEVELS=()
+    fi
     # QUIRE_PROMPT_COLOR=1 turns colour on. Three codes separated by colons
     # choose the colours for a quiet badge, one to act on and one that cannot
     # be trusted. Each starts with a digit and holds at most 16 digits and
@@ -201,10 +364,7 @@ quire_prompt_update() {
         *:*:*)
             set -- "${QUIRE_PROMPT_COLOR%%:*}" "${QUIRE_PROMPT_COLOR#*:}"
             set -- "$1" "${2%%:*}" "${2#*:}"
-            if [[ $1 != [0123456789]* || $2 != [0123456789]* || $3 != [0123456789]* ||
-                  "$1$2$3" == *[!0123456789\;]* || ${#1} -gt 16 || ${#2} -gt 16 || ${#3} -gt 16 ]]; then
-                set -- '' '' ''
-            fi ;;
+            _quire_valid_palette "$@" || set -- '' '' '' ;;
     esac
     QUIRE_PROMPT=
     for index in "${!_QUIRE_PROMPT_DIRS[@]}"; do
@@ -214,6 +374,17 @@ quire_prompt_update() {
         _quire_prompt_read "${_QUIRE_PROMPT_CACHE[index]}/counts" "${_QUIRE_PROMPT_REAL[index]-}" "$@" \
             "${_QUIRE_PROMPT_DIRS[index]}"
     done
+    if [[ ${QUIRE_PROMPT_CHECKS-} == separate ]] && (( ${#_QUIRE_CHECK_WORDS[@]} )); then
+        local name
+        for index in "${!_QUIRE_CHECK_WORDS[@]}"; do
+            name=${_QUIRE_CHECK_WORDS[index]%%:*}
+            if [[ ${seen[$name]} == many ]]; then
+                _QUIRE_CHECK_WORDS[index]="${owners[index]}.${_QUIRE_CHECK_WORDS[index]}"
+            fi
+            _QUIRE_CHECK_WIDTH=$((_QUIRE_CHECK_WIDTH + ${#_QUIRE_CHECK_WORDS[index]} + (index > 0)))
+        done
+        _quire_draw_checks
+    fi
     # A hook that ran before this one may have assigned PS1 afresh. Leave PS1
     # alone when it already places the badges. Single quotes defer expansion
     # until Bash draws the prompt.

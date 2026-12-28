@@ -179,7 +179,7 @@ Run [`quire_watchers`](prompt/README.md#list-running-watchers) from any director
 
 Each `quire_add` selects the agent again. For Claude Code, use `quire_add "$journal" --agent claude --watch` in the loop. Use `--prompt` instead of `--watch` to read existing caches without starting workers. The [prompt guide](prompt/README.md) covers placement, visibility, trackers and stopping a watcher.
 
-For reminders that clear when the underlying condition changes, add [periodic checks](prompt/README.md#periodic-checks). A journal can check for missing meeting notes daily or outstanding invitations weekly. Its scripts supply the counts. Use `work checks` to see the details and `work checks --refresh notes` to check again.
+For reminders that clear when the underlying condition changes, add [periodic checks](prompt/README.md#periodic-checks). A journal can check for missing meeting notes daily or outstanding invitations weekly. Its scripts supply the counts. Use `work checks` to see the details and `work checks --refresh notes` to check again. You can [show checks separately](prompt/README.md#show-checks-separately) and [align them on the right](prompt/README.md#align-checks-on-the-first-line) of a two-line Bash prompt.
 
 ## Developing Quire
 

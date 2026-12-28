@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import unittest
 from pathlib import Path
@@ -62,10 +63,12 @@ class InteractiveShellTests(unittest.TestCase):
         self.run_in(root, "git", "commit", "-qam", "Notes")
         self.run_in(root, sys.executable, "-B", TOOLKIT / "prompt/refresh.py", root)
 
-    def start(self, rcfile):
+    def start(self, rcfile, columns=None):
         pid, fd = pty.fork()
         if pid == 0:
             try:
+                if columns:
+                    termios.tcsetwinsize(0, (24, columns))
                 os.chdir(self.home)
                 os.execvpe("bash", ["bash", "--noprofile", "--rcfile", str(rcfile), "-i"], self.env)
             finally:
@@ -125,6 +128,65 @@ class InteractiveShellTests(unittest.TestCase):
                 return os.waitstatus_to_exitcode(status)
             time.sleep(0.01)
         self.fail("The shell did not exit. The terminal showed:\n" + self.text())
+
+    def test_coloured_checks_on_first_line_during_history_and_resize(self):
+        root = self.create("garden", "gdn")
+        counts, = (self.home / ".cache/quire").glob("*/counts")
+        row = f"{root}\talways\tgdn\t1\t0\t-\t9999999999\t-\t0\t{root}\t0"
+        counts.write_text(row + "\thomebrew:3 services:2\tv1 brew:i:3 svc:c:2\n")
+
+        self.env["TERM"] = "xterm-256color"
+        rcfile = self.base / "bashrc"
+        rcfile.write_text(f"""
+set -o emacs
+shopt -s checkwinsize
+unset PROMPT_COMMAND
+left='(main) ~/src/garden '
+PS1='${{left}}${{QUIRE_PROMPT}}${{QUIRE_CHECKS_PROMPT}}\\n(ins) $ '
+QUIRE_PROMPT_CHECKS=separate
+QUIRE_CHECKS_COLOR=1
+source '{TOOLKIT}/shell.sh'
+quire_add '{root}' --prompt
+align_checks() {{ quire_checks_right "${{#left}}"; }}
+PROMPT_COMMAND+=(align_checks)
+""")
+        self.start(rcfile, columns=80)
+
+        def receive(marker):
+            while marker not in self.transcript:
+                if not self.read():
+                    self.fail("Shell exited early. The terminal showed:\n" + self.text())
+            output, self.transcript = self.transcript, b""
+            return output.decode()
+
+        def draw(columns, healthy=False):
+            # Match the physical rows. SGR takes no columns. A misplaced
+            # Readline marker, extra wrapping or cursor movement fails here.
+            left = "(main) ~/src/garden [gdn 1] "
+            colour = "\x1b[36mbrew:3\x1b[0m \x1b[1;31msvc:2\x1b[0m"
+            pad = columns - 1 - len(left) - len("brew:3 svc:2")
+            top = left if healthy else left + " " * pad + colour
+            output = receive(b"\n(ins) $ ")
+            self.assertRegex(output, r"(?:^|\n)" + re.escape(top) + r"\r*\n\(ins\) \$ $")
+            return output.replace("\r", "")
+
+        draw(80)
+        # Recall a command that wrapped. Wait until the end is on screen
+        # before resizing. SIGWINCH can redraw the input prompt on its own.
+        value = "a" * 92 + "Z"
+        os.write(self.fd, f"printf '<%s>\\n' {value}\r".encode())
+        self.assertIn(f"\n<{value}>\n", draw(80))
+        os.write(self.fd, b"\x1b[A")
+        receive(b"Z")
+        termios.tcsetwinsize(self.fd, (24, 48))
+        os.write(self.fd, b"\x1b[DB\r")
+        self.assertIn(f"\n<{value[:-1]}BZ>\n", draw(48))
+
+        counts.write_text(row + "\n")
+        os.write(self.fd, b"\r")
+        draw(48, healthy=True)
+        os.write(self.fd, b"exit\r")
+        self.assertEqual(self.exit_status(), 0)
 
     def test_startup_file_registers_journals_and_badges(self):
         garden = self.create("garden", "gdn")

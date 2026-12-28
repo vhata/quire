@@ -18,6 +18,8 @@ visibility = "always"
 # [gdn.checks.notes]
 # command = ["./checks/missing-notes"]
 # interval = "1d"
+# label = "n"                         # short label for separate indicators
+# level = "info"                      # info, warning (default) or critical
 
 # [gdn.checks.invites]
 # command = ["./checks/missing-invites", "next week"]
