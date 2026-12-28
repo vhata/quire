@@ -1,7 +1,7 @@
 """Refresh a journal's prompt once, or keep its cache fresh with --watch."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 import errno
@@ -649,8 +649,8 @@ def replace_file(path, text):
         raise
 
 
-def read_record(name, dir_fd=None):
-    """Return the journal path recorded in a cache directory, or None.
+def read_record(name, dir_fd=None, *, locked=False):
+    """Read a small record in a cache directory, or return None.
 
     The record is a regular file of this user's that holds the bytes of
     the path and nothing else. A symlink at its name is not followed.
@@ -665,6 +665,17 @@ def read_record(name, dir_fd=None):
         if (not stat.S_ISREG(status.st_mode) or status.st_uid != os.geteuid()
                 or not 0 < status.st_size <= RECORD_BYTES):
             return None
+        if locked:
+            # Probe only the dedicated watcher record. Taking even a shared
+            # lock on "lock" could make a new worker lose its election.
+            if status.st_nlink != 1 or status.st_mode & 0o077:
+                return None
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                return None
         data = os.read(fd, RECORD_BYTES + 1)
     except OSError:
         return None
@@ -781,15 +792,11 @@ def perhaps_unmounted(journal):
     return False
 
 
-def judge_cache(name, quire_fd):
-    """Say whether the cache directory `name` still has a journal.
-
-    Return "used", "stale" or "unknown", and for the last two a line that
-    says why. Nothing is followed out of the cache: the entry is opened
-    without following a symlink and the record inside it likewise.
-    """
+@contextmanager
+def cache_entry(name, quire_fd):
+    """Open a private cache directory and check the journal record against its name."""
     if not re.fullmatch("[0-9a-f]{64}", name):
-        return "unknown", "not named by a digest, so Quire did not make it"
+        raise CacheError("not named by a digest, so Quire did not make it")
     try:
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                      dir_fd=quire_fd)
@@ -799,22 +806,33 @@ def judge_cache(name, quire_fd):
         except OSError:
             link = False
         if link:
-            return "unknown", "a symlink, which is not followed"
+            raise CacheError("a symlink, which is not followed")
         if exc.errno == errno.ENOTDIR:
-            return "unknown", "not a directory"
-        return "unknown", f"cannot be opened ({errno.errorcode.get(exc.errno, exc.errno)})"
+            raise CacheError("not a directory")
+        raise CacheError(f"cannot be opened ({errno.errorcode.get(exc.errno, exc.errno)})")
     try:
         status = os.fstat(fd)
         if status.st_uid != os.geteuid() or status.st_mode & 0o022:
-            return "unknown", "not yours alone to write to, so nothing in it is read"
+            raise CacheError("not yours alone to write to, so nothing in it is read")
         record = read_record(RECORD, dir_fd=fd)
+        if record is None:
+            raise CacheError("no journal path is recorded in it")
+        if sha256(record).hexdigest() != name:
+            raise CacheError("the journal path recorded in it does not give its name")
+        yield fd, os.fsdecode(record)
     finally:
         os.close(fd)
-    if record is None:
-        return "unknown", "no journal path is recorded in it"
-    if sha256(record).hexdigest() != name:
-        return "unknown", "the journal path recorded in it does not give its name"
-    journal = os.fsdecode(record)
+
+
+def judge_cache(name, quire_fd):
+    try:
+        with cache_entry(name, quire_fd) as (_, journal):
+            return judge_journal(journal)
+    except CacheError as exc:
+        return "unknown", str(exc)
+
+
+def judge_journal(journal):
     shown = f"journal {printable(journal)}"
     # A journal is a directory that holds quire.toml and still resolves to
     # the recorded path. Any other answer than "not there" is not judged:
@@ -836,19 +854,12 @@ def judge_cache(name, quire_fd):
     return "used", None
 
 
-def stale_caches():
-    """List the cache directories whose journal no longer exists.
-
-    A cache directory is never removed by Quire, so one stays behind for
-    each journal that is moved, renamed or deleted. This prints those, and
-    separately the ones that cannot be judged. It creates, changes and
-    deletes nothing. The cache home is held to the rules of prepare_cache,
-    and raises CacheError when it does not meet them.
-    """
-    quire = cache_home() / "quire"
+@contextmanager
+def cache_root(quire):
+    """Open the cache tree for inspection without creating it."""
     base = quire.parent
     if existing_above(base) != base:
-        print(f"No cache directories: {printable(str(quire))} does not exist.")
+        yield None
         return
     try:
         status = os.stat(base)
@@ -856,7 +867,7 @@ def stale_caches():
             raise CacheError(f"refusing to use {base}: it must be a directory you own")
         os.lstat(quire)
     except FileNotFoundError:
-        print(f"No cache directories: {printable(str(quire))} does not exist.")
+        yield None
         return
     except NotADirectoryError:
         raise CacheError(f"refusing to use {base}: it must be a directory you own") from None
@@ -873,18 +884,75 @@ def stale_caches():
         status = os.fstat(quire_fd)
         if status.st_uid != os.geteuid() or status.st_mode & 0o022:
             raise refused
+        yield quire_fd
+    finally:
+        os.close(quire_fd)
+
+
+def stale_caches():
+    """List the cache directories whose journal no longer exists.
+
+    A cache directory is never removed by Quire, so one stays behind for
+    each journal that is moved, renamed or deleted. This prints those, and
+    separately the ones that cannot be judged. It creates, changes and
+    deletes nothing. The cache home is held to the rules of prepare_cache,
+    and raises CacheError when it does not meet them.
+    """
+    quire = cache_home() / "quire"
+    with cache_root(quire) as quire_fd:
+        if quire_fd is None:
+            print(f"No cache directories: {printable(str(quire))} does not exist.")
+            return
         names = sorted(os.listdir(quire_fd))
         found = {"used": [], "stale": [], "unknown": []}
         for name in names:
             verdict, reason = judge_cache(name, quire_fd)
             found[verdict].append((name, reason))
-    finally:
-        os.close(quire_fd)
     for verdict in ("stale", "unknown"):
         for name, reason in found[verdict]:
             print(f"{verdict}: {printable(str(quire / name))}\n    {reason}")
     print(f"{len(names)} entries in {printable(str(quire))}: {len(found['used'])} in use, "
           f"{len(found['stale'])} stale, {len(found['unknown'])} that cannot be judged.")
+
+
+def watcher_stats(pids):
+    """Ask ps for numbers only. The listing still works without ps."""
+    try:
+        output = subprocess.check_output(
+            ["/bin/ps", "-p", ",".join(pids), "-o", "pid=,etime=,pcpu=,rss="],
+            env={"LC_ALL": "C"}, stderr=subprocess.DEVNULL, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    stats = {}
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) == 4 and all(re.fullmatch(rb"[0-9.:-]{1,32}", f) for f in fields):
+            pid, elapsed, cpu, rss = (f.decode("ascii") for f in fields)
+            if rss.isdigit():
+                stats[pid] = elapsed, cpu, f"{int(rss) / 1024:.1f}"
+    return stats
+
+
+def list_watchers():
+    rows = []
+    with cache_root(cache_home() / "quire") as quire_fd:
+        if quire_fd is not None:
+            for name in os.listdir(quire_fd):
+                try:
+                    with cache_entry(name, quire_fd) as (fd, journal):
+                        pid = read_record("watcher", fd, locked=True)
+                        if pid and re.fullmatch(rb"[1-9][0-9]{0,9}", pid) and int(pid) < 1 << 31:
+                            rows.append((journal, pid.decode("ascii")))
+                except CacheError:
+                    continue
+    if not rows:
+        print("No Quire watchers running in this cache home.")
+        return
+    stats = watcher_stats([pid for _, pid in rows])
+    print(f"{'PID':>7}  {'ELAPSED':>12}  {'CPU%':>5}  {'RSS MiB':>7}  JOURNAL")
+    for journal, pid in sorted(rows):
+        elapsed, cpu, rss = stats.get(pid, ("-", "-", "-"))
+        print(f"{pid:>7}  {elapsed:>12}  {cpu:>5}  {rss:>7}  {printable(journal)}")
 
 
 def open_lock(path):
@@ -1136,7 +1204,45 @@ def reattach(cache, registration, lock, shells):
     return True
 
 
-def watch(root, registration, lock, resume, original):
+class WatcherRecord:
+    """Only the elected worker publishes a PID. Its lock dies with it."""
+
+    file = None
+
+    def close(self):
+        if self.file is not None:
+            self.file.close()
+            self.file = None
+
+    def publish(self, cache):
+        path = cache / "watcher"
+        try:
+            if self.file is not None and holds(self.file, path):
+                return
+            self.close()
+            # Lock a fresh inode before publishing it. A reader that finds
+            # an old PID can never delay the next watcher or keep it out.
+            file = tempfile.NamedTemporaryFile(dir=cache, delete=False)
+            try:
+                file.write(str(os.getpid()).encode("ascii"))
+                file.flush()
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.replace(file.name, path)
+            except BaseException:
+                # Closing can retry a failed flush. Even if that fails too,
+                # don't leave a new temporary file on every cycle.
+                try:
+                    file.close()
+                finally:
+                    os.unlink(file.name)
+                raise
+            self.file = file
+        except OSError:
+            # A failed listing record must not stop refreshes. Retry next cycle.
+            pass
+
+
+def watch(root, registration, lock, resume, original, record):
     config = root / "quire.toml"
     cache = cache_dir(root)
     stop = cache / "stop"
@@ -1168,6 +1274,7 @@ def watch(root, registration, lock, resume, original):
                     log.write("exit: another process holds the worker lock")
                     return
                 log.write("cache files were replaced; took the locks again")
+            record.publish(cache)
             shells = active_shells(cache)
             usable, live = True, bool(shells)
         except CacheError as exc:
@@ -1225,11 +1332,13 @@ def watch(root, registration, lock, resume, original):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, nargs="?",
-                        help="the journal, for every mode but --stale-caches")
+                        help="the journal to refresh, watch or diagnose")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--watch", action="store_true")
     mode.add_argument("--diagnose", action="store_true",
                       help="check configuration and cache locks without refreshing")
+    mode.add_argument("--watchers", action="store_true",
+                      help="list running watchers in this cache home")
     mode.add_argument("--stale-caches", action="store_true",
                       help="list the cache directories whose journal is gone, and delete nothing")
     parser.add_argument("--detach", action="store_true",
@@ -1237,11 +1346,15 @@ def main():
     parser.add_argument("--shell-pid", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--resume", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.stale_caches:
+    if args.stale_caches or args.watchers:
+        option = "--watchers" if args.watchers else "--stale-caches"
         if args.directory is not None or args.detach or args.shell_pid is not None or args.resume:
-            parser.error("--stale-caches takes no directory and no other option")
+            parser.error(f"{option} takes no directory and no other option")
         try:
-            stale_caches()
+            if args.watchers:
+                list_watchers()
+            else:
+                stale_caches()
         except (CacheError, OSError) as exc:
             parser.error(f"cannot use the cache: {exc}")
         return
@@ -1371,7 +1484,9 @@ def main():
                 print("This system does not show when a process started, so a watcher "
                       "cannot see its shells and exits after five minutes.")
         elif args.watch:
-            watch(root, registration, lock, args.resume, original)
+            record = WatcherRecord()
+            stack.callback(record.close)
+            watch(root, registration, lock, args.resume, original, record)
         else:
             refresh(trackers, cache)
             for line in check_reports(trackers):

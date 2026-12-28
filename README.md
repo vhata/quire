@@ -174,6 +174,8 @@ done
 
 `--watch` needs Linux or macOS and Python at `~/.venv/default/bin/python`. Where the watcher or badge cannot start, `quire_add` prints a warning, returns status 3 and still registers the journal's command.
 
+Run [`quire_watchers`](prompt/README.md#list-running-watchers) from any directory to see the journals being watched across your shells, with each worker's PID, elapsed time, CPU usage and memory.
+
 Each `quire_add` selects the agent again. For Claude Code, use `quire_add "$journal" --agent claude --watch` in the loop. Use `--prompt` instead of `--watch` to read existing caches without starting workers. The [prompt guide](prompt/README.md) covers placement, visibility, trackers and stopping a watcher.
 
 ## Developing Quire

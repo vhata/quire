@@ -994,6 +994,8 @@ PY
             wait_for((root / "second").exists, f"duplicate {root.name} worker to exit")
             self.assertIn("already running", (root / "second.log").read_text())
             self.assertTrue((root / "first.running").exists())
+            self.assertEqual(refresh.read_record(self.cache_of(root) / "watcher", locked=True),
+                             (root / "first.running").read_bytes())
 
         (self.cache_of(garden) / "stop").touch()
         wait_for((garden / "first").exists, "garden to stop")
@@ -1009,10 +1011,120 @@ PY
         wait_for(lambda: "\tgarden\t1\t1\t" in counts.read_text(), "garden to restart")
         self.assertTrue((garden / "restart.running").exists())
 
+    def test_quire_watchers_from_an_unregistered_shell(self):
+        python = self.base / ".venv/default/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+        env = dict(os.environ, HOME=str(self.base))
+        script = 'source "${1%/*}/../shell.sh" && cd / && quire_watchers'
+        empty = (0, "No Quire watchers running in this cache home.\n", "")
+        absent = self.base / "missing"
+        self.assertEqual(self.bash(script, env=dict(env, XDG_CACHE_HOME=str(absent))), empty)
+        self.assertFalse(absent.exists())
+        self.assertEqual(self.bash(script + " extra", env=env), (2, "", "usage: quire_watchers\n"))
+        self.assertEqual(self.bash(script, env=dict(env, HOME=str(absent)))[0], 1)
+        for extra in ([self.base], ["--watch"], ["--stale-caches"], ["--detach"]):
+            result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", "--watchers", *extra],
+                                    env=env, capture_output=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout), (2, b""))
+
+        roots = [self.base / "two words", self.base / "one\nline"]
+        workers = []
+        for root in roots:
+            shutil.copytree(self.base / "garden", root)
+            (root / "quire.toml").write_text('[gdn]\nvisibility="always"\ngit=false\n')
+            worker = subprocess.Popen([sys.executable, "-B", HERE / "refresh.py", root, "--watch"],
+                                      env=env, stdin=subprocess.DEVNULL)
+            self.addCleanup(worker.wait, timeout=5)
+            self.addCleanup(worker.kill)
+            workers.append(worker)
+            self.wait_for((self.cache_of(root) / "counts").exists, "the first refresh")
+        # A second registration for the same physical journal cannot replace the owner.
+        link = self.base / "link"
+        link.symlink_to(roots[0])
+        other = subprocess.run([sys.executable, "-B", HERE / "refresh.py", link, "--watch"],
+                               env=env, capture_output=True, timeout=5, check=True)
+        self.assertIn(b"already running", other.stderr)
+        self.assertEqual(self.bash(script, env=dict(env, XDG_CACHE_HOME=str(absent))), empty)
+        status, output, errors = self.bash(script, env=env)
+        self.assertEqual((status, errors), (0, ""))
+        header, *rows = output.splitlines()
+        self.assertEqual(header.split(), ["PID", "ELAPSED", "CPU%", "RSS", "MiB", "JOURNAL"])
+        self.assertEqual([(row.split()[0], row.split(maxsplit=4)[4]) for row in rows],
+                         [(str(workers[i].pid), refresh.printable(refresh.resolved(roots[i]))) for i in (1, 0)])
+        for worker in workers:
+            worker.kill()
+            worker.wait(timeout=5)
+        # Even a busy one-time lock and the dead watcher's PID file are insufficient.
+        with (self.cache_of(roots[0]) / "lock").open() as busy:
+            fcntl.flock(busy, fcntl.LOCK_EX)
+            self.assertEqual(self.bash(script, env=env), empty)
+
+    def test_watcher_listing_is_read_only_and_survives_missing_stats(self):
+        cache = refresh.prepare_cache(self.base)
+        record = refresh.WatcherRecord()
+        self.addCleanup(record.close)
+        record.publish(cache)
+        path = cache / "watcher"
+        before = path.stat()
+        with patch.object(refresh.subprocess, "check_output", return_value=b"  23  01:23   2.1  25600\n"):
+            self.assertEqual(refresh.watcher_stats(["23"]), {"23": ("01:23", "2.1", "25.0")})
+        out = io.StringIO()
+        with patch.object(refresh.subprocess, "check_output", side_effect=OSError), redirect_stdout(out):
+            refresh.list_watchers()
+        self.assertEqual(out.getvalue().splitlines()[1].split(maxsplit=4),
+                         [str(os.getpid()), "-", "-", "-", refresh.printable(refresh.resolved(self.base))])
+        self.assertEqual(path.stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual(sorted(p.name for p in cache.iterdir()), ["journal", "watcher"])
+        # A symlink to a locked record and a FIFO are both ignored.
+        path.rename(cache / "elsewhere")
+        path.symlink_to(cache / "elsewhere")
+        for kind in ("symlink", "fifo"):
+            if kind == "fifo":
+                path.unlink()
+                os.mkfifo(path)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                refresh.list_watchers()
+            self.assertEqual(out.getvalue(), "No Quire watchers running in this cache home.\n")
+
+    def test_watcher_record_cleans_up_after_a_failed_flush(self):
+        # Limit only the child. Both flushing and closing its buffered
+        # file fail, and every attempt must still clean up the file.
+        script = """
+import resource, signal, sys
+from pathlib import Path
+import refresh
+
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+record = refresh.WatcherRecord()
+for _ in range(2):
+    record.publish(Path(sys.argv[1]))
+record.close()
+"""
+        subprocess.run([sys.executable, "-B", "-c", script, self.cache], cwd=HERE, check=True, timeout=5)
+        self.assertEqual(list(self.cache.iterdir()), [])
+
     def test_watcher_stops_in_its_own_cache(self):
         root = self.base / "garden"
         (root / "quire.toml").write_text('[gdn]\nvisibility="always"\n')
         cache = self.cache_of(root)
+        # An unwritable record does not prevent a refresh. Retry without
+        # waiting for the worker to restart.
+        record = cache / "watcher"
+        record.mkdir(parents=True, mode=0o700)
+
+        def repair_record():
+            self.assertIn("\tgdn\t1\t", (cache / "counts").read_text())
+            self.assertFalse(list(cache.glob("tmp*")))
+            record.rmdir()
+
+        def published():
+            self.assertEqual(refresh.read_record(record, locked=True), str(os.getpid()).encode())
+
+        self.watch_cycles(root, repair_record, published)
+        self.assertIsNone(refresh.read_record(record, locked=True))
 
         def signal_stop(interval):
             self.assertFalse((cache / "stop").exists())
@@ -1109,6 +1221,7 @@ PY
 
         def recreated():
             self.assertIn("\tinf\t1\t0\t", self.counts.read_text())
+            self.assertEqual(refresh.read_record(self.cache / "watcher", locked=True), str(os.getpid()).encode())
             self.assertTrue(marker.exists())
             self.assertIn("took the locks again", (self.cache / "log").read_text())
             # The worker now holds the lock a new shell would contend for.

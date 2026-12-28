@@ -704,6 +704,27 @@ Change the Python writer and Bash reader together. Keep task titles and
 credentials out of the cache. See the [prompt guide](../prompt/README.md)
 for visibility, stale counts and worker lifecycle.
 
+### Listing watchers
+
+`quire_watchers` runs `refresh.py --watchers` without a journal. It shares
+the read-only cache walk and journal record checks with `--stale-caches`.
+It reads no journal files and ignores entries it cannot verify. It sorts
+the rows by resolved path and escapes control characters for the terminal.
+One call to `/bin/ps` requests elapsed time, CPU and resident memory for
+the listed PIDs. If that fails, the PIDs and journals still appear.
+
+Only the worker that won the election writes `watcher`. It locks a private
+temporary file exclusively and publishes its PID by renaming that file
+into place. A reader tries a nonblocking shared lock on this record alone.
+Only a conflicting lock counts as a live worker. Exit or a crash releases
+the lock, so a reused PID cannot bring a stale record back to life.
+Probing the worker lock itself could interfere with an election, and a
+one-time refresh or diagnostic also takes that lock.
+
+The file descriptor closes on exec. The worker publishes a new record
+after a restart or cache replacement. Failure to publish leaves the worker
+out of the listing until a later cycle succeeds and never blocks a refresh.
+
 ### Watcher lifetime
 
 Each Bash `--watch` registration runs `refresh.py --watch --detach` with

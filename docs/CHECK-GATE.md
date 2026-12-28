@@ -352,6 +352,15 @@ superseded run. Local pushes never wait for these checks.
   badge order, duplicate launches, shell exit and independent stop and
   restart. Each worker must lead its own session with `/dev/null` on its
   standard streams, and the launcher runs with a `setsid` that fails.
+  A shell without registrations runs `quire_watchers` from `/` against
+  two workers and a duplicate launch through a symlink. Paths with spaces
+  and newlines must each take one row. A different cache home stays empty.
+  Killing the workers must remove both rows even with a busy refresh lock.
+  A symlink and a FIFO in place of the watcher record are ignored.
+  Simulated `ps` output checks the memory conversion and a missing
+  `ps` must leave the PID and journal visible. A worker that recreates
+  its cache must publish a locked record again. A failed write with
+  the file size limit set to zero must leave no temporary files.
   A second test keeps two shells open on a worker with a short idle
   limit. The worker must outlast the first shell and exit after the
   second. The identity tests use real processes on Linux and macOS: a

@@ -72,6 +72,23 @@ QUIRE_PROMPT_COLOR='90:1;33:1;31'    # grey, bold yellow, bold red
 
 Any other value, including `0` and an empty one, leaves the badges plain. Every badge ends by resetting colour and weight, so text that follows `${QUIRE_PROMPT}` in `PS1` needs its own colour codes. The codes are wrapped in two marker bytes so that Readline does not count them towards the width of the line. A shell started without line editing (`bash --noediting`) prints those bytes as they are.
 
+## List running watchers
+
+After sourcing `shell.sh`, run `quire_watchers` from any directory. You can do this in a fresh shell without registering any journals.
+
+```text
+$ quire_watchers
+    PID       ELAPSED   CPU%  RSS MiB  JOURNAL
+  21560      01:12:04    0.0     26.3  /home/lee/garden
+  21572         08:20    0.0     25.8  /home/lee/notes
+```
+
+Each row is one running worker in your [current cache home](#where-the-cache-is), even when several terminals share it. The journal path has symlinks resolved. A worker waiting for its last five idle minutes to pass still appears. A one-time refresh never does. Listing starts no watchers, changes no files and contacts no trackers.
+
+`ELAPSED`, `CPU%` and `RSS MiB` come from `ps` for the worker process alone. RSS includes shared resident memory. Short-lived Git and Bash processes are separate, so 0.0% can be normal between refreshes. A dash means the statistic was unavailable. If a worker has just started or its cache was removed, allow one refresh cycle for it to appear.
+
+Without the shell functions, run `~/.venv/default/bin/python ~/src/quire/prompt/refresh.py --watchers`.
+
 ## Refresh and stop
 
 - `--watch` starts a worker with `~/.venv/default/bin/python` and needs no other command. The worker checks that it can write to its cache directory. If it cannot, it says so in your terminal and `--watch` returns 1. It also names a `quire.toml` that does not load, then starts anyway and waits for you to repair the file. It reports [invalid sections](#invalid-sections) and entries whose paths the cache cannot encode before it starts, then refreshes the rest. Your shell waits for these checks, which costs one Python start for each watched journal in each new terminal, about 40 ms each on the laptop where this was measured. The worker then moves to a session of its own with no terminal and carries on in the background. All terminals watching the same journal share one worker.
