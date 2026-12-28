@@ -369,17 +369,28 @@ label of valid form has no length limit of its own, and a file under
 1 MiB can hold many thousands of sections, which the launcher would
 otherwise print in every new shell.
 
-A one-time refresh and `--diagnose` exit with 0 when every section is
-valid, 3 when at least one section is invalid and 2 when the file fails
-whole, the cache is unusable or the arguments are wrong. Status 1 is
-left to failures nobody planned for: Python exits with it after an
-uncaught exception, such as a `counts` path that cannot be replaced, so
-a status of their own keeps invalid sections apart from those. Status 3
-from a one-time refresh means the rows of the valid sections were
-written, unless another refresh held the lock. It is also returned when
-the lock is held, so a script learns of invalid sections whether or not
-a watcher is running. The launcher returns 0 for a valid file, for
-invalid sections and for a file that fails whole.
+A one-time refresh and `--diagnose` exit with 0 when every configured
+badge can be written, 3 when at least one is missing and 2 when the file
+fails whole, the cache is unusable or the arguments are wrong. A badge is
+missing for one of two reasons: its section is invalid, or the cache
+file cannot encode the path of its entry, described below. Both return
+3, so a script that checks the status hears of every missing badge the
+same way, and both are reported on standard error. The message tells
+them apart: `invalid sections of FILE show no badge:` heads the list of
+invalid sections, and each unencodable entry has a line of its own,
+`LABEL: no badge is written, because the path PATH cannot be encoded as
+ENCODING.` A file with both prints both. Status 2 comes first. A file
+that fails whole ends the command before either report. An unusable
+cache is found after both reports are printed, so they still appear and
+only the status is 2. Status 1 is left to failures nobody planned for:
+Python exits with it after an uncaught exception, such as a `counts`
+path that cannot be replaced, so a status of their own keeps missing
+badges apart from those. Status 3 from a one-time refresh means the
+other rows were written, unless another refresh held the lock. It is
+also returned when the lock is held, so a script learns of missing
+badges whether or not a watcher is running. The launcher returns 0 for a
+valid file, for invalid sections and for a file that fails whole. It
+does not name unencodable entries, which the watcher logs.
 
 Each enabled entry produces one tab-separated row with these fields in
 order, except an entry whose path cannot be encoded for the cache file.
@@ -390,8 +401,16 @@ written, and its tracker is not polled. `counts` is replaced whole, so a
 badge that was showing for such an entry disappears at the next refresh. It
 does not age to `~` first, as the rows of a file that stops loading do. If
 every entry is left out, `counts` is written empty and no badge shows.
-`--diagnose` names each such entry, whether or not a watcher is running,
-and the watcher writes their labels to its log when the set changes.
+A one-time refresh and `--diagnose` name each such entry on standard
+error, with its path in ASCII, whether or not a watcher is running, and
+exit with 3. They name the first 20 and count the rest, with a label cut
+to 40 characters, as for invalid sections. A path longer than 200
+characters is shown by its last 200 after `...`: entries of one file
+share the registered directory at the start and differ at the end. The
+limit is wider than a label's so that a path of ordinary length is shown
+whole, including the directory with the unusable name. The watcher
+writes the labels to its log when the set changes, without the path,
+which is journal data.
 
 1. Logical absolute path used to match Bash's `$PWD`
 2. Visibility mode
@@ -663,8 +682,9 @@ the probe, it prints the cache directory, the Asana file of each valid
 entry that reads one and a note when the journal still holds a cache
 from an earlier version. With an invalid section it carries on with
 the lock and cache checks, leaves `Configuration valid` out of its last
-line and exits with 3. It never registers a shell, polls trackers or
-replaces counts.
+line and exits with 3. With an unencodable entry it does the same and
+exits with 3, but keeps `Configuration valid`, since the file is. It
+never registers a shell, polls trackers or replaces counts.
 
 ## Invariants
 
