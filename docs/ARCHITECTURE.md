@@ -295,6 +295,38 @@ a credential can be pasted into any file, whatever its name. The bundled
 rules still allow known placeholder values. The toolkit's own tracked files
 produce no findings when scanned this way.
 
+### Periodic checks
+
+Each badge can have several [periodic checks](../prompt/README.md#periodic-checks).
+The refresh worker and the journal's `checks` command share their configuration,
+state and runner. Nothing is scheduled by Bash. A worker with no active
+shells eventually stops, so the schedule is opportunistic. No jobs accrue.
+
+`check-` followed by the SHA-256 of `LABEL.NAME` names a private JSON record
+in the registering journal's cache. A record holds approval for one digest
+of the label and name, resolved working directory, literal argument vector
+and interval, paired with the script digest. Approvals are local to that
+cache. The record also holds the Unix time of the last attempt, an error
+summary and the last good count and printable details. The bounded reader
+refuses symlinks. Only explicit trust creates approval. A changed definition
+cannot inherit the old observation. The worker verifies the local script
+before publishing a result. When due it runs verified bytes from a private copy
+in the cache. The interpreter and any dependencies the script loads are
+part of the user's trust decision. The runner shares process group cleanup
+with the commit check and bounds stdout while reading it. It stores no raw
+output or stderr.
+
+The watcher holds its worker lock while sleeping. A separate `checks.lock`
+serializes the scheduled runs, manual changes and publication of their
+counts. Read state under that lock and reserve an attempt atomically
+before starting a process. A restart then respects the interval even if
+the worker died before saving the result. The next attempt is due one
+interval after completion, or on a backwards clock jump past the stored
+time. Run older attempts first and stop starting checks after 30 seconds
+in a cycle. A manual refresh patches field 12 of a matching cached row
+without moving its expiry or polling trackers. The normal refresh creates
+the rows. A listing reads atomic records without waiting on the lock.
+
 ### Prompt cache
 
 The cache is outside the journal. Each journal has one directory,
@@ -459,11 +491,11 @@ Configuration errors come in two kinds, and `load` decides which.
   refuses a label defined twice, so two sections never share a label and
   no rule of Quire's is needed for that.
 - Any other error belongs to one section: a label, `visibility`, `path`
-  or tracker setting that is not accepted, a missing `visibility`, or a
+  or tracker or periodic check setting that is not accepted, a missing `visibility`, or a
   setting Quire does not know. A false or empty `issues` of any type means
   no tracker and is accepted. That section is invalid. No row is written
   for it and nothing is read or asked on its behalf: no journal file, no
-  Git command, no commit check and no tracker. The other sections are
+  Git command, no commit check, no periodic check and no tracker. The other sections are
   refreshed as usual. A section with `visibility = "off"` is checked like
   the rest.
 
@@ -546,7 +578,11 @@ which is journal data.
 10. Resolved physical path of the first field, written only when it differs
     or when an eleventh field follows
 11. `1` when a plain commit in the journal would run no checks, otherwise
-    absent
+    absent or `0` when a twelfth field follows
+12. Optional space-separated periodic check tokens such as `notes:2 invites:0~`.
+    Omit fresh zeroes and leave out the field when it would exceed the row
+    limit. Bash validates the entire field before displaying any of it.
+    An invalid twelfth field leaves the rest of the badge intact.
 
 The worker reads Git only for configured worktree roots with `git` enabled.
 It writes `-` and `0` when it cannot read both the latest commit and status,
@@ -562,7 +598,7 @@ resolved or encoded for the cache file, or when the line would reach the
 reader's length limit, and the row then matches by its
 first field alone. The reader accepts a row with no tenth field and skips a
 row whose tenth field is not an absolute path. It ignores any fields after
-the eleventh. Tab is whitespace to Bash's `read`, so neighbouring tabs count as
+the twelfth. Tab is whitespace to Bash's `read`, so neighbouring tabs count as
 one separator and a field cannot be empty. A value written after an omitted
 tenth field would be read as the tenth field, and the row would be skipped
 unless that value were an absolute path. A row with an eleventh field
@@ -858,7 +894,8 @@ never registers a shell, polls trackers or replaces counts.
   and puts it back on any exit where `inbox.md` differs from `HEAD`.
 - The worker treats journal files as untrusted input. Read them through
   the bounded readers in `refresh.py`, and keep file contents and exception
-  messages out of the cache and the log.
+  messages out of the cache and the log. Approved periodic checks can
+  store validated detail strings in their own private records.
 - Sourcing the shell helpers leaves the prompt alone. Rendering uses only
   Bash builtins and local cache reads. Registering a journal's badge may
   start one command to name the cache and, on macOS, one to read the

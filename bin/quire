@@ -2,7 +2,7 @@
 # Run the shared helpers with the chosen journal as their working directory.
 set -eu
 if (( $# == 0 )) || [[ $1 == --help || $1 == -h ]]; then
-    echo 'usage: quire DIRECTORY [now|todo|pick|dump|protect|morning|triage|help] [arguments]'
+    echo 'usage: quire DIRECTORY [now|todo|pick|checks|dump|protect|morning|triage|help] [arguments]'
     exit 0
 fi
 bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
@@ -32,12 +32,20 @@ fi
 case $action in
     now) cat NOW.md ;;
     todo|pick|dump|protect) exec "$bin/$action" "$@" ;;
+    checks)
+        if [[ ! -x ${HOME-}/.venv/default/bin/python ]]; then
+            echo 'Periodic checks need ~/.venv/default/bin/python' >&2
+            exit 1
+        fi
+        exec "$HOME/.venv/default/bin/python" "$bin/../prompt/refresh.py" . --checks "$@" ;;
     morning|triage) exec "$agent" "$action" ;;
     help|-h|--help)
         cat <<HELP
 $name now                       Show current focus and next actions
 $name todo [--all] [--] [name]  List open work in projects, or every line with --all
 $name pick [n] [name]           Pick up to n random open actions (default 5)
+$name checks                    Show cached periodic checks and details
+$name checks --refresh NAME     Run one trusted check now (see checks --help)
 $name dump <text>               Capture a line and commit the inbox locally
 $name dump < file               Capture the one line on standard input instead
 $name protect                   Enable local secret checks for Git commits

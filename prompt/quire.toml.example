@@ -13,3 +13,12 @@ visibility = "always"
 # path = "~/infra"
 # visibility = "attention"
 # todoist = "Overdue infrastructure"  # existing saved filter in td
+
+# Each check needs a script and local approval with garden checks --trust NAME.
+# [gdn.checks.notes]
+# command = ["./checks/missing-notes"]
+# interval = "1d"
+
+# [gdn.checks.invites]
+# command = ["./checks/missing-invites", "next week"]
+# interval = "1w"

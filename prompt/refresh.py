@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 import errno
 import fcntl
@@ -12,6 +12,7 @@ import locale
 import os
 from pathlib import Path
 import re
+import selectors
 import signal
 import stat
 import struct
@@ -46,7 +47,7 @@ GIT_SECONDS = 5
 # failure, so a check that fails every other cycle is not reported each time.
 CHECK_STEADY = 10
 LABEL = "[a-z][a-z0-9]*"
-SETTINGS = ("path", "visibility", "asana", "todoist", "issues", "git")
+SETTINGS = ("path", "visibility", "asana", "todoist", "issues", "git", "checks")
 # A report of missing badges names this many per cause and counts the rest.
 INVALID_SHOWN = 20
 # A report of an entry whose path cannot be encoded shows this many
@@ -66,6 +67,42 @@ RECORD_BYTES = 1 << 16
 MOUNT_PARENTS = ("/Volumes", "/media", "/mnt", "/run/media")
 
 
+CHECK_SECONDS = 20
+CHECK_BYTES = 32768
+CHECK_NAME = r"[a-z][a-z0-9_-]{0,31}"
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    command: tuple[str, ...]
+    interval: str
+    seconds: int
+
+
+def parse_checks(settings):
+    if not isinstance(settings, dict) or len(settings) > 16:
+        raise ValueError("expected a table of at most 16 checks")
+    checks = []
+    for name, spec in settings.items():
+        if not re.fullmatch(CHECK_NAME, name) or name == "inbox":
+            raise ValueError(f"invalid check name {quoted(name)}")
+        if not isinstance(spec, dict) or spec.keys() != {"command", "interval"}:
+            raise ValueError(f"{name}: expected command and interval")
+        command = spec["command"]
+        if (not isinstance(command, list) or not command
+                or not all(isinstance(arg, str) and "\0" not in arg for arg in command)
+                or not command[0].startswith(("./", "/"))):
+            raise ValueError(f"{name}: expected an argument array starting with ./script or /path/to/script")
+        interval = spec["interval"]
+        match = isinstance(interval, str) and re.fullmatch(r"([1-9][0-9]{0,5})([mhdw])", interval)
+        if not match:
+            raise ValueError(f"{name}: expected a positive interval such as 30m, 2h, 1d or 1w")
+        seconds = int(match[1]) * {"m": 60, "h": 3600, "d": 86400, "w": 604800}[match[2]]
+        checks.append(Check(name, tuple(command), interval, seconds))
+    return tuple(checks)
+
+
 @dataclass
 class Quire:
     label: str
@@ -75,6 +112,7 @@ class Quire:
     todoist: str = ""
     issues: str = ""
     git: bool = True
+    checks: tuple[Check, ...] = ()
 
     def __post_init__(self):
         # The caller names the section, so these messages do not.
@@ -251,7 +289,8 @@ def load(path):
                 raise ValueError("expected path string")
             # Match Bash's logical PWD, including a configured symlink.
             root = Path(os.path.abspath(path.parent / Path(settings.pop("path", ".")).expanduser()))
-            quire = Quire(label, root, **settings)
+            checks = parse_checks(settings.pop("checks", {}))
+            quire = Quire(label, root, checks=checks, **settings)
         except CONFIG_ERRORS as exc:
             invalid.append((label, str(exc)))
             continue
@@ -470,7 +509,12 @@ def load_trackers(config, previous=()):
     quires, invalid = load(config)
     for quire in quires:
         old = by_label.get(quire.label)
-        trackers.append(old if old and old.quire == quire else Tracker(quire, cache))
+        # Editing periodic checks must not make a remote tracker due.
+        if old and replace(old.quire, checks=quire.checks) == quire:
+            old.quire = quire
+            trackers.append(old)
+        else:
+            trackers.append(Tracker(quire, cache))
     return trackers, invalid
 
 
@@ -503,6 +547,57 @@ def git_state(root):
     return "-", 0, False
 
 
+@contextmanager
+def check_process(command, root, env, stdout):
+    # Descendants can outlive a script. A session of its own lets a check
+    # that runs out of time be ended whole. A signal sent to the
+    # worker's process group no longer reaches that session, so SIGTERM
+    # and SIGHUP end the check before they end the worker. Python only
+    # lets its main thread set a handler. A signal that is ignored, or
+    # handled outside Python, is left as it is.
+    running = []
+
+    def end_check():
+        for process in running:
+            if process.returncode is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
+    def terminated(signum, _frame):
+        # Hand the signal back to whatever handled it before. Nothing
+        # here may raise, or the worker would outlive the signal.
+        end_check()
+        try:
+            signal.signal(signum, previous.get(signum, signal.SIG_DFL))
+            os.kill(os.getpid(), signum)
+        except (OSError, ValueError, TypeError):
+            pass
+
+    # Read the earlier handlers before any of ours can run.
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            earlier = signal.getsignal(signum)
+            if earlier is signal.SIG_DFL or callable(earlier):
+                previous[signum] = earlier
+    try:
+        for signum in previous:
+            signal.signal(signum, terminated)
+        running.append(subprocess.Popen(
+            command, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        ))
+        yield running[0]
+    finally:
+        end_check()
+        for process in running:
+            process.wait()
+        for signum, earlier in previous.items():
+            signal.signal(signum, earlier)
+
+
 def checks_off(root, label):
     """Say whether a plain `git commit` in this journal would run no checks.
 
@@ -526,55 +621,9 @@ def checks_off(root, label):
             return False, None
         if not PROTECTION.is_file():
             return False, f"cannot find {PROTECTION.name}"
-        # The function starts Git from a process substitution, where it
-        # outlives a Bash that is killed. A session of its own lets a
-        # check that runs out of time be ended whole. A signal sent to the
-        # worker's process group no longer reaches that session, so SIGTERM
-        # and SIGHUP end the check before they end the worker. Python only
-        # lets its main thread set a handler. A signal that is ignored, or
-        # handled outside Python, is left as it is.
-        running = []
-
-        def end_check():
-            for process in running:
-                if process.returncode is None:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except OSError:
-                        pass
-
-        def terminated(signum, _frame):
-            # Hand the signal back to whatever handled it before. Nothing
-            # here may raise, or the worker would outlive the signal.
-            end_check()
-            try:
-                signal.signal(signum, previous.get(signum, signal.SIG_DFL))
-                os.kill(os.getpid(), signum)
-            except (OSError, ValueError, TypeError):
-                pass
-
-        # Read the earlier handlers before any of ours can run.
-        previous = {}
-        if threading.current_thread() is threading.main_thread():
-            for signum in (signal.SIGTERM, signal.SIGHUP):
-                earlier = signal.getsignal(signum)
-                if earlier is signal.SIG_DFL or callable(earlier):
-                    previous[signum] = earlier
-        try:
-            for signum in previous:
-                signal.signal(signum, terminated)
-            running.append(subprocess.Popen(
-                ["bash", "-c", script, "bash", str(PROTECTION.parent), label], cwd=root, env=env,
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            ))
-            status = running[0].wait(GIT_SECONDS)
-        finally:
-            end_check()
-            for process in running:
-                process.wait()
-            for signum, earlier in previous.items():
-                signal.signal(signum, earlier)
+        command = ["bash", "-c", script, "bash", str(PROTECTION.parent), label]
+        with check_process(command, root, env, subprocess.DEVNULL) as process:
+            status = process.wait(GIT_SECONDS)
     except subprocess.TimeoutExpired:
         return False, "timed out"
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -1026,9 +1075,283 @@ def unwritable(trackers):
     return skipped
 
 
+def check_output(process):
+    """Bound both time and bytes, including a descendant holding stdout open."""
+    deadline = time.monotonic() + CHECK_SECONDS
+    data = bytearray()
+    with process.stdout, selectors.DefaultSelector() as reader:
+        reader.register(process.stdout, selectors.EVENT_READ)
+        while len(data) <= CHECK_BYTES:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not reader.select(remaining):
+                raise subprocess.TimeoutExpired(process.args, CHECK_SECONDS)
+            chunk = os.read(process.stdout.fileno(), CHECK_BYTES + 1 - len(data))
+            if not chunk:
+                status = process.wait(timeout=max(0, deadline - time.monotonic()))
+                if status:
+                    raise subprocess.CalledProcessError(status, process.args)
+                return json.loads(data.decode("utf-8"))
+            data.extend(chunk)
+    raise ValueError("output too large")
+
+
+def valid_result(count, items):
+    return (type(count) is int and 0 <= count < 10**9 and isinstance(items, list)
+            and all(isinstance(item, str) and item.isprintable() for item in items))
+
+
+def run_check(cache, root, script, command):
+    # Run the very bytes we approved, even if a pull replaces the script
+    # while the worker is starting it. Relative data paths use the journal.
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("GIT_", "BASH_FUNC_")) and k not in ("BASH_ENV", "ENV", "CDPATH")}
+    env.update(PWD=root, GIT_TERMINAL_PROMPT="0")
+    with tempfile.TemporaryDirectory(dir=cache) as directory:
+        copy = Path(directory) / "check"
+        copy.write_bytes(script)
+        copy.chmod(0o700)
+        with check_process([copy, *command[1:]], root, env, subprocess.PIPE) as process:
+            result = check_output(process)
+    if not isinstance(result, dict) or not valid_result(result.get("count"), result.get("items", [])):
+        raise ValueError("invalid check result")
+    return result["count"], result.get("items", [])
+
+
+@dataclass
+class CheckState:
+    approval: str = ""
+    attempted: int = 0
+    count: int | None = None
+    items: list[str] = field(default_factory=list)
+    error: str = ""
+
+
+def check_path(cache, name):
+    return cache / ("check-" + sha256(name.encode()).hexdigest())
+
+
+class Periodic:
+    """One approval and its latest observation, scoped to this configuration."""
+
+    def __init__(self, cache, quire, check):
+        self.check = check
+        self.label = quire.label
+        self.name = f"{quire.label}.{check.name}"
+        self.root = resolved(quire.root)
+        self.cache = cache
+        self.path = check_path(cache, self.name)
+        identity = [self.name, self.root, self.check.command, self.check.interval]
+        self.key = sha256(json.dumps(identity).encode()).hexdigest()
+        self.state = CheckState()
+        data = read_record(self.path)
+        if data:
+            try:
+                state = CheckState(**json.loads(data))
+                if (isinstance(state.approval, str) and type(state.attempted) is int and 0 <= state.attempted < 10**12
+                        and (state.count is None and state.items == [] or valid_result(state.count, state.items))
+                        and isinstance(state.error, str) and state.error.isprintable()):
+                    self.state = state
+            except (ValueError, TypeError, RecursionError):
+                pass
+        self.problem = "untrusted"
+        if self.state.approval:
+            self.problem = "changed, needs trust"
+            if self.state.approval.startswith(self.key) and re.fullmatch("[0-9a-f]{128}", self.state.approval):
+                self.problem = ""
+
+    def source(self):
+        path = Path(self.root) / self.check.command[0]
+        script = read_small(path)
+        if not script.startswith(b"#!") or not os.access(path, os.X_OK):
+            raise ValueError("expected an executable script with a shebang")
+        return script, self.key + sha256(script).hexdigest()
+
+    def verified_script(self):
+        if not self.problem:
+            try:
+                script, approval = self.source()
+                if approval == self.state.approval:
+                    return script
+                self.problem = "changed, needs trust"
+            except (OSError, ValueError):
+                self.problem = "script unavailable"
+        return None
+
+    def save(self):
+        replace_file(self.path, json.dumps(asdict(self.state), ensure_ascii=False).encode())
+
+    def trust(self):
+        _, approval = self.source()
+        self.problem = ""
+        if self.state.approval != approval:
+            self.state = CheckState(approval)
+            self.save()
+
+    def due(self, now):
+        return not self.state.attempted or not 0 <= now - self.state.attempted < self.check.seconds
+
+    def run(self, force=False):
+        now = int(time.time())
+        if self.problem or (not force and not self.due(now)):
+            return
+        script = self.verified_script()
+        if script is None:
+            return
+        # Reserve this interval before starting. Even an interrupted worker
+        # or a failed second write cannot cause a burst of repeated calls.
+        self.state.attempted = now
+        self.state.error = "interrupted"
+        self.save()
+        try:
+            count, items = run_check(self.cache, self.root, script, self.check.command)
+        except subprocess.TimeoutExpired:
+            self.state.error = "timed out"
+        except subprocess.CalledProcessError as exc:
+            self.state.error = f"exit {exc.returncode}"
+        except (ValueError, RecursionError):
+            self.state.error = "invalid output"
+        except (OSError, subprocess.SubprocessError):
+            self.state.error = "could not run"
+        else:
+            self.state.count, self.state.items, self.state.error = count, items, ""
+        self.state.attempted = int(time.time())
+        self.save()
+
+    def token(self):
+        # A script may change between deadlines, even for a sibling of
+        # a manually refreshed check. Never republish its old count as fresh.
+        self.verified_script()
+        if self.problem or self.state.count is None:
+            value = "?"
+        elif self.state.error or self.due(int(time.time())):
+            value = f"{self.state.count}~"
+        elif not self.state.count:
+            return ""
+        else:
+            value = str(self.state.count)
+        return f"{self.check.name}:{value}"
+
+    def show(self):
+        prefix = f"{self.name} (every {self.check.interval})"
+        if self.problem:
+            print(f"{prefix}  {self.problem}  {ascii(list(self.check.command))}")
+        elif not self.state.attempted:
+            print(f"{prefix}  trusted, never run")
+        else:
+            when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.state.attempted))
+            count = self.state.count if self.state.count is not None else "?"
+            status = f"  {self.state.error}" if self.state.error else ""
+            if status and self.state.count is not None:
+                status += ", showing last known result"
+            print(f"{prefix}  {count}  {when}{status}")
+            for item in self.state.items:
+                print(f"  - {item}")
+
+
+def with_tokens(line, checks):
+    """Add the optional twelfth field, preserving the first eleven."""
+    fields = line.rstrip("\n").split("\t")[:11]
+    tokens = " ".join(filter(None, (check.token() for check in checks)))
+    if tokens and len(fields) >= 9:
+        extra = fields.copy()
+        if len(extra) == 9:
+            extra.append(fields[0])
+        if len(extra) == 10:
+            extra.append("0")
+        candidate = "\t".join([*extra, tokens])
+        if len(os.fsencode(candidate)) < READER_LINE:
+            return candidate + "\n"
+    return "\t".join(fields) + "\n"
+
+
+def check_arguments(arguments):
+    parser = argparse.ArgumentParser(prog=f"{os.getenv('QUIRE_COMMAND', 'quire')} checks",
+                                     description="Show cached periodic checks. Use LABEL.NAME for duplicate names.",
+                                     allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--trust", metavar="NAME", help="approve a reviewed script and settings for automatic runs")
+    mode.add_argument("--revoke", metavar="NAME", help="forget approval and results")
+    mode.add_argument("--refresh", metavar="NAME", help="run one trusted check now")
+    return parser, parser.parse_args(arguments)
+
+
+def checks_cli(trackers, cache, parser, args):
+    name = next((n for n in (args.trust, args.revoke, args.refresh) if n is not None), None)
+    with ExitStack() as stack:
+        if name is not None:
+            lock = stack.enter_context(open_lock(cache / "checks.lock"))
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                parser.error("a check is running, try again shortly")
+        checks = [Periodic(cache, t.quire, c) for t in trackers for c in t.quire.checks]
+        if name is None:
+            if not checks:
+                print("No periodic checks configured.")
+            for check in checks:
+                check.verified_script()
+                check.show()
+            return
+        matches = [c for c in checks if name in (c.name, c.check.name)]
+        if not matches and args.revoke and re.fullmatch(rf"{LABEL}\.{CHECK_NAME}", name):
+            # A disabled or removed entry can still have an approval on disk.
+            try:
+                check_path(cache, name).unlink()
+            except FileNotFoundError:
+                parser.error("unknown check")
+            print(f"{name}  revoked")
+            return
+        if len(matches) != 1:
+            parser.error("unknown check" if not matches else "ambiguous check, use LABEL.NAME")
+        check = matches[0]
+        if args.trust:
+            try:
+                check.trust()
+            except (OSError, ValueError):
+                parser.error("cannot approve, expected a readable executable script with a shebang (at most 1 MiB)")
+        elif args.revoke:
+            check.path.unlink(missing_ok=True)
+            check.problem = "untrusted"
+        else:
+            check.run(force=True)
+        # Publish only this badge's checks, without advancing the expiry
+        # or polling trackers. Only the normal refresh creates new rows.
+        try:
+            lines = read_small(cache / "counts").decode().split("\n")
+        except FileNotFoundError:
+            lines = []
+        for index, line in enumerate(lines):
+            fields = line.split("\t")
+            if len(fields) >= 9 and fields[2] == check.label and resolved(fields[0]) == check.root:
+                lines[index] = with_tokens(line, [c for c in checks if c.label == check.label]).rstrip("\n")
+                replace_file(cache / "counts", "\n".join(lines))
+                break
+        check.show()
+        if args.refresh and (check.problem or check.state.error):
+            parser.exit(1)
+
+
 def refresh(trackers, cache):
     skipped = unwritable(trackers)
-    replace_file(cache / "counts", "".join(row(tracker) for tracker in trackers if tracker not in skipped))
+    active = [tracker for tracker in trackers if tracker not in skipped]
+    rows = [row(tracker) for tracker in active]
+    if not any(t.quire.checks for t in active):
+        replace_file(cache / "counts", "".join(rows))
+        return
+    with open_lock(cache / "checks.lock") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        groups = [[Periodic(cache, t.quire, c) for c in t.quire.checks] for t in active]
+        # Give the oldest attempts priority. A batch of slow checks must
+        # leave time to publish the other badges and service registrations.
+        until = time.monotonic() + LOCAL_SECONDS
+        for check in sorted((c for group in groups for c in group), key=lambda c: c.state.attempted):
+            if time.monotonic() >= until:
+                break
+            check.run()
+        for index, group in enumerate(groups):
+            if group:
+                rows[index] = with_tokens(rows[index], group)
+        replace_file(cache / "counts", "".join(rows))
 
 
 def check_reports(trackers):
@@ -1334,6 +1657,7 @@ def main():
     parser.add_argument("directory", type=Path, nargs="?",
                         help="the journal to refresh, watch or diagnose")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--checks", nargs=argparse.REMAINDER, help="inspect or manage periodic checks")
     mode.add_argument("--watch", action="store_true")
     mode.add_argument("--diagnose", action="store_true",
                       help="check configuration and cache locks without refreshing")
@@ -1362,6 +1686,18 @@ def main():
         parser.error("the following arguments are required: directory")
     root = logical(args.directory.expanduser())
     config = root / "quire.toml"
+    if args.checks is not None:
+        command, options = check_arguments(args.checks)
+        if not config.exists():
+            if not args.checks:
+                print("No periodic checks configured. Add checks to quire.toml.")
+                return
+            if options.revoke:
+                try:
+                    checks_cli([], prepare_cache(root), command, options)
+                except (CacheError, OSError) as exc:
+                    command.error(f"cannot use the cache: {exc}")
+                return
     if not config.is_file():
         parser.error(f"cannot find {config}")
     # Set by a one-time refresh and by --diagnose, which return INVALID_STATUS
@@ -1418,6 +1754,14 @@ def main():
         cache = prepare_cache(root)
     except (CacheError, OSError) as exc:
         parser.error(f"cannot use the cache: {exc}")
+    if args.checks is not None:
+        try:
+            checks_cli([t for t in trackers if t not in skipped], cache, command, options)
+        except (OSError, ValueError) as exc:
+            parser.error(f"cannot use check cache: {type(exc).__name__}")
+        if invalid or skipped:
+            parser.exit(INVALID_STATUS)
+        return
     if args.diagnose:
         # Before the lock probe too. The directory's name is a digest, and
         # it holds the log and the stop file of a watcher that is running.

@@ -2294,6 +2294,159 @@ record.close()
         self.assertIn("refusing to use", str(stderr.mock_calls))
         self.assertEqual(list(target.iterdir()), [])
 
+    def periodic(self):
+        root = self.base / "work"
+        (root / "projects").mkdir(parents=True)
+        (root / "inbox.md").write_text("")
+        self.config.write_text(
+            '[work]\npath="work"\nvisibility="attention"\ngit=false\n'
+            '[work.checks.notes]\ncommand=["./check", "a b", "$(touch injected)"]\ninterval="1d"\n'
+            '[work.checks.invites]\ncommand=["./check", "invites"]\ninterval="1w"\n')
+        script = root / "check"
+        script.write_text('#!/bin/sh\nprintf "%s|%s\\n" "$1" "$2" >> runs\ncat result\n')
+        script.chmod(0o700)
+        (root / "result").write_text('{"count":2,"items":["missing Tuesday notes"]}')
+        return root
+
+    def checks_cli(self, *args, status=0):
+        result = subprocess.run([sys.executable, "-B", HERE / "refresh.py", self.base, "--checks", *args],
+                                text=True, capture_output=True, timeout=8)
+        self.assertEqual(result.returncode, status, result.stderr)
+        return result.stdout
+
+    def test_periodic_intervals_survive_restart_and_failures(self):
+        root = self.periodic()
+        self.checks_cli("--trust", "notes")
+        self.checks_cli("--trust", "invites")
+        start = int(time.time())
+
+        def cycle(after, expected):
+            with worker_clock(time=lambda: start + after):
+                refresh.refresh(refresh.load_trackers(self.config)[0], self.cache)
+            self.assertEqual((root / "runs").read_text().splitlines(), expected)
+
+        notes = "a b|$(touch injected)"
+        both = [notes, "invites|"]
+        cycle(0, both)
+        self.assertFalse((root / "injected").exists())
+        self.assertEqual(self.render(), "[work 0 notes:2 invites:2] > ")
+        self.assertNotIn("Tuesday", self.counts.read_text())
+        self.assertIn("missing Tuesday notes", self.checks_cli())
+        (root / "result").write_text('{"count":true}')
+        cycle(86399, both)
+        cycle(86400, both + [notes])
+        self.assertEqual(self.render(), "[work 0 notes:2~ invites:2] > ")
+        self.assertIn("invalid output", self.checks_cli())
+        self.assertIn("missing Tuesday notes", self.checks_cli())
+        cycle(86430, both + [notes])
+        (root / "result").write_text('{"count":0}')
+        cycle(8 * 86400, both + [notes, "invites|", notes])
+        self.assertEqual(self.render(), "> ")
+        self.assertNotIn("Tuesday", self.checks_cli())
+
+    def test_periodic_approval_binds_command_script_and_directory(self):
+        root = self.periodic()
+        self.watch_cycles(self.base)
+        self.assertEqual(self.render(), "[work 0 notes:? invites:?] > ")
+        self.assertIn("untrusted", self.checks_cli("--refresh", "notes", status=1))
+        self.checks_cli("--trust", "work.notes")
+        subprocess.run([sys.executable, "-B", HERE / "refresh.py", self.base, "--diagnose"],
+                       check=True, capture_output=True)
+        self.assertFalse((root / "runs").exists())
+        original = self.config.read_text()
+        for changed in (original.replace("a b", "x"), original.replace("1d", "1m"),
+                        original.replace('path="work"', 'path="garden"')):
+            self.config.write_text(changed)
+            (self.base / "garden/check").write_bytes((root / "check").read_bytes())
+            (self.base / "garden/check").chmod(0o700)
+            self.assertIn("needs trust", self.checks_cli("--refresh", "notes", status=1))
+        self.config.write_text(original)
+        self.checks_cli("--refresh", "notes")
+        (root / "runs").unlink()
+        with (root / "check").open("a") as script:
+            script.write("touch bad\n")
+        self.assertIn("needs trust", self.checks_cli())
+        self.checks_cli("--refresh", "notes", status=1)
+        self.watch_cycles(self.base)
+        self.assertEqual(self.render(), "[work 0 notes:? invites:?] > ")
+        self.assertFalse((root / "bad").exists())
+        self.checks_cli("--trust", "notes")
+        self.config.write_text(original.replace("attention", "off"))
+        self.checks_cli("--revoke", "work.notes")
+        self.config.write_text(original)
+        self.watch_cycles(self.base)
+        self.assertFalse((root / "runs").exists())
+        self.checks_cli("--trust", "notes")
+        self.checks_cli("--revoke", "notes")
+        self.assertIn("untrusted", self.checks_cli("--refresh", "notes", status=1))
+
+    def test_manual_refresh_while_watched_updates_only_requested_check(self):
+        root = self.periodic()
+        self.config.write_text(self.config.read_text().replace('git=false', 'git=false\ntodoist="Work"'))
+        self.query.side_effect = [[{"id": "T"}]]
+        self.checks_cli("--trust", "notes")
+        self.checks_cli("--trust", "invites")
+
+        def refresh_one():
+            self.assertEqual(self.render(), "[work 0 t1 notes:2 invites:2] > ")
+            (root / "result").write_text('{"count":0}')
+            self.checks_cli("--refresh", "notes")
+            self.assertEqual(self.render(), "[work 0 t1 invites:2] > ")
+            with refresh.open_lock(self.cache / "checks.lock") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.checks_cli("--refresh", "notes", status=2)
+
+            self.config.write_text(self.config.read_text().replace("1d", "2d"))
+
+        self.watch_cycles(self.base, refresh_one)
+        self.assertEqual(self.render(), "[work 0 t1 notes:? invites:2] > ")
+        self.assertEqual(len((root / "runs").read_text().splitlines()), 3)
+        self.query.assert_called_once()
+
+    def test_periodic_bad_results_and_timeout_are_isolated(self):
+        root = self.periodic()
+        self.checks_cli("--trust", "notes")
+        for data in ('[]', '{"count":-1}', '{"count":1000000000}', '{"count":0.1}',
+                     '{"count":2,"items":"bad"}', '{"count":1,"items":["\\u001b[31m"]}',
+                     '{"count":1}' + ' ' * refresh.CHECK_BYTES):
+            (root / "result").write_text(data)
+            self.assertIn("invalid output", self.checks_cli("--refresh", "notes", status=1))
+        (root / "check").write_text("#!/bin/sh\necho private >&2\nexit 7\n")
+        self.checks_cli("--trust", "notes")
+        self.assertIn("exit 7", self.checks_cli("--refresh", "notes", status=1))
+        (root / "check").write_text("#!/bin/sh\nsleep 20\n")
+        self.checks_cli("--trust", "notes")
+        with patch.object(refresh, "CHECK_SECONDS", 0.1):
+            self.watch_cycles(self.base)
+        self.assertIn("timed out", self.checks_cli())
+        self.assertEqual(self.render(), "[work 0 notes:? invites:?] > ")
+
+    def test_periodic_config_and_cli(self):
+        root = self.periodic()
+        original = self.config.read_text()
+        for before, after in (("1d", "0d"), ("1d", "1s"), ("notes", "Bad"), ("notes", "inbox"),
+                              ("./check", "check"), ("command=", "unknown="), ('"a b"', 'false')):
+            self.config.write_text(original.replace(before, after) + '[ok]\nvisibility="always"\n')
+            valid, invalid = refresh.load(self.config)
+            self.assertEqual([w.label for w in valid], ["ok"])
+            self.assertEqual([label for label, _ in invalid], ["work"])
+        self.config.write_text(original + original.replace("work", "home"))
+        self.checks_cli("--trust", "notes", status=2)
+        self.checks_cli("--trust", "unknown", status=2)
+        (root / "quire.toml").write_text(original.replace('path="work"', 'path="."'))
+        home = self.cache_home / "home"
+        (home / ".venv/default/bin").mkdir(parents=True)
+        (home / ".venv/default/bin/python").symlink_to(sys.executable)
+        command = 'source "$1/shell.sh" && quire_add "$2" --as work && work checks --trust notes && work checks'
+        output = subprocess.check_output(["bash", "--norc", "-c", command, "test", HERE.parent, root],
+                                         cwd=self.base, env=dict(os.environ, HOME=str(home)), text=True)
+        self.assertIn("trusted, never run", output)
+        self.assertIn("work.invites", output)
+        self.assertFalse((root / "runs").exists())
+        self.config.unlink()
+        self.assertIn("No periodic checks", self.checks_cli())
+        self.assertIn("--refresh", self.checks_cli("--help"))
+
     def test_watch_reloads_config_without_repolling_unchanged_trackers(self):
         initial = '[inf]\nvisibility="always"\ntodoist="home"\n'
         self.config.write_text(initial)
@@ -2448,8 +2601,10 @@ record.close()
 
         # These copies end at a statement boundary and compile, so only the
         # missing last line tells them from a complete file.
-        boundaries = [cut_before(b"@dataclass"), cut_before(b"def main("),
-                      cut_before(b'if __name__ == "__main__":'), b"".join(lines[:-1]).rstrip() + b"\n"]
+        decorators = [b"".join(lines[:i]) for i, line in enumerate(lines) if line.startswith(b"@dataclass")]
+        self.assertTrue(decorators)
+        boundaries = [*decorators, cut_before(b"def main("), cut_before(b'if __name__ == "__main__":'),
+                      b"".join(lines[:-1]).rstrip() + b"\n"]
         for copy in boundaries:
             compile(copy, str(script), "exec")
         self.assertTrue(boundaries[-1].endswith(b"\n    main()\n"))
@@ -3871,7 +4026,7 @@ Path(%r).touch()
             ("", "> "),
             ("\t/", "> "),
             ("\t/\t1", "[inf 1 unchecked] > "),
-            # Fields after the eleventh are ignored.
+            # Malformed periodic counts and later fields are ignored.
             ("\t/\t1\tlater\t$(touch injected)", "[inf 1 unchecked] > "),
             # Only `1` is a mark. Anything else keeps the row and shows none.
             ("\t/\t0", "> "),
@@ -3896,6 +4051,38 @@ Path(%r).touch()
         # Rows without Git fields cannot carry it.
         self.counts.write_text("/\talways\tinf\t1\t0\t-\t9999999999\t/\t1\n")
         self.assertEqual(self.render(), "[inf 1] > ")
+
+    def test_periodic_check_badges(self):
+        self.config.write_text('[work]\nvisibility="attention"\n')
+        row = "/\tattention\twork\t3\t0\t-\t9999999999\t-\t0\t/\t0"
+        for field, code in (
+            ("notes:2 invites:1", "33"),
+            ("one_on_one-1:0~ invites:1", "31"),
+            ("notes:1 invites:? reviews:3", "31"),
+            ("notes:42~", "31"),
+            ("a" * 32 + ":999999999", "33"),
+        ):
+            with self.subTest(field=field):
+                # A legacy row has no checks. Unknown future fields are skipped.
+                self.counts.write_text(f"{row}\n{row}\t{field}\t$(touch injected)\n")
+                self.assertEqual(self.render(), f"[work 3 {field}] > ")
+                self.assertEqual(self.render(colour="1"),
+                                 f"\001\033[{code}m\002[work 3 {field}]\001\033[0m\002 > ")
+        self.assertFalse(list(self.base.rglob("injected")))
+        self.counts.write_text("/\talways\twork\t3\t2\tt4\t1\t-\t0\t/\t1\tnotes:3\n")
+        self.assertEqual(self.render(), "[work 3 t4 notes:3 unchecked inbox:2 ~] > ")
+
+    def test_invalid_periodic_check_badges(self):
+        self.config.write_text('[work]\nvisibility="always"\n')
+        row = "/\talways\twork\t3\t0\t-\t9999999999\t-\t0\t/\t0"
+        invalid = (
+            "notes:0", "a:01", "a:1234567890", "a:1  b:2", "a:?~", "a:~", "a:-1", " a:1", "a:1 ",
+            "a" * 33 + ":1", "A:1", "_:1", "1:2", "å:1", "a:٢", "a:1\033[2J", "a:1\r",
+            "$(touch injected):1", "a:1 b[$(touch injected)]:1", "a:`touch injected`",
+        )
+        self.counts.write_text("".join(f"{row}\t{field}\n" for field in invalid))
+        self.assertEqual(self.render(), "[work 3] " * len(invalid) + "> ")
+        self.assertFalse(list(self.base.rglob("injected")))
 
     def test_badge_colours(self):
         self.config.write_text('[inf]\nvisibility="always"\n')

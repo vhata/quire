@@ -12,7 +12,7 @@ The installer creates `~/garden/quire.toml` with local counts only. Skip this st
 ~/src/quire/prompt/install ~/garden gdn
 ```
 
-Review any existing [tracker settings](#settings) before refreshing. A refresh can contact Todoist or GitHub. Run one refresh to write the counts, then display them in this shell.
+Review any existing [tracker settings](#settings) before refreshing. A refresh can contact Todoist or GitHub and run [approved periodic checks](#periodic-checks). Run one refresh to write the counts, then display them in this shell.
 
 ```bash
 ~/.venv/default/bin/python ~/src/quire/prompt/refresh.py ~/garden
@@ -61,7 +61,7 @@ Each badge then takes one of three colours, from what it shows.
 | Badge | Colour with `1` | Example |
 | --- | --- | --- |
 | Nothing to act on | faint | `[gdn 3]` |
-| Something to act on: inbox items, a tracker count or a Git mark | yellow | `[gdn 3 ! inbox:2]` |
+| Something to act on: inbox items, a tracker or periodic check count or a Git mark | yellow | `[gdn 3 ! inbox:2]` |
 | Something wrong: a `~` or a `?` anywhere in the badge, for counts you cannot rely on, or [`unchecked`](#unchecked-commits) | red | `[gdn 3 ~]`, `[gdn 3 t2~]`, `[gdn ?]`, `[gdn 3 unchecked]` |
 
 A badge with both kinds of mark is red. To choose your own colours, give three [SGR codes](https://en.wikipedia.org/wiki/ANSI_escape_code#Select_Graphic_Rendition_parameters) separated by colons, in the same order. Each starts with a digit and holds only digits and semicolons, at most 16 characters. If any of the three does not fit, all badges stay plain.
@@ -195,12 +195,12 @@ Each section of [`quire.toml`](quire.toml.example) defines one badge and require
 | --- | --- |
 | `always` | Every prompt, including zero open actions |
 | `local` | In this quire or its descendants, under a [name Quire knows](#journals-behind-symlinks) |
-| `attention` | Inbox items, a positive tracker count, Git marks, unchecked commits, missing data or stale counts |
+| `attention` | Inbox items, a positive tracker or periodic check count, Git marks, unchecked commits, missing data or stale counts |
 | `off` | Hidden and skipped by the worker |
 
 ### Invalid sections
 
-A section with a label, `visibility`, `path` or tracker setting that Quire does not accept, with no `visibility`, or with a setting it does not know, is invalid. Its badge disappears at the next refresh and nothing is read or polled for it, including its tracker. The other sections keep refreshing. `--diagnose`, a one-time refresh and `--watch` registration each list the invalid sections with the reason, and the watcher notes their labels in its log when the list changes. A list names the first 20 and counts the rest, and shows the first 40 characters of a longer label. A false or empty value for `issues` means no tracker, as `asana = false` does. A section restored exactly as it was reuses its last tracker count until the next poll is due.
+A section with a label, `visibility`, `path` or tracker or periodic check setting that Quire does not accept, with no `visibility`, or with a setting it does not know, is invalid. Its badge disappears at the next refresh and nothing is read or polled for it, including its tracker. The other sections keep refreshing. `--diagnose`, a one-time refresh and `--watch` registration each list the invalid sections with the reason, and the watcher notes their labels in its log when the list changes. A list names the first 20 and counts the rest, and shows the first 40 characters of a longer label. A false or empty value for `issues` means no tracker, as `asana = false` does. A section restored exactly as it was reuses its last tracker count until the next poll is due.
 
 The whole file fails, and every badge goes stale until it is repaired, when it is not valid TOML or holds a plain setting or an array that is in no section, such as `visibility = "always"` above the first header. A dotted key or inline table there, such as `gdn.visibility = "always"`, is TOML's other spelling of a section and counts as one. TOML does not allow two sections with the same label, so that fails the whole file as well.
 
@@ -233,6 +233,58 @@ The worker asks the same question as the `garden` commands, which print the reas
 A badge without the mark is not proof that commits are checked. The worker needs `bash` on its `PATH` and the Quire checkout's `bin/journal-protection.sh`, and gives the check five seconds. It skips the check for a cycle in which one of the journal's other Git reads timed out. When the check cannot run, or ends with a status it does not know, the badge stays unmarked and the worker writes the reason to its [log](#where-the-cache-is) once. It notes there when the check has worked for ten refreshes in a row, about five minutes, and reports a later failure again. A reason in the log with no `running again` line after it means the check may still be failing, since a failure that returns sooner than that adds no new line. A watcher stopped with `kill -9` while a check hangs leaves that check's Bash and Git running; a plain `kill` ends them. A one-time refresh prints the reason instead. Settings given to a single command, such as `git -c core.hooksPath=…` or `--no-verify`, are never seen.
 
 With [colour](#colour-the-badges) the badge is red, and an `attention` badge appears for this mark alone. The mark sits after the Git marks, as in `[gdn 3 2d! unchecked inbox:1]`. Shells that sourced `shell.sh` before this mark existed show the badge without it until you source the file again.
+
+### Periodic checks
+
+A journal can report conditions that clear on their own. For example, a script can compare this week's 1:1 meetings with the notes in Notion. When you write the missing notes, the next check clears the count. Quire never creates a TODO for it.
+
+For a journal registered as `work`, add checks under the existing badge label in `~/work/quire.toml`. Here the label also happens to be `work`.
+
+```toml
+[work]
+visibility = "attention"
+
+[work.checks.notes]
+command = ["./checks/missing-notes"]
+interval = "1d"
+
+[work.checks.invites]
+command = ["./checks/missing-invites", "next week"]
+interval = "1w"
+```
+
+The journal supplies the scripts. They decide what to look for, which services to contact and how to authenticate. To try the first check offline, create an executable file at `~/work/checks/missing-notes` with this content and leave out the invites section.
+
+```sh
+#!/bin/sh
+printf '%s\n' '{"count":2,"items":["Tuesday 1:1","Thursday 1:1"]}'
+```
+
+Run `chmod +x ~/work/checks/missing-notes`. Read the script and its arguments before approving it. Approval allows it to run automatically with your account's permissions. Only approve scripts whose interpreter, dependencies, environment and working directory you trust.
+
+```bash
+source ~/src/quire/shell.sh
+quire_add ~/work --watch
+work checks
+work checks --trust notes
+work checks --refresh notes
+work checks
+```
+
+After a refresh the prompt shows `[work 0 notes:2]` for a clean journal with no tasks or other marks. Only `work checks` shows the two items. To test clearing the badge, change the script to print `{"count":0}`, review and approve it again, then run `work checks --refresh notes`.
+
+- `work checks` lists the active checks, intervals and cached results without running them. Use `LABEL.NAME` when the same name occurs under two labels.
+- `--trust NAME` approves the current script, argument list, interval and directory for this badge in this cache. The next refresh can run it. New or changed settings require approval. The worker checks local script contents before publishing counts and before each run. Listing also checks for edits. A changed script cannot run under the old approval.
+- `--refresh NAME` runs a trusted check immediately, updates an existing badge and restarts its interval. It leaves other checks and trackers alone. It exits with 1 if the check fails or lacks approval. If another check holds the lock, try again when it finishes.
+- `--revoke NAME` removes the local approval and cached details. To forget a disabled or removed check, use its full name, for example `work checks --revoke work.notes`. Restoring an identical configuration can reuse its approval until you revoke it. Deleting the journal's cache also clears all approvals.
+- The watcher runs due checks while it is running. A one-time prompt refresh also runs due checks. With no watcher or refresh, nothing runs. After sleep or a restart, the next refresh catches up once. An interval is elapsed time since the last attempt, including a failure. `1d` means 24 hours. Use a positive whole number of up to six digits followed by `m`, `h`, `d` or `w`.
+- A fresh zero is hidden. `notes:?` means a result is unavailable, including before approval. `notes:2~` means two at the last success and a failed or overdue check. Both marks trigger `attention`. Read `work checks` for the last attempt time and errors. In an existing shell, source `shell.sh` again to display the new field.
+
+Use up to 16 checks per badge alongside any optional tracker. Each name starts with a lowercase ASCII letter and contains up to 32 lowercase ASCII letters, digits, hyphens or underscores. The name `inbox` is reserved. Each check takes exactly `command` and `interval`.
+
+The command is an array of strings starting with an executable script path beginning with `./` or `/`. Use a shebang and keep the file within 1 MiB. Quire runs a private temporary copy of the verified bytes, with the badge's configured directory as the working directory. Use that directory for relative paths. Arguments are literal. The script gets no terminal input and has 20 seconds to finish. Standard error is discarded.
+
+Exit successfully and print one UTF-8 JSON object of at most 32 KiB. Supply an integer `count` from 0 through 999999999 and optionally an `items` array of printable, single-line strings. Use a nonzero exit for a failed query so the last good count and items survive. Keep credentials out of arguments and output. The private cache stores the count and items in plain text outside the journal. Only names and counts go into the prompt.
 
 ### Optional trackers
 
