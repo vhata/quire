@@ -22,6 +22,12 @@ for Bash 3.2. Below Bash 5.1 they print one message, return 1 and define
 nothing. Without it an old shell fails `declare -gA`, carries on and files
 every journal under the same array index.
 
+`shell.sh`, `setup` and `check` take the directory from the script path
+in Bash to keep any newlines at the end of the checkout name. When
+`shell.sh` reads the toolkit's physical path and `quire_add` reads a
+journal's logical path, they append an `x` to the output of `pwd` so
+command substitution leaves those newlines in place.
+
 `quire_add DIR --as NAME` stores the logical root and launcher under `NAME`
 and defines the command before it enables the prompt. With `--prompt` or
 `--watch`, a badge or watcher that cannot start leaves the command in place.

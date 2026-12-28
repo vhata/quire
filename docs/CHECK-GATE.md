@@ -144,7 +144,9 @@ superseded run. Local pushes never wait for these checks.
   The gate tests in the same file commit a copy of the toolkit, add a
   worktree under `.claude/worktrees/` and run the real `./check` in both,
   with the hook, interactive, live check, command and prompt suites emptied in
-  the copy.
+  the copy. From outside a clone whose name ends in two newlines, the
+  tests source `shell.sh`, register and run a journal command, and call
+  `setup` and `check` by their full paths.
   A synthetic token, an unused import and trailing whitespace pass when they
   sit in the worktree directory of the tree being checked. Each one fails
   the gate from inside the worktree, in a directory of the same name deeper

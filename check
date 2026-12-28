@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run Quire's offline checks, stopping at the first failure.
 set -euo pipefail
-CDPATH='' cd -- "$(dirname -- "$0")"
+# A command substitution around dirname would drop trailing newlines.
+if [[ $0 == */* ]]; then CDPATH='' cd -- "${0%/*}/"; fi
 
 tools=${QUIRE_CHECK_TOOLS:-$PWD/.cache/check-tools}
 export PATH="$tools/bin:$PATH"

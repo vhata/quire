@@ -7,8 +7,16 @@ if [ "${BASH_VERSINFO[0]:-0}" -lt 5 ] ||
     return 1
 fi
 
+# Keep trailing newlines in the directory name. Split the path in Bash
+# and protect the output of pwd with an x, as in quire_add below.
 # Use the builtins directly. A cd or pwd function or alias may print.
-_QUIRE_HOME=$(CDPATH='' builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && builtin pwd -P) || return 1
+_QUIRE_HOME=$(
+    if [[ ${BASH_SOURCE[0]} == */* ]]; then
+        CDPATH='' builtin cd -- "${BASH_SOURCE[0]%/*}/" >/dev/null || exit 1
+    fi
+    builtin pwd -P && builtin printf x
+) || return 1
+_QUIRE_HOME=${_QUIRE_HOME%$'\nx'}
 source "$_QUIRE_HOME/prompt/prompt.sh" || return 1
 declare -gA _QUIRE_ROOTS _QUIRE_AGENTS
 

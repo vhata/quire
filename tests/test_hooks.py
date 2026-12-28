@@ -165,6 +165,30 @@ class GateTests(unittest.TestCase):
         self.assertNotIn(self.token, result.stdout + result.stderr)
         return result
 
+    def test_toolkit_directory_ending_in_newlines(self):
+        checkout = self.outer.parent / "quire\n\n"
+        self.git("clone", "-q", ".", checkout)
+        journal = checkout.parent / "garden"
+        (journal / "projects").mkdir(parents=True)
+        (journal / "inbox.md").touch()
+        (journal / "NOW.md").write_text("Plant beans\n")
+        env = dict(self.env, XDG_CACHE_HOME=str(checkout.parent / "cache"))
+        # Call each from outside so the path to the script includes the newlines.
+        shell = """
+            source "$1/shell.sh"
+            [[ $_QUIRE_HOME -ef $1 && $_QUIRE_PROMPT_DIR -ef $1/prompt ]]
+            quire_add garden
+            garden now
+        """
+        for args in (("bash", "--norc", "-ec", shell, "test", checkout),
+                     (checkout / "setup",), (checkout / "check",)):
+            with self.subTest(command=args[0]):
+                result = subprocess.run(args, cwd=checkout.parent, env=env, capture_output=True,
+                                        text=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if args[0] == "bash":
+                    self.assertEqual(result.stdout, "Plant beans\n")
+
     def plant(self, directory):
         """Write one file for each scanner and return them in the order the gate fails."""
         directory.mkdir(parents=True, exist_ok=True)

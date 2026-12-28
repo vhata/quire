@@ -67,22 +67,6 @@ the guide that stays as it is. `resolved` in
 
 ## Bugs and security
 
-### Q48 — A toolkit checkout whose directory name ends in a newline does not load
-
-Low. Found while fixing Q43. [shell.sh](shell.sh) finds the toolkit with
-`$(dirname -- "${BASH_SOURCE[0]}")` inside `$(… pwd -P)`, and command
-substitution drops every newline at the end of each. In a checkout at
-`quire<newline>`, `source shell.sh` then fails with `cd: No such file or
-directory` and defines no command. [check](check) and [setup](setup)
-change to `$(dirname -- "$0")` the same way and stop there. The helpers in
-`bin/` and the journal hooks are not affected, because the directory they
-ask for is `bin` or `journal-hooks`.
-
-Keep the newlines with the `printf x` form that `quire_add` uses, or
-refuse such a checkout with a message that names the cause. Test sourcing
-`shell.sh` from a copy of the toolkit in a directory whose name ends in a
-newline.
-
 ### Q49 — The watcher's log line for unencodable entries is unbounded
 
 Low. Found while fixing Q44, by reading the code, not by running it. When
