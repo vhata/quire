@@ -47,7 +47,7 @@ GIT_SECONDS = 5
 CHECK_STEADY = 10
 LABEL = "[a-z][a-z0-9]*"
 SETTINGS = ("path", "visibility", "asana", "todoist", "issues", "git")
-# A report of invalid sections names this many and counts the rest.
+# A report of missing badges names this many per cause and counts the rest.
 INVALID_SHOWN = 20
 # A report of an entry whose path cannot be encoded shows this many
 # characters of the path, from its end.
@@ -273,6 +273,14 @@ def invalid_lines(invalid):
     return lines
 
 
+def label_summary(labels):
+    """Name the first few valid labels for the log and count the rest."""
+    names = [cut(label) for label in labels[:INVALID_SHOWN]]
+    if len(labels) > INVALID_SHOWN:
+        names.append(f"and {len(labels) - INVALID_SHOWN} more")
+    return " ".join(names)
+
+
 def invalid_summary(invalid):
     """Name the invalid sections for the log, or return an empty string.
 
@@ -280,13 +288,14 @@ def invalid_summary(invalid):
     the bounds of invalid_lines(). Any other label is counted and the
     reasons are left out, because both can quote the file.
     """
-    names = [cut(label) for label, _ in invalid if re.fullmatch(LABEL, label)]
-    unnamed = len(invalid) - len(names)
-    if len(names) > INVALID_SHOWN:
-        names[INVALID_SHOWN:] = [f"and {len(names) - INVALID_SHOWN} more"]
+    labels = [label for label, _ in invalid if re.fullmatch(LABEL, label)]
+    summary = label_summary(labels)
+    unnamed = len(invalid) - len(labels)
     if unnamed:
-        names += ["and"] * bool(names) + [f"{unnamed} section{'s' * (unnamed > 1)} with an invalid label"]
-    return " ".join(names)
+        if summary:
+            summary += " and "
+        summary += f"{unnamed} section{'s' * (unnamed > 1)} with an invalid label"
+    return summary
 
 
 def query(*args):
@@ -1202,7 +1211,7 @@ def watch(root, registration, lock, resume, original):
                     if skipped != log.skipped:
                         log.skipped = skipped
                         if skipped:
-                            log.write(f"refresh: left out {' '.join(skipped)}: "
+                            log.write(f"refresh: left out {label_summary(skipped)}: "
                                       "the cache file cannot encode the path")
                     refresh(trackers, cache)
                     for report in check_reports(trackers):
@@ -1246,31 +1255,21 @@ def main():
     # for either: a configured badge is missing. The message says which.
     invalid, skipped = [], []
 
-    def report(sections):
-        print(f"{parser.prog}: invalid sections of {config} show no badge:", file=sys.stderr)
-        for line in invalid_lines(sections):
-            print(f"  {line}", file=sys.stderr)
-        sys.stderr.flush()
-    if args.watch and args.resume:
-        # Compare against the validated replacement, even if another edit
-        # landed while this interpreter was starting.
-        original = args.resume[2]
-    elif args.watch:
-        # The file may change while we wait for a foreground refresh.
+    def load_and_report():
         try:
-            original = sha256(SCRIPT.read_bytes()).hexdigest()
-        except OSError:
-            original = None
-    else:
-        try:
-            trackers, invalid = load_trackers(config)
+            trackers, sections = load_trackers(config)
         except CONFIG_ERRORS as exc:
-            parser.error(f"cannot load {config}: {exc}")
-        # Before the lock probe too. The valid sections are still refreshed.
-        if invalid:
-            report(invalid)
-        # Before the lock probe, so a running watcher does not hide it.
-        # On standard error like the invalid sections, and bounded like them.
+            if not args.watch:
+                parser.error(f"cannot load {config}: {exc}")
+            # Register the shell and wait for a repair, as an existing
+            # watcher does when an edit goes wrong.
+            print(f"{parser.prog}: cannot load {config}: {exc}\n"
+                  "The watcher shows no new counts until the file is repaired.", file=sys.stderr)
+            return
+        if sections:
+            print(f"{parser.prog}: invalid sections of {config} show no badge:", file=sys.stderr)
+            for line in invalid_lines(sections):
+                print(f"  {line}", file=sys.stderr)
         skipped = unwritable(trackers)
         for tracker in skipped[:INVALID_SHOWN]:
             # A path in the file can be nearly 1 MiB. Keep its end: entries
@@ -1287,6 +1286,21 @@ def main():
             print(f"{parser.prog}: and {len(skipped) - INVALID_SHOWN} more whose path cannot be encoded.",
                   file=sys.stderr)
         sys.stderr.flush()
+        return trackers, sections, skipped
+
+    if args.watch and args.resume:
+        # Compare against the validated replacement, even if another edit
+        # landed while this interpreter was starting.
+        original = args.resume[2]
+    elif args.watch:
+        # The file may change while we wait for a foreground refresh.
+        try:
+            original = sha256(SCRIPT.read_bytes()).hexdigest()
+        except OSError:
+            original = None
+    else:
+        # Before the lock probe, so a running watcher does not hide either report.
+        trackers, invalid, skipped = load_and_report()
     try:
         cache = prepare_cache(root)
     except (CacheError, OSError) as exc:
@@ -1329,18 +1343,9 @@ def main():
                     pass
             except OSError as exc:
                 parser.error(f"cannot use the cache: {exc}")
-            # A file that does not load is reported and the worker starts
-            # anyway. It registers this shell and waits for a repair, as a
-            # worker that was already running does.
-            # Invalid sections are named too, and the rest are refreshed.
-            try:
-                unusable = load_trackers(config)[1]
-            except CONFIG_ERRORS as exc:
-                print(f"{parser.prog}: cannot load {config}: {exc}\n"
-                      "The watcher shows no new counts until the file is repaired.", file=sys.stderr)
-            else:
-                if unusable:
-                    report(unusable)
+            # Name missing badges as for a one-time refresh, but let the
+            # worker start and refresh the rest.
+            load_and_report()
             # Detach before waiting for a lock, which another shell may
             # hold for a while.
             try:
