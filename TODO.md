@@ -45,16 +45,4 @@ installed agent to run it, because starting a real agent can cost money.
 
 ## Ready
 
-### Q51 — Teach journal agents when to use periodic checks
-
-The [journal conventions](JOURNAL.md) guide agents working in existing
-journals. Explain how to recognise conditions that clear on their own,
-consult cached results during morning reviews and use the full check
-name when a prompt label is shorter. Link the [checks guide](prompt/README.md#periodic-checks).
-Keep script approval with the user and respect the schedule.
-
-Finished when an agent following the shared instructions can explain a
-cached indicator in a disposable journal without running the check, copying
-the condition into a TODO or approving a script.
-
 ## Bugs and security
