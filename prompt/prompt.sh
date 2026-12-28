@@ -209,6 +209,19 @@ quire_prompt_update() {
     fi
 }
 
+# A snapshot across shells, independent of this shell's registrations.
+quire_watchers() {
+    if (( $# )); then
+        echo 'usage: quire_watchers' >&2
+        return 2
+    fi
+    if [[ ! -x ${HOME-}/.venv/default/bin/python ]]; then
+        echo 'Listing watchers needs ~/.venv/default/bin/python' >&2
+        return 1
+    fi
+    "$HOME/.venv/default/bin/python" "$_QUIRE_PROMPT_DIR/refresh.py" --watchers
+}
+
 quire_prompt_enable() {
     local root dir hook index physical cache REPLY registered='' hooked=''
     if [[ -z ${1-} || ${1-} == - ]] || (( $# > 2 )) || [[ $# == 2 && $2 != --watch && $2 != --diagnose ]]; then
