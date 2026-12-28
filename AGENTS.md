@@ -56,6 +56,13 @@ one with `hdiutil create -size 20m -fs "Case-sensitive APFS"`, attach it
 with `-nobrowse -mountpoint DIR`, point `TMPDIR` at it and detach it
 afterwards.
 
+To check Linux case folding, use a disposable ext4 image with the
+`casefold` feature in a Linux guest. Set `chattr +F` on an empty directory
+before creating the journal inside it. Unmount and remount the image
+between trials, then enter the journal with a different spelling first.
+Creating it warms the kernel's name cache and can hide the dependence
+of `/bin/pwd -P` and `/proc/self/fd/N` on that first lookup.
+
 `bash --norc -c` in a test still inherits an exported `PROMPT_COMMAND`
 from the shell that runs the suite, so unset it in a script that prints
 the hooks. The prompt suites must never reach the real `~/.cache`: give

@@ -340,16 +340,24 @@ on both sides alike. A directory that can be entered but not listed
 works on both. One that cannot be opened keeps the spelling it was
 given in the worker, and the shell cannot `cd` to it and names nothing.
 The step is chosen by `sys.platform` and `$OSTYPE`, so the two sides
-switch together. Other systems stop after the second step. Linux
-directories with case folding (`chattr +F`) therefore still get a cache
-for each spelling: no call there is known to return the stored name,
-and none was tested. Changing the case of a journal's own directory is a
+switch together. Changing the case of a journal's own directory is a
 rename and moves it to another cache.
+
+Other systems stop after the second step. On Linux, two spellings under
+a directory with case folding (`chattr +F`) give two caches and can start
+two workers. On ext4 with Linux 6.12, both `/bin/pwd -P` and a read of
+`/proc/self/fd/N` for an open directory returned the spelling first used
+after mounting. Remounting and entering `garden` first made both return
+`garden` even when asked for the stored name `Garden`. Using that answer
+would let another process's lookup change the cache after a remount.
+Finding the stored name by inode would require listing each parent,
+which can be slow and requires read access even where search permission
+alone lets Quire reach the journal.
 
 The row a refresh writes still starts with the path as it was given. A
 refresh started without a usable `PWD`, from a scheduler for example,
-falls back to `getcwd()`, which gives the name on disk and resolves
-symlinks in the working directory.
+falls back to `getcwd()`, which resolves symlinks in the working
+directory and can differ in case from the path the shell used.
 
 Each cache directory holds a file `journal` with the bytes that were
 hashed and nothing else: no newline, no encoding step. A path that ends

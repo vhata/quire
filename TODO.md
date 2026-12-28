@@ -45,26 +45,6 @@ installed agent to run it, because starting a real agent can cost money.
 
 ## Ready
 
-### Q50 — Two spellings still get two caches in a Linux case-folding directory
-
-Found while fixing Q47. On macOS the cache is now named by the path as
-stored on disk, which the shell reads with `/bin/pwd -P` and the worker
-with `F_GETPATH`. Linux keeps the spelling it is given. In a directory
-with case folding switched on (ext4 or F2FS with `chattr +F`), `Garden`
-and `garden` are one journal with two caches and, under `--watch`, two
-workers. This was not reproduced: no Linux machine was at hand.
-
-The candidates are `/bin/pwd -P` in the shell and `readlink` of
-`/proc/self/fd/N` in the worker. Both report the kernel's cached name
-for the directory, and whether that is the stored name or the one first
-looked up was not established. Start by testing that on a case-folding
-directory. If neither is reliable, the fix is a scan of each parent
-directory for the entry with the same inode, on both sides, or a note in
-the guide that stays as it is. `resolved` in
-[refresh.py](prompt/refresh.py) and `_quire_prompt_path` in
-[prompt.sh](prompt/prompt.sh) are the two places, chosen by
-`sys.platform` and `$OSTYPE`.
-
 ## Bugs and security
 
 ### Q48 — A toolkit checkout whose directory name ends in a newline does not load
