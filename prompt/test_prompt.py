@@ -3871,7 +3871,7 @@ Path(%r).touch()
             ("", "> "),
             ("\t/", "> "),
             ("\t/\t1", "[inf 1 unchecked] > "),
-            # Fields after the eleventh are ignored.
+            # Malformed periodic counts and later fields are ignored.
             ("\t/\t1\tlater\t$(touch injected)", "[inf 1 unchecked] > "),
             # Only `1` is a mark. Anything else keeps the row and shows none.
             ("\t/\t0", "> "),
@@ -3896,6 +3896,38 @@ Path(%r).touch()
         # Rows without Git fields cannot carry it.
         self.counts.write_text("/\talways\tinf\t1\t0\t-\t9999999999\t/\t1\n")
         self.assertEqual(self.render(), "[inf 1] > ")
+
+    def test_periodic_check_badges(self):
+        self.config.write_text('[work]\nvisibility="attention"\n')
+        row = "/\tattention\twork\t3\t0\t-\t9999999999\t-\t0\t/\t0"
+        for field, code in (
+            ("notes:2 invites:1", "33"),
+            ("one_on_one-1:0~ invites:1", "31"),
+            ("notes:1 invites:? reviews:3", "31"),
+            ("notes:42~", "31"),
+            ("a" * 32 + ":999999999", "33"),
+        ):
+            with self.subTest(field=field):
+                # A legacy row has no checks. Unknown future fields are skipped.
+                self.counts.write_text(f"{row}\n{row}\t{field}\t$(touch injected)\n")
+                self.assertEqual(self.render(), f"[work 3 {field}] > ")
+                self.assertEqual(self.render(colour="1"),
+                                 f"\001\033[{code}m\002[work 3 {field}]\001\033[0m\002 > ")
+        self.assertFalse(list(self.base.rglob("injected")))
+        self.counts.write_text("/\talways\twork\t3\t2\tt4\t1\t-\t0\t/\t1\tnotes:3\n")
+        self.assertEqual(self.render(), "[work 3 t4 notes:3 unchecked inbox:2 ~] > ")
+
+    def test_invalid_periodic_check_badges(self):
+        self.config.write_text('[work]\nvisibility="always"\n')
+        row = "/\talways\twork\t3\t0\t-\t9999999999\t-\t0\t/\t0"
+        invalid = (
+            "notes:0", "a:01", "a:1234567890", "a:1  b:2", "a:?~", "a:~", "a:-1", " a:1", "a:1 ",
+            "a" * 33 + ":1", "A:1", "_:1", "1:2", "å:1", "a:٢", "a:1\033[2J", "a:1\r",
+            "$(touch injected):1", "a:1 b[$(touch injected)]:1", "a:`touch injected`",
+        )
+        self.counts.write_text("".join(f"{row}\t{field}\n" for field in invalid))
+        self.assertEqual(self.render(), "[work 3] " * len(invalid) + "> ")
+        self.assertFalse(list(self.base.rglob("injected")))
 
     def test_badge_colours(self):
         self.config.write_text('[inf]\nvisibility="always"\n')
