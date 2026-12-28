@@ -183,6 +183,11 @@ superseded run. Local pushes never wait for these checks.
   and a fresh cache between two prompts, and the later prompts must show
   the new count. Every read has a deadline. If the shell is still running
   when the test ends, the test kills it and the command it is waiting for.
+  A second session uses an xterm-style terminal and a coloured two-line
+  prompt. It verifies first-line spacing, colour resets and the submitted
+  text after recalling a wrapped command, resizing from 80 to 48 columns
+  and editing it. A fresh zero leaves no padding. The gate checks the PTY
+  byte stream and command results. It does not emulate screen reflow.
 - [Command tests](../test_quire.py) create temporary Git journals and check
   command names, journal isolation, agent dispatch, inbox edits, unrelated
   staged files and separate prompt caches outside the journals. Two simultaneous captures meet
@@ -310,9 +315,11 @@ superseded run. Local pushes never wait for these checks.
   prefix returns once and that the user's own placement is kept. Oversized
   caches check the row and line limits and an unterminated last line.
   Badge colours are checked for each state, for the default and chosen
-  codes and for values that must leave the badges plain. No test draws a
-  coloured prompt on a terminal, so that Readline measures the line
-  correctly is not checked.
+  codes and for values that must leave the badges plain. Separate check
+  tests cover invalid metadata, label collisions, local visibility, stale
+  and failed results, colours, alignment and priority when space is short.
+  Editing presentation must preserve approvals, results and poll deadlines.
+  Both scheduled and manual refreshes must publish compatible cache fields.
   Disposable journal scripts exercise periodic check approval, revocation,
   literal arguments, daily and weekly deadlines across restarts, catch-up,
   malformed and oversized results, timeouts and manual refresh during a

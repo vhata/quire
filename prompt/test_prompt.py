@@ -26,6 +26,8 @@ HERE = Path(__file__).resolve().parent
 # Badge colours are the caller's own choice for their prompt. Drop it so the
 # expected prompts below hold whatever the shell running the tests has set.
 os.environ.pop("QUIRE_PROMPT_COLOR", None)
+os.environ.pop("QUIRE_PROMPT_CHECKS", None)
+os.environ.pop("QUIRE_CHECKS_COLOR", None)
 # Each test names a cache home of its own. Nothing can be created under this
 # one, so a test that reached it would fail before touching the real cache.
 os.environ["XDG_CACHE_HOME"] = os.devnull + "/quire tests"
@@ -2314,6 +2316,79 @@ record.close()
         self.assertEqual(result.returncode, status, result.stderr)
         return result.stdout
 
+    def test_periodic_label_and_level_validation(self):
+        self.periodic()
+        original = self.config.read_text()
+        for setting in ('label="notes"', 'label="inbox"', 'label="Bad"', 'label="é"', 'label=""',
+                        'label="a:b"', 'label="' + 'a' * 33 + '"', 'label=false', 'level="urgent"',
+                        'level=1', 'colour="31"'):
+            with self.subTest(setting=setting):
+                self.config.write_text(original + setting + '\n[other]\nvisibility="always"\n')
+                valid, invalid = refresh.load(self.config)
+                self.assertEqual([w.label for w in valid], ["other"])
+                self.assertEqual([label for label, _ in invalid], ["work"])
+        self.config.write_text(original + 'label="' + 'a' * 32 + '"\nlevel="warning"\n')
+        self.assertFalse(refresh.load(self.config)[1])
+
+    def test_periodic_presentation_edits_and_manual_refresh(self):
+        root = self.periodic()
+        original = self.config.read_text().replace('git=false', 'git=false\ntodoist="Work"')
+        self.config.write_text(original)
+        self.query.side_effect = [[{"id": "T"}]]
+        self.checks_cli("--trust", "notes")
+
+        def fields():
+            return self.counts.read_text().rstrip("\n").split("\t")[11:]
+
+        def edit():
+            self.assertEqual(fields(), ["notes:2 invites:?", "v1 notes:w:2 invites:w:?"])
+            self.config.write_text(original.replace('[work.checks.notes]', '[work.checks.notes]\n'
+                                                    'label="n"\nlevel="info"') +
+                                   'label="inv"\nlevel="critical"\n')
+
+        def inspect():
+            self.assertEqual(fields(), ["notes:2 invites:?", "v1 n:i:2 inv:c:?"])
+            self.assertEqual(self.render(), "[work 0 t1 notes:2 invites:?] > ")
+            self.assertEqual(len((root / "runs").read_text().splitlines()), 1)
+            self.assertIn("work.notes (every 1d) [prompt: n]", self.checks_cli())
+            self.checks_cli("--refresh", "n", status=2)
+            self.checks_cli("--trust", "invites")
+            (root / "result").write_text("invalid output")
+            self.checks_cli("--refresh", "work.notes", status=1)
+            self.checks_cli("--refresh", "invites", status=1)
+            self.assertEqual(fields(), ["notes:2~ invites:?", "v1 n:i:2! inv:c:!"])
+
+        self.watch_cycles(self.base, edit, inspect)
+        self.query.assert_called_once()
+        self.assertEqual(fields(), ["notes:2~ invites:?", "v1 n:i:2! inv:c:!"])
+        (root / "result").write_text('{"count":0}')
+        self.checks_cli("--refresh", "notes")
+        self.assertEqual(fields(), ["invites:?", "v1 inv:c:!"])
+        self.checks_cli("--refresh", "invites")
+        self.assertEqual(fields(), [])
+
+    def test_periodic_tokens_share_observation_and_fit_reader_limit(self):
+        self.periodic()
+        quire = refresh.load(self.config)[0][0]
+        check = refresh.Periodic(self.cache, quire, quire.checks[0])
+        check.trust()
+        check.state.attempted = 1
+        check.state.count = 0
+        row = "/é\talways\twork\t0\t0\t-\t100\t-\t0\t/é\t1"
+        inline = row + "\tnotes:0~"
+        extended = inline + "\tv1 notes:w:0~"
+        with patch.object(check, "verified_script", wraps=check.verified_script) as verify:
+            self.assertEqual(refresh.with_tokens(row, [check]), extended + "\n")
+            verify.assert_called_once()
+        for limit, expected in ((len(os.fsencode(extended)), inline), (len(os.fsencode(inline)), row)):
+            with patch.object(refresh, "READER_LINE", limit):
+                self.assertEqual(refresh.with_tokens(extended, [check]), expected + "\n")
+        check.state.error = "timed out"
+        self.assertEqual(refresh.with_tokens(row, [check]), inline + "\tv1 notes:w:0!\n")
+        check.state.error = ""
+        check.state.count = 3
+        self.assertEqual(refresh.with_tokens(row, [check]), row + "\tnotes:3~\tv1 notes:w:3~\n")
+
     def test_periodic_intervals_survive_restart_and_failures(self):
         root = self.periodic()
         self.checks_cli("--trust", "notes")
@@ -4051,6 +4126,116 @@ Path(%r).touch()
         # Rows without Git fields cannot carry it.
         self.counts.write_text("/\talways\tinf\t1\t0\t-\t9999999999\t/\t1\n")
         self.assertEqual(self.render(), "[inf 1] > ")
+
+    def split_prompt(self, rows, *, columns=None, prefix="0", colours="", badge_colours=""):
+        self.config.write_text('[work]\nvisibility="always"\n')
+        self.counts.write_text(rows)
+        script = r"""
+            set -eu
+            unset PROMPT_COMMAND
+            source "$1"
+            PS1='${QUIRE_PROMPT}${QUIRE_CHECKS_PROMPT}'
+            QUIRE_PROMPT_CHECKS=separate
+            QUIRE_CHECKS_COLOR=$4
+            QUIRE_PROMPT_COLOR=$5
+            quire_prompt_enable "$2"
+            shopt -s nocasematch
+            PATH=/nonexistent
+            quire_prompt_update
+            if [[ $3 ]]; then
+                COLUMNS=$3
+                quire_checks_right "$6"
+                quire_checks_right "$6"
+            fi
+            printf '%s|%s' "$QUIRE_PROMPT" "$QUIRE_CHECKS_PROMPT"
+        """
+        status, rendered, errors = self.bash(script, self.base, columns or "", colours, badge_colours, prefix)
+        self.assertEqual((status, errors), (0, ""))
+        return rendered
+
+    def test_separate_check_colours_and_states(self):
+        row = "/\talways\twork\t3\t0\t-\t9999999999\t-\t0\t/\t0"
+        checks = ("\tnotes:3 calls:2 due:0~ mail:4~ test:2~ src:? rev:?\t"
+                  "v1 n:i:3 c:c:2 d:i:0~ m:c:4~ t:i:2! s:c:? r:w:!\n")
+        self.assertEqual(self.split_prompt(row + checks), "[work 3] |n:3 c:2 d:0~ m:4~ t:2! s:? r:!")
+        self.assertEqual(self.render(), "[work 3 notes:3 calls:2 due:0~ mail:4~ test:2~ src:? rev:?] > ")
+
+        def colour(code, text):
+            return f"\001\033[{code}m\002{text}\001\033[0m\002"
+
+        for palette, (info, warn, critical) in (("1", ("36", "33", "1;31")),
+                                                ("32:1;35:91", ("32", "1;35", "91"))):
+            expected = " ".join(colour(code, text) for code, text in (
+                (info, "n:3"), (critical, "c:2"), (warn, "d:0~"), (critical, "m:4~"),
+                (critical, "t:2!"), (warn, "s:?"), (critical, "r:!")))
+            self.assertEqual(self.split_prompt(row + checks, colours=palette, badge_colours="1"),
+                             colour("2", "[work 3]") + " |" + expected)
+        expired = row.replace("9999999999", "1")
+        self.assertEqual(self.split_prompt(expired + "\ta:2\tv1 n:i:2\n"), "[work 3 ~] |n:2~")
+        self.assertEqual(self.split_prompt(row + "\n", columns="80", colours="1"), "[work 3] |")
+
+    def test_separate_metadata_fallback(self):
+        row = "/\tattention\tw\t1\t0\t-\t9999999999\t-\t0\t/\t0\tnotes:2 mail:0~"
+        for field in ("", "v2 n:i:2 m:w:0~", "v1 N:i:2 m:w:0~", "v1 a:w:2", "v1 n:i:3 m:w:0~",
+                      "v1 n:c:2 m:x:0!", "v1 n:w:2 m:i:0", "v1 n:w:2  m:i:0!", "v1 a:w:2 b:c:0~ ",
+                      "v1 $(touch injected):i:2 m:w:0~", "v1 a:w:2 m:c:0!\033[2J"):
+            with self.subTest(field=field):
+                self.assertEqual(self.split_prompt(row + "\t" + field + "\n"), "|notes:2 mail:0~")
+        good = row + "\tv1 n:i:2 m:w:0!\t$(touch injected)\n"
+        for colour in ("1:2:3:4", "31::2", "1:2:$(touch injected)", "1:2:3m\033[2J", "1:2:" + "3" * 17):
+            self.assertEqual(self.split_prompt(good, colours=colour), "|n:2 m:0!")
+        self.assertFalse(list(self.base.rglob("injected")))
+
+    def test_separate_visibility_and_registration_order(self):
+        # Only checks that would be visible here can cause a name collision.
+        self.config.write_text('[a]\nvisibility="always"\n')
+        garden = self.base / "garden"
+        (garden / "quire.toml").write_text('[b]\nvisibility="always"\n')
+        cache = self.cache_of(garden)
+        cache.mkdir(mode=0o700)
+        row = "\t0\t0\t-\t9999999999\t-\t0\t/\t0\n"
+        self.counts.write_text("/\tattention\twork" + row[:-1] + "\tmeeting:2 mail:?\tv1 meet:w:2 m:w:?\n")
+        (cache / "counts").write_text(
+            f"{garden}\tlocal\tgdn" + row[:-1].replace("\t/\t", f"\t{garden}\t") + "\tm:4\n" +
+            "/\toff\tx" + row[:-1] + "\tmeet:1\n" +
+            "/\tattention\tprj" + row.replace("\t0\t0\t-", "\t0\t2\t-"))
+        script = r"""
+            set -eu
+            unset PROMPT_COMMAND
+            source "$1"
+            QUIRE_PROMPT_CHECKS=separate
+            PS1='${QUIRE_PROMPT}${QUIRE_CHECKS_PROMPT}'
+            quire_prompt_enable "$2"
+            quire_prompt_enable "$3"
+            quire_prompt_enable "$2"
+            PATH=/nonexistent
+            for dir in "$2" "$3" "$2"; do
+                cd "$dir"
+                quire_prompt_update
+                printf '%s|%s\n' "$QUIRE_PROMPT" "$QUIRE_CHECKS_PROMPT"
+            done
+        """
+        self.assertEqual(self.bash(script, self.base, garden),
+                         (0, "[prj 0 inbox:2] |meet:2 m:?\n"
+                             "[gdn 0] [prj 0 inbox:2] |meet:2 work.m:? gdn.m:4\n"
+                             "[prj 0 inbox:2] |meet:2 m:?\n", ""))
+
+    def test_separate_right_alignment(self):
+        row = ("/\talways\ta\t2\t0\t-\t9999999999\t-\t0\t/\t0\tx:3 y:1 z:2\t"
+               "v1 brew:i:3 os:w:1 svc:c:2\n")
+        # Prefix takes four columns and the badge takes six, including its space.
+        for columns, expected in ((80, "brew:3 os:1 svc:2"), (30, "brew:3 os:1 svc:2"),
+                                  (29, "os:1 svc:2 +1"), (26, "os:1 svc:2 +1"),
+                                  (25, "svc:2 +2"), (21, "svc:2 +2"), (17, "+3"), (15, "+3"), (14, "")):
+            with self.subTest(columns=columns):
+                right = expected.rjust(columns - 11) if expected else ""
+                self.assertEqual(self.split_prompt(row, columns=str(columns), prefix="4"), "[a 2] |" + right)
+        for columns, prefix in (("12", "150"), ("0", "0"), ("100000", "0"), ("40", "x[$(touch injected)]"),
+                                ("-1", "4"), ("40", "-3"), ("40", "")):
+            self.assertEqual(self.split_prompt(row, columns=columns, prefix=prefix), "[a 2] |")
+        self.assertEqual(self.split_prompt(row, colours="1", badge_colours="1", columns="15", prefix="4"),
+                         "\001\033[2m\002[a 2]\001\033[0m\002 |  \001\033[1;31m\002+3\001\033[0m\002")
+        self.assertFalse(list(self.base.rglob("injected")))
 
     def test_periodic_check_badges(self):
         self.config.write_text('[work]\nvisibility="attention"\n')

@@ -72,6 +72,84 @@ QUIRE_PROMPT_COLOR='90:1;33:1;31'    # grey, bold yellow, bold red
 
 Any other value, including `0` and an empty one, leaves the badges plain. Every badge ends by resetting colour and weight, so text that follows `${QUIRE_PROMPT}` in `PS1` needs its own colour codes. The codes are wrapped in two marker bytes so that Readline does not count them towards the width of the line. A shell started without line editing (`bash --noediting`) prints those bytes as they are.
 
+### Show checks separately
+
+By default [periodic checks](#periodic-checks) appear inside the journal badge. Set `QUIRE_PROMPT_CHECKS=separate` in Bash to move them into `QUIRE_CHECKS_PROMPT`. Put that variable in your prompt wherever you want the checks to appear. The usual journal badges remain in `QUIRE_PROMPT`. Both are filled by the same hook.
+
+For example, with a journal called `work`, you could see two missing meeting notes and one outstanding invitation.
+
+```text
+~/src/garden [work 4]                                      notes:2 inv:1
+(ins) $
+```
+
+When both checks return zero, the first line ends after the badge. No spaces are reserved for checks. An `attention` badge with only a check to report disappears from the left. The check still appears on the right. A `local` badge and its checks appear only in the journal and its subdirectories. An `off` badge shows neither.
+
+In the journal's `quire.toml`, give each check an optional short `label` and a `level`.
+
+```toml
+[work]
+visibility = "always"
+
+[work.checks.missing-meeting-notes]
+command = ["./checks/missing-notes"]
+interval = "1d"
+label = "notes"
+level = "info"
+
+[work.checks.outstanding-invitations]
+command = ["./checks/missing-invites"]
+interval = "2h"
+label = "inv"
+level = "critical"
+```
+
+The default label is the check name. Labels follow the same rules as names and must be unique within a badge, including defaults. Use the full name for commands such as `work checks --refresh missing-meeting-notes`. Changing the label or level keeps approval, results and deadlines. Inline prompts continue to use full names.
+
+Choose colours in the shell. `QUIRE_CHECKS_COLOR=1` gives `info` cyan, `warning` yellow and `critical` bold red. The default level is `warning`. To pick your own [SGR codes](#colour-the-badges), set them in that order, for example `QUIRE_CHECKS_COLOR='36:33:1;31'`. With the variable unset the checks are plain. `QUIRE_PROMPT_COLOR` continues to control the badges independently.
+
+| Separate indicator | Meaning | Colour when enabled |
+| --- | --- | --- |
+| `notes:2` | Two items at the latest successful check | Configured level |
+| `notes:2~` | Last known count, now overdue or the prompt cache has expired | At least warning |
+| `notes:2!` | Latest run failed after a good count of two | Critical |
+| `notes:!` | Run failed without a previous result | Critical |
+| `notes:?` | No trusted result yet | Warning |
+
+A fresh zero is hidden. A previous zero can appear as `notes:0!` or `notes:0~`. The journal's own `~` still warns when the entire cache expires. Run `work checks` to see details.
+
+Checks follow journal registration order and then configuration order. When two visible checks share a label, both get their badge label, for example `work.inv:1 garden.inv:3`. Choose distinct badge labels across journals to keep them distinguishable.
+
+### Align checks on the first line
+
+Here is a complete two-line example for a journal with a [populated cache](#show-your-first-badge). It uses a shell-quoted ASCII directory prefix. In an existing prompt, keep your usual first-line builder and pass its visible width to the alignment helper.
+
+```bash
+source ~/src/quire/shell.sh
+QUIRE_PROMPT_CHECKS=separate
+QUIRE_CHECKS_COLOR=1
+
+my_prompt_left() {
+    LC_ALL=C builtin printf -v my_left '%q ' "$PWD"
+}
+my_prompt_checks() {
+    quire_checks_right "${#my_left}"
+}
+
+PS1='${my_left}${QUIRE_PROMPT}${QUIRE_CHECKS_PROMPT}\n(ins) \$ '
+PROMPT_COMMAND+=(my_prompt_left)
+quire_add ~/work --prompt
+PROMPT_COMMAND+=(my_prompt_checks)
+```
+
+Register all journals between the two hooks. Use `--watch` to run approved checks automatically. Keep the variable references literal in `PS1` so Bash expands them after the hooks. To place checks directly after the badges without alignment, omit the last hook.
+
+`quire_checks_right` takes the number of visible columns **before** `QUIRE_PROMPT`, including any spaces. It counts the badges and indicators itself. Pass the width of the plain prefix without ANSI sequences. For wide or combining characters use the cell width supplied by your prompt builder. Bash string length is reliable here only for text that occupies one column per character. Quire never evaluates your prompt to measure it.
+
+The helper pads with spaces, leaving a gap of at least two columns and the final terminal column unused. When space runs short it keeps whole indicators in order, preferring higher levels, and shows the number omitted as `+3` in the most urgent omitted colour. It hides the group if even that will not fit or the width is unavailable. It never shortens the directory or adds a line.
+
+The helper reads `COLUMNS` on each fresh prompt. Resizing during an edit leaves redraw to Readline and the terminal. Previously drawn lines can reflow, especially during a wrapped edit. The next prompt uses the new width. The helper installs no signal handler and emits no cursor movement.
+
 ## List running watchers
 
 After sourcing `shell.sh`, run `quire_watchers` from any directory. You can do this in a fresh shell without registering any journals.
@@ -274,17 +352,17 @@ work checks
 After a refresh the prompt shows `[work 0 notes:2]` for a clean journal with no tasks or other marks. Only `work checks` shows the two items. To test clearing the badge, change the script to print `{"count":0}`, review and approve it again, then run `work checks --refresh notes`.
 
 - `work checks` lists the active checks, intervals and cached results without running them. Use `LABEL.NAME` when the same name occurs under two labels.
-- `--trust NAME` approves the current script, argument list, interval and directory for this badge in this cache. The next refresh can run it. New or changed settings require approval. The worker checks local script contents before publishing counts and before each run. Listing also checks for edits. A changed script cannot run under the old approval.
+- `--trust NAME` approves the current script, argument list, interval and directory for this badge in this cache. The next refresh can run it. Changes to the script, command, directory or interval require approval. The worker checks local script contents before publishing counts and before each run. Listing also checks for edits. A changed script cannot run under the old approval.
 - `--refresh NAME` runs a trusted check immediately, updates an existing badge and restarts its interval. It leaves other checks and trackers alone. It exits with 1 if the check fails or lacks approval. If another check holds the lock, try again when it finishes.
 - `--revoke NAME` removes the local approval and cached details. To forget a disabled or removed check, use its full name, for example `work checks --revoke work.notes`. Restoring an identical configuration can reuse its approval until you revoke it. Deleting the journal's cache also clears all approvals.
 - The watcher runs due checks while it is running. A one-time prompt refresh also runs due checks. With no watcher or refresh, nothing runs. After sleep or a restart, the next refresh catches up once. An interval is elapsed time since the last attempt, including a failure. `1d` means 24 hours. Use a positive whole number of up to six digits followed by `m`, `h`, `d` or `w`.
 - A fresh zero is hidden. `notes:?` means a result is unavailable, including before approval. `notes:2~` means two at the last success and a failed or overdue check. Both marks trigger `attention`. Read `work checks` for the last attempt time and errors. In an existing shell, source `shell.sh` again to display the new field.
 
-Use up to 16 checks per badge alongside any optional tracker. Each name starts with a lowercase ASCII letter and contains up to 32 lowercase ASCII letters, digits, hyphens or underscores. The name `inbox` is reserved. Each check takes exactly `command` and `interval`.
+Use up to 16 checks per badge alongside any optional tracker. Each name starts with a lowercase ASCII letter and contains up to 32 lowercase ASCII letters, digits, hyphens or underscores. The name `inbox` is reserved. Each check requires `command` and `interval`. The optional [label and level](#show-checks-separately) control presentation.
 
 The command is an array of strings starting with an executable script path beginning with `./` or `/`. Use a shebang and keep the file within 1 MiB. Quire runs a private temporary copy of the verified bytes, with the badge's configured directory as the working directory. Use that directory for relative paths. Arguments are literal. The script gets no terminal input and has 20 seconds to finish. Standard error is discarded.
 
-Exit successfully and print one UTF-8 JSON object of at most 32 KiB. Supply an integer `count` from 0 through 999999999 and optionally an `items` array of printable, single-line strings. Use a nonzero exit for a failed query so the last good count and items survive. Keep credentials out of arguments and output. The private cache stores the count and items in plain text outside the journal. Only names and counts go into the prompt.
+Exit successfully and print one UTF-8 JSON object of at most 32 KiB. Supply an integer `count` from 0 through 999999999 and optionally an `items` array of printable, single-line strings. Use a nonzero exit for a failed query so the last good count and items survive. Keep credentials out of arguments and output. The private cache stores the count and items in plain text outside the journal. Only validated names, labels, levels and result tokens go into the prompt cache row.
 
 ### Optional trackers
 

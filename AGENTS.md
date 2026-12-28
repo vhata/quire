@@ -69,6 +69,12 @@ the hooks. The prompt suites must never reach the real `~/.cache`: give
 every shell and worker a temporary `XDG_CACHE_HOME`, and an explicit
 `HOME` where the variable is left out.
 
+When testing a multi-line prompt on a pseudo-terminal, a resize can make
+Readline redraw just the input row. Wait for both rows of a fresh prompt
+and check the actual command output after editing recalled text. Bash
+and tmux can leave old fragments on screen after resizing a wrapped line
+even with a plain two-line prompt.
+
 ## Before a pull request is ready
 
 - Work on one branch in its own worktree and open changes as draft pull
