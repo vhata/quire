@@ -51,9 +51,9 @@ Items are listed in priority order. Independent items can start in parallel.
   first. Q3 can reuse Q1's tests for detached workers.
 - **Consistent behaviour** — Q4, Q6, Q7, Q8. Q4 stands alone. Coordinate
   the launcher examples in Q6 and Q7. Q8 only affects contributors.
-- **New capabilities** — Q9, Q5. Use the creation conventions from Q7
+- **New capabilities** — Q9, Q5, Q52. Use the creation conventions from Q7
   when checking upgrades. Keep the prompt cache change in Q5 separate
-  from watcher diagnostics.
+  from watcher diagnostics. Q52 can start independently.
 
 ### Q2 — Add regression tests for concurrent captures and failed commits
 
@@ -166,3 +166,18 @@ rows safely.
 Older shells skip extended rows until users re-source `shell.sh`. Document
 the upgrade and marks in the [prompt guide](prompt/README.md) and the
 cache fields in the [architecture guide](docs/ARCHITECTURE.md).
+
+### Q52 — Return journal priorities as JSON with `now --json`
+
+Tools that display a journal's priorities currently have to parse
+`NOW.md` and track changes to its layout. Let Quire handle that parsing.
+
+Add a read-only `now --json` option to [bin/quire](bin/quire). Document
+the JSON format in [README.md](README.md) with a `version`, the `focus`
+text and an ordered `next` array of Up next actions. Omit unrelated
+sections and project notes. Keep plain `now` output unchanged.
+
+Test direct invocation and a registered command in disposable journals.
+Preserve action order and multiline text. Valid empty sections should
+produce an empty string and an empty array. For missing or malformed
+input, exit nonzero with no partial JSON or private text in diagnostics.
